@@ -2,6 +2,10 @@
 mod runtime;
 use gpui::{App,Application,Bounds,ClickEvent,ClipboardItem,Context,Div,IntoElement,PathPromptOptions,Render,SharedString,Window,WindowBounds,WindowOptions,div,prelude::*,px,rgb,size};
 use runtime::Runtime;
+use zeroize::{Zeroize,Zeroizing};
+use sharecraft::{identity,identity_store};
+use k256::ecdsa::SigningKey;
+use gpui::{FocusHandle,KeyDownEvent};
 use sharecraft::diagnostics::{self,Event};
 use std::{collections::HashMap,path::PathBuf,time::Instant};
 use sharecraft::{discovery,manager::{Phase,Snapshot},state::Settings};
@@ -269,7 +273,7 @@ impl Desktop{
             .child(panel(c).child(format!("ShareCraft Desktop {} · {} {}",env!("CARGO_PKG_VERSION"),std::env::consts::OS,std::env::consts::ARCH))
                 .child(subtitle(format!("TCP listener: {} · {}",self.rt.listen,if self.rt.receiver_running(){"Running"}else{"Stopped"}),c))
                 .child(subtitle(self.rt.discovery_status.clone(),c))
-                .child(subtitle(if self.rt.persistent_identity{"Password-encrypted persistent identity"}else{"Ephemeral identity; use CLI identity-init to retain it"},c))
+                .child(subtitle(if self.rt.persistent_identity{"Password-encrypted persistent identity"}else{"Ephemeral identity; select persistent identity on a future launch"},c))
                 .child(button("copy-id","Copy own public key",c,false,cx.listener(|this,_,_,cx|{cx.write_to_clipboard(ClipboardItem::new_string(this.rt.manager.public_id()));this.notice="Public key copied.".into();cx.notify();}))))
             .child(panel(c).child("Local data")
                 .child(subtitle(format!("Current receive root: {}",self.rt.root.display()),c))
@@ -308,9 +312,33 @@ impl Render for Desktop{
     }
 }
 /// Startup is a separate view so missing configuration is not a fatal GUI exit.
+#[derive(Clone,Copy,PartialEq,Eq)]
+enum IdentityMode{Existing,Create,Temporary,Unavailable}
+/// Owns typed secret bytes; the rendered tree contains only mask glyphs.
+/// This deliberately minimal keyboard control does not accept clipboard/IME input.
+fn secret_edit(value:&mut Zeroizing<Vec<u8>>,event:&KeyDownEvent){
+    let k=&event.keystroke;
+    if k.modifiers.control||k.modifiers.platform||k.modifiers.function{return;}
+    if k.key=="backspace"{
+        if let Some(n)=std::str::from_utf8(value).ok().and_then(|s|s.char_indices().last().map(|(i,_)|i)){
+            value[n..].zeroize();value.truncate(n);
+        }
+    }else if let Some(text)=&k.key_char{
+        if !text.chars().any(char::is_control)&&value.len()+text.len()<=1024{value.extend_from_slice(text.as_bytes());}
+    }
+}
+fn masked(value:&[u8])->String{
+    let n=std::str::from_utf8(value).map(|s|s.chars().count()).unwrap_or(0);
+    if n==0{"Click here and type passphrase".into()}else{"•".repeat(n.min(64))}
+}
+struct Ready{rt:Runtime,remember:Option<(String,Zeroizing<Vec<u8>>)>}
 struct Launch{
     settings:Option<Settings>,path:Option<PathBuf>,
-    starting:Option<mpsc::Receiver<std::io::Result<Runtime>>>,
+    identity_path:Option<PathBuf>,mode:IdentityMode,
+    password:Zeroizing<Vec<u8>>,confirmation:Zeroizing<Vec<u8>>,
+    password_focus:FocusHandle,confirm_focus:FocusHandle,
+    remember:bool,keychain_busy:bool,
+    starting:Option<mpsc::Receiver<std::io::Result<Ready>>>,
     desktop:Option<gpui::Entity<Desktop>>,
     notice:String,picking:bool,
 }
@@ -320,9 +348,17 @@ impl Launch{
             let path=p.join("settings.json");
             Settings::load(&path).map(|settings|(path,settings))
         });
-        let (path,settings,notice)=match loaded{
+        let (path,settings,mut notice)=match loaded{
             Ok((p,s))=>(Some(p),Some(s),"Choose your receive directory and privacy preferences.".into()),
             Err(e)=>(None,None,format!("Cannot load configuration: {e}. Existing settings were not modified.")),
+        };
+        let (identity_path,mode)=match identity_store::default_path(){
+            Ok(p)=>match std::fs::symlink_metadata(&p){
+                Ok(_)=>(Some(p),IdentityMode::Existing),
+                Err(e) if e.kind()==std::io::ErrorKind::NotFound=>(Some(p),IdentityMode::Create),
+                Err(_)=>{notice="Cannot inspect identity file; check permissions.".into();(Some(p),IdentityMode::Unavailable)}
+            },
+            Err(_)=>{notice="Cannot locate identity file.".into();(None,IdentityMode::Unavailable)}
         };
         let timer=cx.background_executor().clone();
         cx.spawn(async move|this,cx|{
@@ -334,10 +370,11 @@ impl Launch{
                 }
             }
         }).detach();
-        Self{settings,path,starting:None,desktop:None,notice,picking:false}
+        Self{settings,path,identity_path,mode,password:Zeroizing::new(Vec::new()),confirmation:Zeroizing::new(Vec::new()),password_focus:cx.focus_handle(),confirm_focus:cx.focus_handle(),remember:false,keychain_busy:false,starting:None,desktop:None,notice,picking:false}
     }
+    fn busy(&self)->bool{self.starting.is_some()||self.keychain_busy}
     fn choose(&mut self,cx:&mut Context<Self>){
-        if self.picking||self.starting.is_some(){return;}
+        if self.picking||self.busy(){return;}
         self.picking=true;
         let picker=cx.prompt_for_paths(PathPromptOptions{files:false,directories:true,multiple:false,prompt:Some("Choose a private receive directory".into())});
         cx.spawn(async move|view,cx|{
@@ -360,32 +397,154 @@ impl Launch{
             });
         }).detach();
     }
+    fn clear_secrets(&mut self){self.password.zeroize();self.confirmation.zeroize();}
+    fn take_password(&mut self)->Zeroizing<Vec<u8>>{
+        self.confirmation.zeroize();
+        std::mem::replace(&mut self.password,Zeroizing::new(Vec::new()))
+    }
     fn begin(&mut self){
-        if self.starting.is_some()||self.picking{return;}
-        let (Some(settings),Some(path))=(self.settings.clone(),self.path.clone())else{return;};
+        if self.busy()||self.picking{return;}
+        if self.settings.as_ref().and_then(|s|s.download_dir.as_ref()).is_none(){self.notice="Select a private receive directory first.".into();return;}
+        if self.mode==IdentityMode::Create&&(self.password.len()<12||*self.password!=*self.confirmation){
+            self.notice="Use at least 12 UTF-8 bytes and matching passphrases.".into();return;
+        }
+        if self.mode==IdentityMode::Existing&&self.password.is_empty(){self.notice="Enter the identity passphrase or unlock using the OS keychain.".into();return;}
+        let secret=self.take_password();
+        let remember=self.remember;self.start_with(secret,remember);
+    }
+    fn start_with(&mut self,secret:Zeroizing<Vec<u8>>,remember:bool){
+        if self.busy()||self.picking{return;}
+        let (Some(settings),Some(path),Some(id_path))=(self.settings.clone(),self.path.clone(),self.identity_path.clone())else{return;};
         if settings.download_dir.is_none(){self.notice="Select a private receive directory first.".into();return;}
+        let mode=self.mode;
+        if mode==IdentityMode::Unavailable{return;}
         let(tx,rx)=mpsc::sync_channel(1);
         match thread::Builder::new().name("desktop-startup".into()).spawn(move||{
-            let result=settings.save(&path).and_then(|_|Runtime::start());
+            let result=(||->std::io::Result<Ready>{
+                let (key,persistent):(SigningKey,bool)=match mode{
+                    IdentityMode::Existing=>(identity_store::load(&id_path,&secret)?,true),
+                    IdentityMode::Create=>{
+                        let key=identity();
+                        identity_store::save_new(&id_path,&key,&secret)?;
+                        (key,true)
+                    }
+                    IdentityMode::Temporary=>{
+                        // Never bypass or replace an existing identity.
+                        match std::fs::symlink_metadata(&id_path){
+                            Err(e) if e.kind()==std::io::ErrorKind::NotFound&&std::env::var_os("SHARECRAFT_IDENTITY").is_none()=>(identity(),false),
+                            _=>return Err(std::io::Error::other("Existing or explicitly selected identity cannot be bypassed")),
+                        }
+                    }
+                    IdentityMode::Unavailable=>return Err(std::io::Error::other("Identity unavailable")),
+                };
+                let credential=if persistent&&remember{Some((identity_store::credential_slot(&id_path)?,secret))}else{None};
+                settings.save(&path)?;
+                let rt=Runtime::start(key,persistent)?;
+                Ok(Ready{rt,remember:credential})
+            })();
             let _=tx.send(result);
         }){
-            Ok(_)=>{self.starting=Some(rx);self.notice="Starting… If an encrypted identity exists, unlock it in the launching terminal.".into();}
+            Ok(_)=>{self.starting=Some(rx);self.notice="Unlocking identity and starting local receiver…".into();}
             Err(e)=>self.notice=format!("Cannot start worker: {}",e.kind()),
         }
+    }
+    fn unlock_keychain(&mut self,cx:&mut Context<Self>){
+        if self.busy()||self.picking||self.mode!=IdentityMode::Existing{return;}
+        if self.settings.as_ref().and_then(|s|s.download_dir.as_ref()).is_none(){self.notice="Select a private receive directory first.".into();return;}
+        let Some(path)=&self.identity_path else{return;};
+        let slot=match identity_store::credential_slot(path){Ok(s)=>s,Err(_)=>{self.notice="Encrypted identity is unavailable or damaged.".into();return;}};
+        self.clear_secrets();self.keychain_busy=true;self.notice="Requesting OS keychain access…".into();
+        let task=cx.read_credentials(&slot);
+        cx.spawn(async move|view,cx|{
+            let result=task.await;
+            let _=view.update(cx,|this,cx|{
+                this.keychain_busy=false;
+                match result{
+                    Ok(Some((account,secret)))=>{
+                        let secret=Zeroizing::new(secret);
+                        if account=="ShareCraft identity"&&secret.len()>=12&&secret.len()<=1024{
+                            this.start_with(secret,false);
+                        }else{this.notice="Saved credential is invalid. Enter your passphrase manually.".into();}
+                    }
+                    Ok(None)=>this.notice="No saved keychain credential. Enter your passphrase manually.".into(),
+                    Err(_)=>this.notice="OS keychain unavailable or locked. Enter your passphrase manually.".into(),
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+    fn forget_keychain(&mut self,cx:&mut Context<Self>){
+        if self.busy()||self.mode!=IdentityMode::Existing{return;}
+        let Some(path)=&self.identity_path else{return;};
+        let Ok(slot)=identity_store::credential_slot(path)else{self.notice="Encrypted identity unavailable.".into();return;};
+        self.keychain_busy=true;
+        let task=cx.delete_credentials(&slot);
+        cx.spawn(async move|view,cx|{
+            let result=task.await;
+            let _=view.update(cx,|this,cx|{
+                this.keychain_busy=false;this.remember=false;
+                this.notice=if result.is_ok(){"Saved unlock credential removed; encrypted identity preserved.".into()}else{"Could not remove saved credential. Check OS keychain.".into()};
+                cx.notify();
+            });
+        }).detach();
+    }
+    fn show_desktop(&mut self,rt:Runtime,notice:Option<String>,cx:&mut Context<Self>){
+        self.clear_secrets();
+        self.desktop=Some(cx.new(|cx|{
+            let mut desktop=Desktop::new(rt,cx);
+            if let Some(notice)=notice{desktop.notice=notice;}
+            desktop
+        }));
+        cx.notify();
     }
     fn poll(&mut self,cx:&mut Context<Self>){
         let Some(rx)=self.starting.as_ref()else{return;};
         match rx.try_recv(){
-            Ok(Ok(rt))=>{self.starting=None;self.desktop=Some(cx.new(|cx|Desktop::new(rt,cx)));cx.notify();}
-            Ok(Err(e))=>{self.starting=None;self.notice=format!("Startup failed: {e}. Correct the configuration or check the terminal, then retry.");cx.notify();}
+            Ok(Ok(Ready{rt,remember}))=>{
+                self.starting=None;
+                if let Some((slot,secret))=remember{
+                    self.keychain_busy=true;
+                    self.notice="Saving unlock credential to OS keychain…".into();
+                    let task=cx.write_credentials(&slot,"ShareCraft identity",&secret);
+                    cx.spawn(async move|view,cx|{
+                        let result=task.await;
+                        drop(secret);
+                        let _=view.update(cx,|this,cx|{
+                            this.keychain_busy=false;
+                            let notice=if result.is_ok(){"Unlock credential saved in OS keychain."}else{"Keychain save failed. Identity remains encrypted; use your passphrase next time."};
+                            this.show_desktop(rt,Some(notice.into()),cx);
+                        });
+                    }).detach();
+                }else{self.show_desktop(rt,None,cx);}
+                cx.notify();
+            }
+            Ok(Err(e))=>{
+                self.starting=None;self.clear_secrets();
+                // Creation can succeed even if a later listener/config step fails.
+                if self.mode==IdentityMode::Create&&self.identity_path.as_ref().is_some_and(|p|std::fs::symlink_metadata(p).is_ok()){self.mode=IdentityMode::Existing;}
+                self.notice=format!("Startup failed: {e}. Enter passphrase again and retry.");cx.notify();
+            }
             Err(mpsc::TryRecvError::Disconnected)=>{self.starting=None;self.notice="Startup worker stopped.".into();cx.notify();}
             Err(mpsc::TryRecvError::Empty)=>{},
         }
     }
+    fn secret_field(&self,confirm:bool,c:Colors,cx:&mut Context<Self>)->impl IntoElement{
+        let focus=if confirm{self.confirm_focus.clone()}else{self.password_focus.clone()};
+        let text=if confirm{masked(&self.confirmation)}else{masked(&self.password)};
+        div().id(if confirm{"confirm-field"}else{"password-field"}).track_focus(&focus)
+            .border_1().border_color(rgb(c.border)).bg(rgb(c.raised)).rounded_md().p_3()
+            .child(text).on_click(move|_,window,cx|window.focus(&focus,cx))
+            .on_key_down(cx.listener(move|this,event:&KeyDownEvent,_,cx|{
+                if !this.busy(){
+                    if confirm{secret_edit(&mut this.confirmation,event);}else{secret_edit(&mut this.password,event);}
+                    cx.notify();
+                }
+            }))
+    }
 }
 impl Render for Launch{
     fn render(&mut self,_:&mut Window,cx:&mut Context<Self>)->impl IntoElement{
-        if let Some(view)=&self.desktop{return div().size_full().child(view.clone());}
+        if let Some(view)=&self.desktop{return div().size_full().child(view.clone()).into_any_element();}
         let c=Colors::new(true);
         let mut body=div().w_full().max_w(px(650.)).flex().flex_col().gap_3()
             .child(title("Welcome to ShareCraft"))
@@ -395,14 +554,36 @@ impl Render for Launch{
                 .child(subtitle(s.download_dir.as_ref().map(|p|p.display().to_string()).unwrap_or_else(||"Not selected".into()),c))
                 .child(button("setup-dir","Choose folder",c,false,cx.listener(|this,_,_,cx|{this.choose(cx);cx.notify();}))))
                 .child(panel(c).child("2. Privacy")
-                .child(button("setup-visible",if s.discoverable{"LAN visibility: On"}else{"LAN visibility: Off"},c,false,cx.listener(|this,_,_,cx|{if this.starting.is_none(){if let Some(s)=this.settings.as_mut(){s.discoverable=!s.discoverable;}}cx.notify();})))
-                .child(button("setup-history",if s.retain_history{"Retain redacted history: On"}else{"Retain redacted history: Off"},c,false,cx.listener(|this,_,_,cx|{if this.starting.is_none(){if let Some(s)=this.settings.as_mut(){s.retain_history=!s.retain_history;}}cx.notify();}))))
-                .child(panel(c).child("3. Device identity")
-                .child(subtitle("An existing encrypted identity requires its passphrase in the launching terminal. Otherwise this preview uses a temporary identity. Use CLI identity-init for a reusable key.",c)))
-                .child(button("setup-start",if self.starting.is_some(){"Starting…"}else{"Start ShareCraft"},c,true,cx.listener(|this,_,_,cx|{this.begin();cx.notify();})));
+                .child(button("setup-visible",if s.discoverable{"LAN visibility: On"}else{"LAN visibility: Off"},c,false,cx.listener(|this,_,_,cx|{if !this.busy(){if let Some(s)=this.settings.as_mut(){s.discoverable=!s.discoverable;}}cx.notify();})))
+                .child(button("setup-history",if s.retain_history{"Retain redacted history: On"}else{"Retain redacted history: Off"},c,false,cx.listener(|this,_,_,cx|{if !this.busy(){if let Some(s)=this.settings.as_mut(){s.retain_history=!s.retain_history;}}cx.notify();}))));
+            let mut id=panel(c).child("3. Device identity");
+            match self.mode{
+                IdentityMode::Existing=>{
+                    id=id.child(subtitle("Unlock the existing encrypted identity. No replacement or temporary bypass.",c))
+                        .child(self.secret_field(false,c,cx))
+                        .child(button("unlock-keychain","Unlock using OS keychain",c,false,cx.listener(|this,_,_,cx|{this.unlock_keychain(cx);cx.notify();})))
+                        .child(button("forget-keychain","Remove saved unlock credential",c,false,cx.listener(|this,_,_,cx|{this.forget_keychain(cx);cx.notify();})));
+                }
+                IdentityMode::Create=>{
+                    id=id.child(subtitle("Create a persistent encrypted device identity. At least 12 UTF-8 bytes; retain your passphrase securely.",c))
+                        .child(self.secret_field(false,c,cx)).child(subtitle("Confirm passphrase",c)).child(self.secret_field(true,c,cx));
+                    if std::env::var_os("SHARECRAFT_IDENTITY").is_none(){
+                        id=id.child(button("temporary","Use temporary identity instead",c,false,cx.listener(|this,_,_,cx|{if !this.busy(){this.clear_secrets();this.mode=IdentityMode::Temporary;this.remember=false;}cx.notify();})));
+                    }
+                }
+                IdentityMode::Temporary=>{
+                    id=id.child(subtitle("Temporary identity changes on each launch and cannot be remembered across restarts.",c))
+                        .child(button("persistent","Create persistent identity instead",c,false,cx.listener(|this,_,_,cx|{if !this.busy(){this.mode=IdentityMode::Create;}cx.notify();})));
+                }
+                IdentityMode::Unavailable=>id=id.child(subtitle("Identity path unavailable. Resolve it before continuing.",c)),
+            }
+            if matches!(self.mode,IdentityMode::Existing|IdentityMode::Create){
+                id=id.child(button("remember-pass",if self.remember{"Remember passphrase in OS keychain: On"}else{"Remember passphrase in OS keychain: Off"},c,false,cx.listener(|this,_,_,cx|{if !this.busy(){this.remember=!this.remember;}cx.notify();})));
+            }
+            body=body.child(id).child(button("setup-start",if self.busy(){"Working…"}else{"Start ShareCraft"},c,true,cx.listener(|this,_,_,cx|{this.begin();cx.notify();})));
         }
         body=body.child(subtitle(self.notice.clone(),c));
-        div().id("setup-scroll").size_full().overflow_y_scroll().bg(rgb(c.bg)).text_color(rgb(c.text)).p_6().flex().justify_center().child(body)
+        div().id("setup-scroll").size_full().overflow_y_scroll().bg(rgb(c.bg)).text_color(rgb(c.text)).p_6().flex().justify_center().child(body).into_any_element()
     }
 }
 fn main(){

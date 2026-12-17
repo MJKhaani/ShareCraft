@@ -1,9 +1,8 @@
 //! Owns the TCP listener, discovery responder and transfer manager independently of GPUI.
 use k256::ecdsa::SigningKey;
 use sharecraft::diagnostics::{self,Event};
-use sharecraft::{discovery, identity, identity_store, manager::Manager, state::{self,History,Settings}};
+use sharecraft::{discovery, manager::Manager, state::{self,History,Settings}};
 use std::{fs,io,net::{SocketAddr,TcpListener},path::PathBuf,sync::{Arc,atomic::{AtomicBool,Ordering}},thread,time::Duration};
-use zeroize::Zeroizing;
 
 pub struct Runtime {
     pub manager:Manager,
@@ -20,27 +19,18 @@ pub struct Runtime {
     _responder:Option<discovery::Responder>,
 }
 impl Runtime {
-    pub fn start()->io::Result<Self>{
+    pub fn start(key:SigningKey,persistent_identity:bool)->io::Result<Self>{
         diagnostics::record(Event::DesktopStarting);
-        let result=Self::start_inner();
+        let result=Self::start_inner(key,persistent_identity);
         diagnostics::record(if result.is_ok(){Event::DesktopStarted}else{Event::DesktopStartFailed});
         result
     }
-    fn start_inner()->io::Result<Self>{
+    fn start_inner(key:SigningKey,persistent_identity:bool)->io::Result<Self>{
         let config=state::config_root()?;
         let settings_path=config.join("settings.json");
         let settings=Settings::load(&settings_path)?;
         let root=fs::canonicalize(settings.download_dir.as_ref().ok_or_else(||io::Error::other("Configure an existing private download directory with sharecraft settings download DIR"))?)?;
         if !root.is_dir(){return Err(io::Error::other("download root is not a directory"));}
-        let id_path=identity_store::default_path()?;
-        let (key,persistent_identity)=match fs::symlink_metadata(&id_path){
-            Ok(_)=>{
-                let pass=Zeroizing::new(rpassword::prompt_password("ShareCraft device identity passphrase: ")?);
-                (identity_store::load(&id_path,pass.as_bytes())?,true)
-            }
-            Err(e) if e.kind()==io::ErrorKind::NotFound&&std::env::var_os("SHARECRAFT_IDENTITY").is_none()=>(identity(),false),
-            Err(e)=>return Err(e),
-        };
         let history=if settings.retain_history{Some(History::open(config.join("history.json"))?)}else{None};
         let mut manager=Manager::new(key.clone(),settings.device_name.clone())?;
         if let Some(h)=history.clone(){manager=manager.with_history(h);}
