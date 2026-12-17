@@ -3,6 +3,8 @@ mod runtime;
 mod launch_args;
 mod instance;
 mod tray;
+mod notifications;
+mod native_open;
 use std::{cell::Cell,rc::Rc};
 use gpui::{App,Application,Bounds,ClickEvent,ClipboardItem,Context,Div,IntoElement,PathPromptOptions,Render,SharedString,Window,WindowBounds,WindowOptions,div,prelude::*,px,rgb,size};
 use runtime::Runtime;
@@ -50,6 +52,7 @@ struct Desktop{
     pending_files:Vec<PathBuf>,draft:String,draft_focus:FocusHandle,
     name_draft:String,listen_draft:String,name_focus:FocusHandle,listen_focus:FocusHandle,
     tray_ready:bool,close_policy:Rc<Cell<bool>>,
+    notifier:notifications::Notifier,
 }
 impl Desktop{
     fn new(rt:Runtime,close_policy:Rc<Cell<bool>>,cx:&mut Context<Self>)->Self{
@@ -61,17 +64,20 @@ impl Desktop{
             }
         }).detach();
         let dark=rt.settings.dark_theme;
+        let notifier=notifications::Notifier::new(rt.settings.native_notifications);
         let name_draft=rt.settings.device_name.clone();let listen_draft=rt.settings.listen.to_string();
-        Self{rt,page:Page::Devices,dark,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Vec::new(),draft:String::new(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy}
+        Self{rt,page:Page::Devices,dark,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Vec::new(),draft:String::new(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier}
     }
     fn tick(&mut self){
         self.poll_scan();
         if self.auto_scan&&self.page==Page::Devices&&self.scan.is_none()&&Instant::now()>=self.next_scan{self.refresh();}
         let snapshots=self.rt.manager.snapshots();
         self.seen.retain(|id,_|snapshots.iter().any(|s|s.id==*id));
+        let has_pending=snapshots.iter().any(|s|matches!(s.phase,Phase::Verify|Phase::AwaitingApproval));
         for s in snapshots{
-            if self.seen.insert(s.id,s.phase)!=Some(s.phase){diagnostics::record(Event::JobPhase(s.phase));}
+            if self.seen.insert(s.id,s.phase)!=Some(s.phase){diagnostics::record(Event::JobPhase(s.phase));self.notifier.observe(s.phase);}
         }
+        self.notifier.flush(has_pending);
     }
     fn refresh(&mut self){
         if self.scan.is_some(){return;}
@@ -358,6 +364,18 @@ impl Desktop{
                 })))
                 .child(subtitle("The receiver remains unlocked while minimized. Incoming transfers still require review and approval. Quit stops the receiver and cancels active transfers.",c))
                 .child(button("quit","Quit and cancel transfers",c,false,cx.listener(|this,_,_,cx|{this.close_policy.set(false);this.rt.manager.cancel_all();cx.quit();}))))
+            .child(panel(c).child("Native notifications")
+                .child(subtitle(self.notifier.label(),c))
+                .child(button("native-notifications",if s.native_notifications{"Native notifications: On"}else{"Native notifications: Off"},c,false,cx.listener(|this,_,_,cx|{
+                    let mut next=this.rt.settings.clone();next.native_notifications=!next.native_notifications;
+                    let result=this.rt.save_settings(next);
+                    if result.is_ok(){this.notifier.set_enabled(this.rt.settings.native_notifications);}
+                    this.report(result,"Notification preference saved.");cx.notify();
+                })))
+                .child(button("test-notification","Send test notification",c,false,cx.listener(|this,_,_,cx|{
+                    this.notice=if this.notifier.test(){"Test queued; check OS notifications.".into()}else{"Enable notifications and allow five seconds between requests.".into()};cx.notify();
+                })))
+                .child(subtitle("Generic review and result alerts only. No file names, device names, content or verification codes. OS notification policy still applies.",c)))
             .child(subtitle("Restart to apply saved service changes. Theme changes take effect immediately.",c))
             .child(title("Remembered devices"));
         if s.trusted_devices.is_empty(){body=body.child(panel(c).child("No remembered devices."));}
@@ -374,6 +392,7 @@ impl Desktop{
                 .child(subtitle(format!("TCP listener: {} · {}",self.rt.listen,if self.rt.receiver_running(){"Running"}else{"Stopped"}),c))
                 .child(subtitle(self.rt.discovery_status.clone(),c))
                 .child(subtitle(if self.tray_ready{"Tray registered (visibility depends on the desktop shell)"}else{"Native tray unavailable"},c))
+                .child(subtitle(self.notifier.label(),c))
                 .child(subtitle(if self.rt.persistent_identity{"Password-encrypted persistent identity"}else{"Ephemeral identity; select persistent identity on a future launch"},c))
                 .child(button("copy-id","Copy own public key",c,false,cx.listener(|this,_,_,cx|{cx.write_to_clipboard(ClipboardItem::new_string(this.rt.manager.public_id()));this.notice="Public key copied.".into();cx.notify();}))))
             .child(panel(c).child("Local data")
@@ -444,11 +463,12 @@ struct Launch{
     notice:String,picking:bool,
     initial_paths:Vec<PathBuf>,
     instance:instance::Primary,
+    native_events:mpsc::Receiver<Result<Vec<PathBuf>,&'static str>>,
     tray:Option<tray::Tray>,tray_attempted:bool,close_policy:Rc<Cell<bool>>,
     last_status:Option<tray::Status>,
 }
 impl Launch{
-    fn new(initial_paths:Vec<PathBuf>,instance:instance::Primary,window_handle:gpui::WindowHandle<Launch>,close_policy:Rc<Cell<bool>>,cx:&mut Context<Self>)->Self{
+    fn new(initial_paths:Vec<PathBuf>,instance:instance::Primary,native_events:mpsc::Receiver<Result<Vec<PathBuf>,&'static str>>,window_handle:gpui::WindowHandle<Launch>,close_policy:Rc<Cell<bool>>,cx:&mut Context<Self>)->Self{
         let loaded=sharecraft::state::config_root().and_then(|p|{
             let path=p.join("settings.json");
             Settings::load(&path).map(|settings|(path,settings))
@@ -472,30 +492,43 @@ impl Launch{
                 if window_handle.update(cx,|view,window,cx|{view.poll_forward(window,cx);view.poll(cx);view.poll_tray(window,cx);}).is_err(){break;}
             }
         }).detach();
-        Self{settings,path,identity_path,mode,password:Zeroizing::new(Vec::new()),confirmation:Zeroizing::new(Vec::new()),password_focus:cx.focus_handle(),confirm_focus:cx.focus_handle(),remember:false,keychain_busy:false,starting:None,desktop:None,notice,picking:false,initial_paths,instance,tray:None,tray_attempted:false,close_policy,last_status:None}
+        Self{settings,path,identity_path,mode,password:Zeroizing::new(Vec::new()),confirmation:Zeroizing::new(Vec::new()),password_focus:cx.focus_handle(),confirm_focus:cx.focus_handle(),remember:false,keychain_busy:false,starting:None,desktop:None,notice,picking:false,initial_paths,instance,native_events,tray:None,tray_attempted:false,close_policy,last_status:None}
+    }
+    fn stage_launch(&mut self,paths:Vec<PathBuf>,window:&mut Window,cx:&mut Context<Self>){
+        cx.activate(true);window.activate_window();
+        if let Some(desktop)=&self.desktop{
+            desktop.update(cx,|view,cx|{
+                view.page=Page::Devices;
+                if paths.is_empty(){view.notice="ShareCraft is already running.".into();}
+                else{view.stage_files(paths);}
+                cx.notify();
+            });
+        }else{
+            let mut next=self.initial_paths.clone();
+            for path in paths{
+                if !next.contains(&path){next.push(path);}
+                if next.len()>1024{self.notice="Forwarded selection exceeds 1024 paths; previous selection preserved.".into();cx.notify();return;}
+            }
+            self.initial_paths=next;
+            self.notice=format!("{} launch item(s) staged for review after identity unlock.",self.initial_paths.len());
+        }
+        cx.notify();
     }
     fn poll_forward(&mut self,window:&mut Window,cx:&mut Context<Self>){
         for _ in 0..4{
             let Some(paths)=self.instance.try_recv()else{break;};
-            // Restore/activate the existing app where the window manager permits.
-            cx.activate(true);window.activate_window();
-            if let Some(desktop)=&self.desktop{
-                desktop.update(cx,|view,cx|{
-                    view.page=Page::Devices;
-                    if paths.is_empty(){view.notice="ShareCraft is already running.".into();}
-                    else{view.stage_files(paths);}
+            self.stage_launch(paths,window,cx);
+        }
+        for _ in 0..4{
+            match self.native_events.try_recv(){
+                Ok(Ok(paths))=>self.stage_launch(paths,window,cx),
+                Ok(Err(message))=>{
+                    if let Some(desktop)=&self.desktop{desktop.update(cx,|view,cx|{view.notice=message.into();cx.notify();});}
+                    else{self.notice=message.into();}
                     cx.notify();
-                });
-            }else{
-                let mut next=self.initial_paths.clone();
-                for path in paths{
-                    if !next.contains(&path){next.push(path);}
-                    if next.len()>1024{self.notice="Forwarded selection exceeds 1024 paths; previous selection preserved.".into();cx.notify();return;}
                 }
-                self.initial_paths=next;
-                self.notice=format!("{} launch item(s) staged for review after identity unlock.",self.initial_paths.len());
+                Err(_)=>break,
             }
-            cx.notify();
         }
     }
     fn poll_tray(&mut self,window:&mut Window,cx:&mut Context<Self>){
@@ -773,7 +806,15 @@ fn main(){
         Ok(instance::Start::Primary(primary))=>primary,
         Err(e)=>{eprintln!("ShareCraft Desktop instance: {e}");std::process::exit(1);}
     };
-    Application::new().run(move|cx:&mut App|{
+    let app=Application::new();
+    let (native_tx,native_rx)=mpsc::sync_channel(8);
+    let open_tx=native_tx.clone();
+    app.on_open_urls(move|urls|{
+        if open_tx.try_send(native_open::file_urls(urls)).is_err(){eprintln!("ShareCraft: native open queue full or closed");}
+    });
+    app.on_reopen(move|_|{let _=native_tx.try_send(Ok(Vec::new()));});
+    app.run(move|cx:&mut App|{
+
         cx.on_window_closed(|cx|{if cx.windows().is_empty(){cx.quit();}}).detach();
         let bounds=Bounds::centered(None,size(px(1060.),px(720.)),cx);
         cx.open_window(WindowOptions{window_bounds:Some(WindowBounds::Windowed(bounds)),..Default::default()},move|window,cx|{
@@ -784,7 +825,7 @@ fn main(){
             });
             let handle=gpui::WindowHandle::<Launch>::new(window.window_handle().window_id());
             window.set_window_title("ShareCraft");
-            cx.new(|cx|Launch::new(paths,primary,handle,policy,cx))
+            cx.new(|cx|Launch::new(paths,primary,native_rx,handle,policy,cx))
         }).expect("open ShareCraft window");
         cx.activate(true);
     });

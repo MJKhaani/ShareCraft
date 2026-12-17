@@ -57,9 +57,10 @@ The estimates below track the **active development branch**, including work awai
 | Desktop GUI | 70% |
 | Graphical setup wizard | 85% |
 | CI and release automation | 85% |
-| System tray integration | 65% |
+| System tray integration | 70% |
+| Native notifications | 60% |
 | Drag-and-drop sharing | 60% |
-| Native share-menu integration | 80% |
+| Native share-menu integration | 85% |
 | WebRTC connectivity | 0% |
 | Native installation packages | 40% |
 
@@ -152,3 +153,6 @@ Portable desktop packages include optional per-user Windows Explorer Send To and
 
 ### Background operation
 The desktop preview includes a native tray/status item and an opt-in **Keep running on close** setting. This minimizes an unlocked application rather than hiding it entirely. The tray offers Open ShareCraft, View transfers and Quit and cancel transfers; no sensitive transfer content is displayed. Native tray availability varies with the OS/session and is awaiting runtime validation.
+
+### Notifications and macOS file opening
+Optional generic native transfer alerts are disabled by default, with a test action in Settings. Packaged Windows and bundled macOS applications use their own app identity; Linux/FreeBSD use the desktop notification service. macOS alternate document-open events stage local paths for review without changing default file associations. Native runtime verification and the full macOS Share Extension remain pending.

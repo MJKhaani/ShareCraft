@@ -4,7 +4,7 @@ use std::{fs,io::{self,Read,Write},path::{Path,PathBuf},sync::Mutex,time::{Syste
 const MAX_BYTES:u64=1024*1024;
 static LOCK:Mutex<()>=Mutex::new(());
 #[derive(Clone,Copy,Debug)]
-pub enum Event{DesktopStarting,DesktopStarted,DesktopStartFailed,DesktopStopped,DiscoveryStarted,DiscoveryFinished,DiscoveryFailed,ReceiverFailed,SettingsSaved,SettingsFailed,JobPhase(Phase)}
+pub enum Event{DesktopStarting,DesktopStarted,DesktopStartFailed,DesktopStopped,DiscoveryStarted,DiscoveryFinished,DiscoveryFailed,ReceiverFailed,SettingsSaved,SettingsFailed,NotificationSubmitted,NotificationFailed,JobPhase(Phase)}
 pub fn directory()->io::Result<PathBuf>{
     if let Some(p)=std::env::var_os("SHARECRAFT_LOG_DIR").filter(|v|!v.is_empty()){return Ok(p.into());}
     let home=||std::env::var_os("HOME").map(PathBuf::from).ok_or_else(||io::Error::other("HOME unavailable; set SHARECRAFT_LOG_DIR"));
@@ -46,7 +46,7 @@ fn tail_at(dir:&Path)->io::Result<String>{
     if data.len() as u64>MAX_BYTES+256{return Err(io::Error::other("diagnostic file grew beyond limit"));}
     let text=String::from_utf8_lossy(&data);
     // Only export recognized records, even if a local file was edited.
-    let allowed=["DesktopStarting","DesktopStarted","DesktopStartFailed","DesktopStopped","DiscoveryStarted","DiscoveryFinished","DiscoveryFailed","ReceiverFailed","SettingsSaved","SettingsFailed","JobPhase(Connecting)","JobPhase(Handshake)","JobPhase(Verify)","JobPhase(AwaitingApproval)","JobPhase(AwaitingPeer)","JobPhase(Transferring)","JobPhase(Completed)","JobPhase(Failed)","JobPhase(Cancelled)","JobPhase(Declined)"];
+    let allowed=["DesktopStarting","DesktopStarted","DesktopStartFailed","DesktopStopped","DiscoveryStarted","DiscoveryFinished","DiscoveryFailed","ReceiverFailed","SettingsSaved","SettingsFailed","NotificationSubmitted","NotificationFailed","JobPhase(Connecting)","JobPhase(Handshake)","JobPhase(Verify)","JobPhase(AwaitingApproval)","JobPhase(AwaitingPeer)","JobPhase(Transferring)","JobPhase(Completed)","JobPhase(Failed)","JobPhase(Cancelled)","JobPhase(Declined)"];
     let mut lines:Vec<_>=text.lines().rev().filter(|line|line.split_once(' ').is_some_and(|(ts,event)|ts.parse::<u64>().is_ok()&&allowed.contains(&event))).take(100).collect();
     lines.reverse();Ok(lines.join("\n"))
 }

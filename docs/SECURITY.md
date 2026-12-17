@@ -27,3 +27,6 @@ The x64 COM surrogate handler accepts only selected filesystem paths, bounds pat
 
 ## Background mode privacy
 Opt-in background-on-close keeps the unlocked runtime and private key in memory and can continue accepting connection attempts; it is not an identity lock. The user still must verify and approve each transfer. Tray/menu and window-title status expose only generic job counts and listener state, never peer identity, file names, text or SAS. Tray registration failure does not silently keep a closed window running. Explicit quit requests cancellation; no automatic startup or auto-accept. Native event-loop and OS session behavior require runtime verification.
+
+## Native notifications and document events
+Notifications are opt-in, generic, rate-limited and coalesced. Only a closed review/result/test message enum crosses to the OS; never peer names, paths, contents or verification codes. No notification approval action or auto-send. Windows uses current package AUMID rather than another application; macOS uses own bundle identity. Disabling invalidates queued notifications but cannot retract an OS call in progress or OS-retained banners. Native document-open requests are bounded, local file URLs only, validated and staged for manual review. No network URL fetching or default association changes.

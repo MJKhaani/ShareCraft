@@ -56,10 +56,12 @@ pub struct Settings{
     pub dark_theme:bool,
     #[serde(default)]
     pub background_on_close:bool,
+    #[serde(default)]
+    pub native_notifications:bool,
     pub trusted_devices:BTreeMap<String,String>,
 }
 impl Default for Settings{
-    fn default()->Self{Self{version:1,device_name:"ShareCraft".into(),listen:"0.0.0.0:52638".parse().unwrap(),discoverable:false,download_dir:None,retain_history:false,dark_theme:true,background_on_close:false,trusted_devices:BTreeMap::new()}}
+    fn default()->Self{Self{version:1,device_name:"ShareCraft".into(),listen:"0.0.0.0:52638".parse().unwrap(),discoverable:false,download_dir:None,retain_history:false,dark_theme:true,background_on_close:false,native_notifications:false,trusted_devices:BTreeMap::new()}}
 }
 impl Settings{
     pub fn validate(&self)->io::Result<()>{
@@ -118,12 +120,13 @@ mod tests{
     #[test]fn settings_roundtrip_and_invalid_version(){
         let dir=tempfile::tempdir().unwrap();let path=dir.path().join("settings.json");
         let mut s=Settings::load(&path).unwrap();assert!(!s.discoverable);assert!(!s.retain_history);
-        s.device_name="My Desktop".into();s.dark_theme=false;s.background_on_close=true;s.save(&path).unwrap();
+        s.device_name="My Desktop".into();s.dark_theme=false;s.background_on_close=true;s.native_notifications=true;s.save(&path).unwrap();
+        assert!(Settings::load(&path).unwrap().native_notifications);
         assert!(Settings::load(&path).unwrap().background_on_close);
         assert!(!Settings::load(&path).unwrap().dark_theme);
         assert_eq!(Settings::load(&path).unwrap().device_name,"My Desktop");
-        let mut raw:serde_json::Value=serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();raw.as_object_mut().unwrap().remove("dark_theme");raw.as_object_mut().unwrap().remove("background_on_close");
-        fs::write(&path,serde_json::to_vec(&raw).unwrap()).unwrap();assert!(Settings::load(&path).unwrap().dark_theme);assert!(!Settings::load(&path).unwrap().background_on_close);
+        let mut raw:serde_json::Value=serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();raw.as_object_mut().unwrap().remove("dark_theme");raw.as_object_mut().unwrap().remove("background_on_close");raw.as_object_mut().unwrap().remove("native_notifications");
+        fs::write(&path,serde_json::to_vec(&raw).unwrap()).unwrap();assert!(Settings::load(&path).unwrap().dark_theme);assert!(!Settings::load(&path).unwrap().background_on_close);assert!(!Settings::load(&path).unwrap().native_notifications);
         raw["version"]=9.into();
         fs::write(&path,serde_json::to_vec(&raw).unwrap()).unwrap();assert!(Settings::load(&path).is_err());
     }

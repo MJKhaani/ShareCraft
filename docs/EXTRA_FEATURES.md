@@ -17,3 +17,6 @@ Custom name already exists in original config and IPC; provide profile editing, 
 Microsoft references: https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/integrate-packaged-app-with-file-explorer and https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nn-shobjidl_core-iexplorercommand .
 
 Milestone 11 adds the C++ handler and full MSIX packaging path under windows/shell/. The Windows x64 build runs native command-line/COM contract tests and MakeAppx validation. The command is registered for files and directories, with explicit length/count limits. Signed installation and actual Windows 11 Explorer acceptance remain mandatory and pending. No production publisher certificate is configured.
+
+### Native notifications and macOS document-open status
+Milestone 13 implements opt-in generic native notifications, rate-limited worker submission and local document-open events via GPUI with alternate macOS file/folder handler declarations. Actual OS delivery/permissions and Finder behavior remain acceptance tests. macOS Share Extension and GNOME-specific share integration remain outstanding.

@@ -21,6 +21,9 @@ class PackageTests(unittest.TestCase):
                         with zipfile.ZipFile(out) as archive:
                             info = plistlib.loads(archive.read("ShareCraft.app/Contents/Info.plist"))
                             self.assertEqual(info["CFBundleExecutable"], "sharecraft-desktop")
+                            doc_type = info["CFBundleDocumentTypes"][0]
+                            self.assertEqual(doc_type["LSHandlerRank"], "Alternate")
+                            self.assertEqual(doc_type["LSItemContentTypes"], ["public.data", "public.folder"])
                             exe = archive.getinfo("ShareCraft.app/Contents/MacOS/sharecraft-desktop")
                             self.assertEqual(archive.read(exe), binary.read_bytes())
                             self.assertEqual(exe.create_system, 3)

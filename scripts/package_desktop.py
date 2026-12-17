@@ -46,6 +46,12 @@ def package(target, binary, logo, output, version, icon=None, msix=None):
                 "CFBundleVersion": version,
                 "CFBundleShortVersionString": version,
                 "NSHighResolutionCapable": True,
+                "CFBundleDocumentTypes": [{
+                    "CFBundleTypeName": "Files and folders for sharing",
+                    "CFBundleTypeRole": "Viewer",
+                    "LSHandlerRank": "Alternate",
+                    "LSItemContentTypes": ["public.data", "public.folder"],
+                }],
                 "NSLocalNetworkUsageDescription": "ShareCraft discovers nearby devices and transfers files on your local network.",
             }
             shutil.copyfile(logo, resources / "logo.png")
