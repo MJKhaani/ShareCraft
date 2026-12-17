@@ -148,4 +148,4 @@ The development branch now calls the reusable five-target GUI build and packagin
 ShareCraft's license has not yet been finalized. The extracted LANDrop application and its assets are not redistributed. LANDrop is a separate product.
 
 ### File-manager integration
-Portable desktop packages include optional per-user Windows Explorer Send To and Linux/BSD XDG launcher/KDE service-menu registration scripts. See [desktop guide](docs/DESKTOP.md) for install/remove commands. Selected files are staged for review, never automatically sent.
+Portable desktop packages include optional per-user Windows Explorer Send To and Linux/BSD XDG launcher/KDE service-menu registration scripts. See [desktop guide](docs/DESKTOP.md) for install/remove commands. Selected files are staged for review, never automatically sent. The native Windows 11 primary context-menu action is a required upcoming feature; legacy Send To alone does not satisfy it.
