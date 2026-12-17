@@ -35,6 +35,11 @@ jobs:
         if: runner.os == 'Windows'
       - run: python3 scripts/test_filemanager.py
         if: runner.os != 'Windows'
+      - name: Build and validate Windows 11 Explorer MSIX
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./windows/shell/build-msix.ps1 -Executable desktop/target/release/sharecraft-desktop.exe -Output windows-msix
       - name: Package native application
         shell: bash
         env:
@@ -43,7 +48,7 @@ jobs:
           set -eu
           binary=desktop/target/release/sharecraft-desktop
           if [ "$RUNNER_OS" = "Windows" ]; then
-            python scripts/package_desktop.py --target "$TARGET" --binary "$binary.exe"
+            python scripts/package_desktop.py --target "$TARGET" --binary "$binary.exe" --msix windows-msix/ShareCraft-x64.msix
           elif [ "$RUNNER_OS" = "macOS" ]; then
             mkdir -p ShareCraft.iconset
             for size in 16 32 128 256 512; do

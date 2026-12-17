@@ -35,6 +35,19 @@ class PackageTests(unittest.TestCase):
                             self.assertEqual(archive.getmember("ShareCraft/sharecraft-desktop").mode, 0o755)
                             self.assertEqual(archive.getmember("ShareCraft/sharecraft.desktop").mode, 0o644)
                             self.assertTrue(archive.getmember("ShareCraft/sharecraft-filemanager.py").isfile())
+    def test_windows_msix_included(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            binary = root / "binary"
+            binary.write_bytes(b"fixture")
+            logo = root / "logo.png"
+            logo.write_bytes(b"logo")
+            msix = root / "test.msix"
+            msix.write_bytes(b"msix fixture")
+            out = package("windows-x86_64", binary, logo, root / "dist", "0.1.0", msix=msix)
+            with zipfile.ZipFile(out) as archive:
+                self.assertEqual(archive.read("ShareCraft/ShareCraft-x64.msix"), msix.read_bytes())
+                self.assertIn("ShareCraft/install-msix.ps1", archive.namelist())
     def test_missing_binary_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

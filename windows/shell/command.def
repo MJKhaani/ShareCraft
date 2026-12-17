@@ -1,0 +1,4 @@
+LIBRARY ShareCraftCommand
+EXPORTS
+    DllGetClassObject PRIVATE
+    DllCanUnloadNow PRIVATE

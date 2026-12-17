@@ -8,3 +8,5 @@ LanDrop.zip
 .env
 
 /desktop/target/
+
+/windows-msix/

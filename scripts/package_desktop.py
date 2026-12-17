@@ -23,7 +23,7 @@ Categories=Network;Utility;
 def archive_mode(path, executable):
     return 0o755 if path == executable or path.is_dir() else 0o644
 
-def package(target, binary, logo, output, version, icon=None):
+def package(target, binary, logo, output, version, icon=None, msix=None):
     if target not in TARGETS or not binary.is_file() or not logo.is_file():
         raise ValueError("missing native binary/logo or unsupported target")
     if not version or any(c not in "0123456789." for c in version):
@@ -61,6 +61,9 @@ def package(target, binary, logo, output, version, icon=None):
             scripts = Path(__file__).resolve().parent
             if target.startswith("windows-"):
                 shutil.copyfile(scripts / "sharecraft-sendto.ps1", folder / "sharecraft-sendto.ps1")
+                if msix is not None:
+                    shutil.copyfile(msix, folder / "ShareCraft-x64.msix")
+                    shutil.copyfile(scripts.parent / "windows/shell/install-msix.ps1", folder / "install-msix.ps1")
             else:
                 (folder / "sharecraft.desktop").write_text(DESKTOP_ENTRY, encoding="utf-8")
                 shutil.copyfile(scripts / "sharecraft-filemanager.py", folder / "sharecraft-filemanager.py")
@@ -68,7 +71,8 @@ def package(target, binary, logo, output, version, icon=None):
                 "ShareCraft development preview\n"
                 "Run the included native executable. Choose a private receive directory and unlock or create an identity.\n"
                 "File paths passed to the executable are staged for explicit review; no automatic transfer.\n"
-                "Windows: run sharecraft-sendto.ps1 -Action Install to add the per-user Explorer Send To shortcut.\n"
+                "Windows: legacy Explorer Send To via sharecraft-sendto.ps1 -Action Install.\n"
+                "The optional Windows 11 MSIX preview requires a trusted publisher signature before installation. See docs/DESKTOP.md.\n"
                 "Linux/BSD: run python3 sharecraft-filemanager.py install to register user-level desktop integration.\n"
                 "Use the corresponding Remove/uninstall action before moving the portable folder.\n"
                 "Native graphics and credential services may be required. No installer, signing or runtime certification.\n"
@@ -115,8 +119,9 @@ def main():
     p.add_argument("--output", type=Path, default=Path("desktop-dist"))
     p.add_argument("--version", default="0.1.0")
     p.add_argument("--icon", type=Path)
+    p.add_argument("--msix", type=Path, help="optional Windows 11 MSIX build")
     a = p.parse_args()
-    print(package(a.target, a.binary, a.logo, a.output, a.version, a.icon))
+    print(package(a.target, a.binary, a.logo, a.output, a.version, a.icon, a.msix))
 
 if __name__ == "__main__":
     main()
