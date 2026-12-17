@@ -5,7 +5,7 @@ use runtime::Runtime;
 use zeroize::{Zeroize,Zeroizing};
 use sharecraft::{identity,identity_store};
 use k256::ecdsa::SigningKey;
-use gpui::{FocusHandle,KeyDownEvent};
+use gpui::{ExternalPaths,FocusHandle,KeyDownEvent};
 use sharecraft::diagnostics::{self,Event};
 use std::{collections::HashMap,path::PathBuf,time::Instant};
 use sharecraft::{discovery,manager::{Phase,Snapshot},state::Settings};
@@ -43,6 +43,8 @@ struct Desktop{
     scan:Option<mpsc::Receiver<std::io::Result<Vec<discovery::Peer>>>>,
     notice:String,opening_picker:bool,
     auto_scan:bool,next_scan:Instant,seen:HashMap<u64,Phase>,
+    pending_files:Vec<PathBuf>,draft:String,draft_focus:FocusHandle,
+    name_draft:String,listen_draft:String,name_focus:FocusHandle,listen_focus:FocusHandle,
 }
 impl Desktop{
     fn new(rt:Runtime,cx:&mut Context<Self>)->Self{
@@ -53,7 +55,9 @@ impl Desktop{
                 if this.update(cx,|view,cx|{view.tick();cx.notify();}).is_err(){break;}
             }
         }).detach();
-        Self{rt,page:Page::Devices,dark:true,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new()}
+        let dark=rt.settings.dark_theme;
+        let name_draft=rt.settings.device_name.clone();let listen_draft=rt.settings.listen.to_string();
+        Self{rt,page:Page::Devices,dark,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Vec::new(),draft:String::new(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle()}
     }
     fn tick(&mut self){
         self.poll_scan();
@@ -112,9 +116,67 @@ impl Desktop{
         let r=self.rt.manager.send_text(peer.address,peer.key,text);
         self.report(r,"Text job started. Compare codes before sending.");self.page=Page::Transfers;
     }
+    // A drop or picker selection never starts network activity by itself.
+    fn stage_files(&mut self,paths:Vec<PathBuf>){
+        if paths.is_empty(){return;}
+        let mut next=self.pending_files.clone();
+        for path in paths{
+            if !path.is_absolute(){self.notice="Only absolute local paths are accepted.".into();return;}
+            if !next.contains(&path){
+                if next.len()>=1024{self.notice="Maximum 1024 selected paths; selection unchanged.".into();return;}
+                next.push(path);
+            }
+        }
+        self.pending_files=next;
+        self.notice="Review the selected files and recipient, then Send files.".into();
+    }
+    fn send_pending(&mut self){
+        let Some(peer)=self.selected_peer()else{self.notice="Select a recipient first.".into();return;};
+        if self.pending_files.is_empty(){return;}
+        let result=self.rt.manager.send_files(peer.address,peer.key,self.pending_files.clone());
+        if result.is_ok(){self.pending_files.clear();self.page=Page::Transfers;}
+        self.report(result,"File job started. Compare codes with the recipient.");
+    }
+    fn send_draft(&mut self){
+        let Some(peer)=self.selected_peer()else{self.notice="Select a recipient first.".into();return;};
+        if self.draft.is_empty(){self.notice="Enter text before sending.".into();return;}
+        let result=self.rt.manager.send_text(peer.address,peer.key,self.draft.clone());
+        if result.is_ok(){self.draft.clear();self.page=Page::Transfers;}
+        self.report(result,"Text job started. Compare codes with the recipient.");
+    }
+    fn save_network(&mut self){
+        let mut next=self.rt.settings.clone();
+        next.device_name=self.name_draft.trim().to_owned();
+        match self.listen_draft.trim().parse::<SocketAddr>(){
+            Ok(addr)=>next.listen=addr,
+            Err(_)=>{self.notice="Use a numeric IP:PORT listening address.".into();return;}
+        }
+        self.save(next);
+    }
+    fn field(&self,which:u8,c:Colors,cx:&mut Context<Self>)->impl IntoElement{
+        let (focus,text,hint,limit)=match which{
+            0=>(self.draft_focus.clone(),&self.draft,"Click and type a message",65536),
+            1=>(self.name_focus.clone(),&self.name_draft,"Device name",256),
+            _=>(self.listen_focus.clone(),&self.listen_draft,"0.0.0.0:52638",128),
+        };
+        let displayed=if text.is_empty(){hint.to_string()}else{text.clone()};
+        div().id(format!("edit-{which}")).track_focus(&focus)
+            .p_3().rounded_md().border_1().border_color(rgb(c.border)).bg(rgb(c.raised))
+            .child(displayed).on_click(move|_,window,_|window.focus(&focus))
+            .on_key_down(cx.listener(move|this,event:&KeyDownEvent,_,cx|{
+                let target=match which{0=>&mut this.draft,1=>&mut this.name_draft,_=>&mut this.listen_draft};
+                let k=&event.keystroke;
+                if k.modifiers.control||k.modifiers.platform||k.modifiers.function{return;}
+                if k.key=="backspace"{target.pop();}
+                else if k.key=="enter"&&which==0&&target.len()<limit{target.push('\n');}
+                else if let Some(text)=&k.key_char{
+                    if !text.chars().any(char::is_control)&&target.len()+text.len()<=limit{target.push_str(text);}
+                }
+                cx.notify();
+            }))
+    }
     fn choose_files(&mut self,dirs:bool,cx:&mut Context<Self>){
         if self.opening_picker{return;}
-        let Some(peer)=self.selected_peer()else{self.notice="Select a device first.".into();return;};
         self.opening_picker=true;
         let picker=cx.prompt_for_paths(PathPromptOptions{files:!dirs,directories:dirs,multiple:true,prompt:Some("Select items to send".into())});
         cx.spawn(async move |view,cx|{
@@ -123,8 +185,7 @@ impl Desktop{
                 this.opening_picker=false;
                 match result{
                     Ok(Ok(Some(paths))) if !paths.is_empty()=>{
-                        let r=this.rt.manager.send_files(peer.address,peer.key,paths);
-                        this.report(r,"File job started. Compare codes with the recipient.");this.page=Page::Transfers;
+                        this.stage_files(paths);
                     }
                     Ok(Ok(_))=>this.notice="Selection cancelled.".into(),
                     _=>this.notice="File picker unavailable. Check platform portal/file-dialog support.".into(),
@@ -173,11 +234,32 @@ impl Desktop{
                 .child(div().flex().flex_col().gap_1().child(label).child(subtitle(format!("{} · {}",p.address,p.kind.chars().filter(|ch|!ch.is_control()).take(30).collect::<String>()),c)))
                 .child(button(format!("select-{}",p.key),if selected{"Selected"}else{"Select"},c,selected,cx.listener(move|this,_,_,cx|{this.selected=Some(key.clone());cx.notify();})))));
         }
+        list=list.child(panel(c).child("Prepare files and folders")
+            .child(div().id("external-file-drop").p_5().rounded_lg().border_1().border_color(rgb(c.accent))
+                .bg(rgb(c.raised)).child("Drop files or folders here")
+                .on_drop(cx.listener(|this,paths:&ExternalPaths,_,cx|{this.stage_files(paths.paths().to_vec());cx.notify();})))
+            .child(div().flex().flex_wrap().gap_2()
+                .child(button("files","Choose files",c,false,cx.listener(|this,_,_,cx|{this.choose_files(false,cx);cx.notify();})))
+                .child(button("folders","Choose folders",c,false,cx.listener(|this,_,_,cx|{this.choose_files(true,cx);cx.notify();})))));
+        if !self.pending_files.is_empty(){
+            let recipient=self.selected_peer().map(|p|format!("{} · {}",p.name.chars().filter(|ch|!ch.is_control()).take(80).collect::<String>(),p.address)).unwrap_or_else(||"No recipient selected".into());
+            let mut review=panel(c).child(format!("{} selected item(s)",self.pending_files.len())).child(subtitle(format!("Recipient: {recipient}"),c));
+            for path in self.pending_files.iter().take(12){
+                let name=path.file_name().map(|s|s.to_string_lossy().into_owned()).unwrap_or_else(||"Selected path".into());
+                review=review.child(subtitle(name.chars().filter(|ch|!ch.is_control()).take(180).collect::<String>(),c));
+            }
+            if self.pending_files.len()>12{review=review.child(subtitle(format!("… and {} more",self.pending_files.len()-12),c));}
+            list=list.child(review.child(div().flex().gap_2()
+                .child(button("send-staged","Send files",c,true,cx.listener(|this,_,_,cx|{this.send_pending();cx.notify();})))
+                .child(button("clear-staged","Clear selection",c,false,cx.listener(|this,_,_,cx|{this.pending_files.clear();this.notice="Selection cleared.".into();cx.notify();})))));
+        }
         if self.selected_peer().is_some(){
-            list=list.child(panel(c).child("Send to selected device").child(div().flex().flex_wrap().gap_2()
-                .child(button("files","Choose files",c,true,cx.listener(|this,_,_,cx|{this.choose_files(false,cx);cx.notify();})))
-                .child(button("folders","Choose folders",c,false,cx.listener(|this,_,_,cx|{this.choose_files(true,cx);cx.notify();})))
-                .child(button("clipboard","Send clipboard text",c,false,cx.listener(|this,_,_,cx|{this.send_clipboard(cx);cx.notify();})))));
+            list=list.child(panel(c).child("Send text to selected device")
+                .child(self.field(0,c,cx)).child(subtitle(format!("{} / 65536 bytes",self.draft.len()),c))
+                .child(div().flex().flex_wrap().gap_2()
+                    .child(button("send-draft","Send message",c,true,cx.listener(|this,_,_,cx|{this.send_draft();cx.notify();})))
+                    .child(button("clear-draft","Clear message",c,false,cx.listener(|this,_,_,cx|{this.draft.clear();cx.notify();})))
+                    .child(button("clipboard","Send clipboard text",c,false,cx.listener(|this,_,_,cx|{this.send_clipboard(cx);cx.notify();})))));
         }
         list
     }
@@ -250,15 +332,18 @@ impl Desktop{
         let s=&self.rt.settings;
         let mut body=div().flex().flex_col().gap_3().child(title("Settings"))
             .child(panel(c).child("Device and network")
-                .child(subtitle(format!("Name: {} · Listen: {}",s.device_name,s.listen),c))
+                .child(subtitle("Device name",c)).child(self.field(1,c,cx))
+                .child(subtitle("Listening address (numeric IP:PORT)",c)).child(self.field(2,c,cx))
+                .child(button("save-network","Save device and network settings",c,true,cx.listener(|this,_,_,cx|{this.save_network();cx.notify();})))
+                .child(button("reset-network","Reset unsaved edits",c,false,cx.listener(|this,_,_,cx|{this.name_draft=this.rt.settings.device_name.clone();this.listen_draft=this.rt.settings.listen.to_string();cx.notify();})))
                 .child(button("visible",if s.discoverable{"Disable visibility on next launch"}else{"Enable visibility on next launch"},c,false,cx.listener(|this,_,_,cx|{let mut s=this.rt.settings.clone();s.discoverable=!s.discoverable;this.save(s);cx.notify();})))
-                .child(button("theme",if self.dark{"Switch to light theme"}else{"Switch to dark theme"},c,false,cx.listener(|this,_,_,cx|{this.dark=!this.dark;cx.notify();}))))
+                .child(button("theme",if self.dark{"Switch to light theme"}else{"Switch to dark theme"},c,false,cx.listener(|this,_,_,cx|{let mut next=this.rt.settings.clone();next.dark_theme=!this.dark;let r=this.rt.save_settings(next);if r.is_ok(){this.dark=this.rt.settings.dark_theme;}this.report(r,"Theme saved.");cx.notify();}))))
             .child(panel(c).child("Receive directory")
                 .child(subtitle(s.download_dir.as_ref().map(|p|p.display().to_string()).unwrap_or_else(||"Not configured".into()),c))
                 .child(button("root","Choose receive directory",c,false,cx.listener(|this,_,_,cx|{this.choose_root(cx);cx.notify();}))))
             .child(panel(c).child("Privacy")
                 .child(button("history-setting",if s.retain_history{"Disable history on next launch"}else{"Enable history on next launch"},c,false,cx.listener(|this,_,_,cx|{let mut s=this.rt.settings.clone();s.retain_history=!s.retain_history;this.save(s);cx.notify();}))))
-            .child(subtitle("Restart to apply saved service changes. Name and port can be edited through the CLI.",c))
+            .child(subtitle("Restart to apply saved service changes. Theme changes take effect immediately.",c))
             .child(title("Remembered devices"));
         if s.trusted_devices.is_empty(){body=body.child(panel(c).child("No remembered devices."));}
         for (k,label) in &s.trusted_devices{
@@ -533,7 +618,7 @@ impl Launch{
         let text=if confirm{masked(&self.confirmation)}else{masked(&self.password)};
         div().id(if confirm{"confirm-field"}else{"password-field"}).track_focus(&focus)
             .border_1().border_color(rgb(c.border)).bg(rgb(c.raised)).rounded_md().p_3()
-            .child(text).on_click(move|_,window,cx|window.focus(&focus,cx))
+            .child(text).on_click(move|_,window,_|window.focus(&focus))
             .on_key_down(cx.listener(move|this,event:&KeyDownEvent,_,cx|{
                 if !this.busy(){
                     if confirm{secret_edit(&mut this.confirmation,event);}else{secret_edit(&mut this.password,event);}

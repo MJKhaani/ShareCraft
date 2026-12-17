@@ -56,3 +56,9 @@
 
 ## Documentation consolidation
 - Kept one canonical specification per subject, with a single root progress record. Removed obsolete analysis progress and the duplicate historical guide; retained reviewed protocol evidence, security requirements, desktop feature acceptance criteria and current diagnostic instructions. Source code and workflows unchanged.
+
+## Milestone 7 — desktop sharing and settings
+- Milestone 6 core CI run 50103421314 passed all seven targets. Desktop run 50103421334 failed in the application at GPUI Window::focus (one argument, not two); fixed the call. New desktop CI remains required.
+- Added native ExternalPaths file/folder drop zone and a shared picker/drop review list, with deduplication, bounded selection, visible recipient and explicit Send files action. No transfer starts on drop or picker completion. Existing verification and receiver consent remain mandatory.
+- Added keyboard text composer with explicit send and clear, and editable device name/listening address with validation and restart guidance. Persisted light/dark preference using backward-compatible serde default; added settings migration test. Minimal fields do not support IME, caret selection or rich editing.
+- Reconciled main's documentation and logo changes into the development branch history; preserved source and CI gates. Native GUI runtime and keychain testing still pending. No mobile development.

@@ -43,6 +43,7 @@ fn label_ok(s:&str)->bool{!s.trim().is_empty()&&s.len()<=256&&!s.chars().any(cha
 fn key_ok(s:&str)->bool{
     STANDARD.decode(s).ok().is_some_and(|bytes|bytes.len()==33&&STANDARD.encode(&bytes)==s&&k256::ecdsa::VerifyingKey::from_sec1_bytes(&bytes).is_ok())
 }
+fn default_dark_theme()->bool{true}
 #[derive(Clone,Debug,Serialize,Deserialize)]
 pub struct Settings{
     pub version:u32,
@@ -51,10 +52,12 @@ pub struct Settings{
     pub discoverable:bool,
     pub download_dir:Option<PathBuf>,
     pub retain_history:bool,
+    #[serde(default="default_dark_theme")]
+    pub dark_theme:bool,
     pub trusted_devices:BTreeMap<String,String>,
 }
 impl Default for Settings{
-    fn default()->Self{Self{version:1,device_name:"ShareCraft".into(),listen:"0.0.0.0:52638".parse().unwrap(),discoverable:false,download_dir:None,retain_history:false,trusted_devices:BTreeMap::new()}}
+    fn default()->Self{Self{version:1,device_name:"ShareCraft".into(),listen:"0.0.0.0:52638".parse().unwrap(),discoverable:false,download_dir:None,retain_history:false,dark_theme:true,trusted_devices:BTreeMap::new()}}
 }
 impl Settings{
     pub fn validate(&self)->io::Result<()>{
@@ -113,9 +116,12 @@ mod tests{
     #[test]fn settings_roundtrip_and_invalid_version(){
         let dir=tempfile::tempdir().unwrap();let path=dir.path().join("settings.json");
         let mut s=Settings::load(&path).unwrap();assert!(!s.discoverable);assert!(!s.retain_history);
-        s.device_name="My Desktop".into();s.save(&path).unwrap();
+        s.device_name="My Desktop".into();s.dark_theme=false;s.save(&path).unwrap();
+        assert!(!Settings::load(&path).unwrap().dark_theme);
         assert_eq!(Settings::load(&path).unwrap().device_name,"My Desktop");
-        let mut raw:serde_json::Value=serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();raw["version"]=9.into();
+        let mut raw:serde_json::Value=serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();raw.as_object_mut().unwrap().remove("dark_theme");
+        fs::write(&path,serde_json::to_vec(&raw).unwrap()).unwrap();assert!(Settings::load(&path).unwrap().dark_theme);
+        raw["version"]=9.into();
         fs::write(&path,serde_json::to_vec(&raw).unwrap()).unwrap();assert!(Settings::load(&path).is_err());
     }
     #[test]fn history_redacts_and_caps(){
