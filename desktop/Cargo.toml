@@ -1,0 +1,13 @@
+[package]
+name = "sharecraft-desktop"
+version = "0.1.0-alpha.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+sharecraft = { path = ".." }
+gpui = "=0.2.2"
+k256 = { version = "0.13", features = ["ecdsa"] }
+rpassword = "7.4"
+zeroize = "1"
+serde_json = "1"

@@ -50,18 +50,22 @@ impl Job {
         s.snapshot.phase=p; s.snapshot.verification_code=None;
     }
     fn finish(&self,result:io::Result<String>,history:Option<&crate::state::History>) {
-        let mut s=self.state.lock().unwrap();
+        let s=self.state.lock().unwrap();
         let (phase,message)=match result {
             Ok(message)=>(Phase::Completed,message),
             Err(_e) if self.cancelled.load(Ordering::Acquire)=>(Phase::Cancelled,"Cancelled".into()),
             Err(e) if e.kind()==io::ErrorKind::PermissionDenied=>(Phase::Declined,"Approval declined".into()),
             Err(e)=>(Phase::Failed,format!("Operation failed ({})",e.kind())),
         };
-        s.snapshot.phase=phase; s.snapshot.result=Some(message);
+        let mut completed=s.snapshot.clone();
+        completed.phase=phase;completed.result=Some(message);
+        completed.verification_code=None;
+        drop(s);
         if let Some(history)=history {
-            if history.record(&s.snapshot).is_err() { eprintln!("Warning: could not persist transfer history"); }
+            if history.record(&completed).is_err() { eprintln!("Warning: could not persist transfer history"); }
         }
-        s.snapshot.verification_code=None; s.decision=None;
+        let mut s=self.state.lock().unwrap();
+        s.snapshot=completed;s.decision=None;
         drop(s);
         self.socket.lock().unwrap().take();
         self.changed.notify_all();
@@ -102,7 +106,7 @@ impl Job {
 struct Wire { stream:TcpStream, job:Arc<Job>, until:Instant }
 impl Wire {
     fn new(stream:TcpStream,job:Arc<Job>)->io::Result<Self> {
-        stream.set_nonblocking(false)?;
+        stream.set_nonblocking(true)?;
         stream.set_nodelay(true)?;
         *job.socket.lock().unwrap()=Some(stream.try_clone()?);
         job.check()?;
@@ -117,24 +121,32 @@ impl Wire {
 }
 impl Read for Wire {
     fn read(&mut self,b:&mut [u8])->io::Result<usize> {
-        let idle = Instant::now() + Duration::from_secs(120);
+        let idle=Instant::now()+Duration::from_secs(120);
         loop {
-            let remaining = idle.saturating_duration_since(Instant::now());
-            if remaining.is_zero() { return Err(io::Error::new(io::ErrorKind::TimedOut,"read idle timeout")); }
-            self.stream.set_read_timeout(Some(self.timeout()?.min(remaining).min(Duration::from_millis(250))))?;
-            match self.stream.read(b) {
-                Err(e) if matches!(e.kind(),io::ErrorKind::TimedOut|io::ErrorKind::WouldBlock|io::ErrorKind::Interrupted) => continue,
-                result => { self.job.check()?; return result; }
+            self.timeout()?;
+            if Instant::now()>=idle{return Err(io::Error::new(io::ErrorKind::TimedOut,"read idle timeout"));}
+            match self.stream.read(b){
+                Err(e) if e.kind()==io::ErrorKind::WouldBlock=>thread::sleep(Duration::from_millis(10)),
+                Err(e) if e.kind()==io::ErrorKind::Interrupted=>continue,
+                result=>{self.job.check()?;return result;}
             }
         }
     }
 }
 impl Write for Wire {
     fn write(&mut self,b:&[u8])->io::Result<usize> {
-        self.stream.set_write_timeout(Some(self.timeout()?.min(Duration::from_secs(30))))?;
-        self.stream.write(b)
+        let idle=Instant::now()+Duration::from_secs(30);
+        loop {
+            self.timeout()?;
+            if Instant::now()>=idle{return Err(io::Error::new(io::ErrorKind::TimedOut,"write idle timeout"));}
+            match self.stream.write(b){
+                Err(e) if e.kind()==io::ErrorKind::WouldBlock=>thread::sleep(Duration::from_millis(10)),
+                Err(e) if e.kind()==io::ErrorKind::Interrupted=>continue,
+                result=>return result,
+            }
+        }
     }
-    fn flush(&mut self)->io::Result<()> {self.stream.flush()}
+    fn flush(&mut self)->io::Result<()> {self.job.check()?;self.stream.flush()}
 }
 
 struct Inner { next:u64, jobs:BTreeMap<u64,Arc<Job>> }

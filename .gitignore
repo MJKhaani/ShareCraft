@@ -6,3 +6,5 @@ landrop-extracted.zip
 LanDrop.zip
 *.log
 .env
+
+/desktop/target/

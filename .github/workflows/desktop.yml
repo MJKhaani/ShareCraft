@@ -1,0 +1,65 @@
+name: GPUI desktop preview
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            name: linux-x86_64
+          - os: macos-15
+            name: macos-aarch64
+          - os: macos-15-intel
+            name: macos-x86_64
+          - os: windows-latest
+            name: windows-x86_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang libclang-dev pkg-config libfontconfig1-dev libfreetype6-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libx11-xcb-dev libvulkan-dev libssl-dev
+      - run: cargo build --manifest-path desktop/Cargo.toml --release
+      - shell: bash
+        run: |
+          mkdir -p desktop-dist
+          if [ -f desktop/target/release/sharecraft-desktop.exe ]; then
+            cp desktop/target/release/sharecraft-desktop.exe desktop-dist/sharecraft-desktop-${{ matrix.name }}.exe
+          else
+            cp desktop/target/release/sharecraft-desktop desktop-dist/sharecraft-desktop-${{ matrix.name }}
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.name }}
+          path: desktop-dist/*
+          if-no-files-found: error
+  freebsd:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: vmactions/freebsd-vm@v1
+        with:
+          usesh: true
+          mem: 8192
+          prepare: pkg install -y rust pkgconf llvm fontconfig freetype2 wayland libxkbcommon libxcb libX11 vulkan-loader openssl
+          run: |
+            set -eu
+            cargo build --manifest-path desktop/Cargo.toml --release
+            mkdir -p desktop-dist
+            cp desktop/target/release/sharecraft-desktop desktop-dist/sharecraft-desktop-freebsd-x86_64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-freebsd-x86_64
+          path: desktop-dist/*
+          if-no-files-found: error
