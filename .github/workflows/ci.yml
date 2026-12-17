@@ -85,9 +85,13 @@ jobs:
       - uses: vmactions/netbsd-vm@v1
         with:
           usesh: true
-          prepare: pkgin -y install rust
+          # NetBSD base system provides pkg_add; pkgin is optional.
+          prepare: /usr/sbin/pkg_add rust
           run: |
             set -eu
+            export PATH="/usr/pkg/bin:/usr/pkg/sbin:$PATH"
+            rustc --version
+            cargo --version
             cargo test --all-targets
             cargo build --release
             mkdir -p dist
