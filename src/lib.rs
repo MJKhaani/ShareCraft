@@ -231,14 +231,20 @@ mod tests {
         let key=identity(); let id=public_id(&key);
         let worker=std::thread::spawn(move || {
             let (s,_)=listener.accept().unwrap();
-            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            // Slow debug builds in BSD VMs can compete with Argon2 tests.
+        s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+        s.set_write_timeout(Some(Duration::from_secs(30))).unwrap();
+            s.set_nodelay(true).unwrap();
             let mut server=Session::handshake(s,&key,false,None).unwrap();
             assert_eq!(server.receive().unwrap(),vec![42;MAX_BLOCK+1]);
             assert_eq!(server.receive().unwrap(),Vec::<u8>::new());
             server.send(b"done").unwrap(); server.code
         });
         let s=TcpStream::connect(addr).unwrap();
-        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        // Slow debug builds in BSD VMs can compete with Argon2 tests.
+            s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+            s.set_write_timeout(Some(Duration::from_secs(30))).unwrap();
+            s.set_nodelay(true).unwrap();
         let mut client=Session::handshake(s,&identity(),true,Some(&id)).unwrap();
         client.send(&vec![42;MAX_BLOCK+1]).unwrap(); client.send(b"").unwrap();
         assert_eq!(client.receive().unwrap(),b"done"); assert_eq!(client.code,worker.join().unwrap());

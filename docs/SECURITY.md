@@ -30,3 +30,6 @@ Opt-in background-on-close keeps the unlocked runtime and private key in memory 
 
 ## Native notifications and document events
 Notifications are opt-in, generic, rate-limited and coalesced. Only a closed review/result/test message enum crosses to the OS; never peer names, paths, contents or verification codes. No notification approval action or auto-send. Windows uses current package AUMID rather than another application; macOS uses own bundle identity. Disabling invalidates queued notifications but cannot retract an OS call in progress or OS-retained banners. Native document-open requests are bounded, local file URLs only, validated and staged for manual review. No network URL fetching or default association changes.
+
+## Login and GNOME file-manager registration
+Login registration is explicit, per-user, removable, and only opens the normal setup/unlock flow. No credential storage changes or auto-approval. Nautilus uses separate selection arguments and a fixed shell-quoted executable, with local-folder and count checks; no eval or remote URI processing. Installers refuse unrelated entries and require user-controlled directories. No automatic persistence on ordinary installation.

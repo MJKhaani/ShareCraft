@@ -78,8 +78,10 @@ def package(target, binary, logo, output, version, icon=None, msix=None):
                 "Run the included native executable. Choose a private receive directory and unlock or create an identity.\n"
                 "File paths passed to the executable are staged for explicit review; no automatic transfer.\n"
                 "Windows: legacy Explorer Send To via sharecraft-sendto.ps1 -Action Install.\n"
+                "Optional login launch: sharecraft-sendto.ps1 -Action Install -Destination Login; remove with -Action Remove -Destination Login.\n"
                 "The optional Windows 11 MSIX preview requires a trusted publisher signature before installation. See docs/DESKTOP.md.\n"
-                "Linux/BSD: run python3 sharecraft-filemanager.py install to register user-level desktop integration.\n"
+                "Linux/BSD: run python3 sharecraft-filemanager.py install (optional --gnome or --kde) for desktop integration.\n"
+                "Optional login launch: python3 sharecraft-filemanager.py enable-login; remove with disable-login.\n"
                 "Use the corresponding Remove/uninstall action before moving the portable folder.\n"
                 "Native graphics and credential services may be required. No installer, signing or runtime certification.\n"
                 "Documentation: https://github.com/MJKhaani/ShareCraft/tree/main/docs\n",

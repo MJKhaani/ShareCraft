@@ -20,3 +20,5 @@ Milestone 11 adds the C++ handler and full MSIX packaging path under windows/she
 
 ### Native notifications and macOS document-open status
 Milestone 13 implements opt-in generic native notifications, rate-limited worker submission and local document-open events via GPUI with alternate macOS file/folder handler declarations. Actual OS delivery/permissions and Finder behavior remain acceptance tests. macOS Share Extension and GNOME-specific share integration remain outstanding.
+
+Milestone 14 adds the optional GNOME Files Scripts action and opt-in XDG/Windows portable login launch. Native session acceptance remains pending; macOS Share Extension, macOS login items, and MSIX StartupTask remain open.
