@@ -39,3 +39,6 @@ Portable integrations are managed directly by Rust with bounded reads, ownership
 
 ### OS-managed login items
 Signed macOS bundles use SMAppService for the main application only, not agents or daemons; Windows MSIX uses a disabled-by-default StartupTask. Explicit user enable is required, and OS approval, user-disabled and policy-controlled states are respected. No auto-unlock or auto-transfer. Native session acceptance remains pending.
+
+## Non-secret keyboard editing
+Only explicit copy/cut/paste reads or writes the clipboard; text edits are bounded and invalid paste preserves the current value. The message remains a draft until explicit Send message. The password/confirmation fields remain separately masked and zeroized; no clipboard support was added to them.

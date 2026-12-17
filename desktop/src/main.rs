@@ -7,6 +7,8 @@ mod notifications;
 mod native_open;
 mod integration;
 mod nautilus;
+mod text_edit;
+use text_edit::Editor;
 use std::{cell::Cell,rc::Rc};
 use gpui::{App,Application,Bounds,ClickEvent,ClipboardItem,Context,Div,IntoElement,PathPromptOptions,Render,SharedString,Window,WindowBounds,WindowOptions,div,prelude::*,px,rgb,size};
 use runtime::Runtime;
@@ -51,8 +53,8 @@ struct Desktop{
     scan:Option<mpsc::Receiver<std::io::Result<Vec<discovery::Peer>>>>,
     notice:String,opening_picker:bool,
     auto_scan:bool,next_scan:Instant,seen:HashMap<u64,Phase>,
-    pending_files:Vec<PathBuf>,draft:String,draft_focus:FocusHandle,
-    name_draft:String,listen_draft:String,name_focus:FocusHandle,listen_focus:FocusHandle,
+    pending_files:Vec<PathBuf>,draft:Editor,draft_focus:FocusHandle,
+    name_draft:Editor,listen_draft:Editor,name_focus:FocusHandle,listen_focus:FocusHandle,
     tray_ready:bool,close_policy:Rc<Cell<bool>>,
     notifier:notifications::Notifier,
     integration:integration::Controller,
@@ -68,8 +70,8 @@ impl Desktop{
         }).detach();
         let dark=rt.settings.dark_theme;
         let notifier=notifications::Notifier::new(rt.settings.native_notifications);
-        let name_draft=rt.settings.device_name.clone();let listen_draft=rt.settings.listen.to_string();
-        Self{rt,page:Page::Devices,dark,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Vec::new(),draft:String::new(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,integration:integration::Controller::new()}
+        let name_draft=Editor::new(rt.settings.device_name.clone());let listen_draft=Editor::new(rt.settings.listen.to_string());
+        Self{rt,page:Page::Devices,dark,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Vec::new(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,integration:integration::Controller::new()}
     }
     fn tick(&mut self){
         self.integration.poll();
@@ -155,39 +157,72 @@ impl Desktop{
     fn send_draft(&mut self){
         let Some(peer)=self.selected_peer()else{self.notice="Select a recipient first.".into();return;};
         if self.draft.is_empty(){self.notice="Enter text before sending.".into();return;}
-        let result=self.rt.manager.send_text(peer.address,peer.key,self.draft.clone());
+        let result=self.rt.manager.send_text(peer.address,peer.key,self.draft.text().to_owned());
         if result.is_ok(){self.draft.clear();self.page=Page::Transfers;}
         self.report(result,"Text job started. Compare codes with the recipient.");
     }
     fn save_network(&mut self){
         let mut next=self.rt.settings.clone();
-        next.device_name=self.name_draft.trim().to_owned();
-        match self.listen_draft.trim().parse::<SocketAddr>(){
+        next.device_name=self.name_draft.text().trim().to_owned();
+        match self.listen_draft.text().trim().parse::<SocketAddr>(){
             Ok(addr)=>next.listen=addr,
             Err(_)=>{self.notice="Use a numeric IP:PORT listening address.".into();return;}
         }
         self.save(next);
     }
-    fn field(&self,which:u8,c:Colors,cx:&mut Context<Self>)->impl IntoElement{
-        let (focus,text,hint,limit)=match which{
+    fn field(&self,which:u8,c:Colors,window:&Window,cx:&mut Context<Self>)->impl IntoElement{
+        let (focus,editor,hint,limit)=match which{
             0=>(self.draft_focus.clone(),&self.draft,"Click and type a message",65536),
             1=>(self.name_focus.clone(),&self.name_draft,"Device name",256),
             _=>(self.listen_focus.clone(),&self.listen_draft,"0.0.0.0:52638",128),
         };
-        let displayed=if text.is_empty(){hint.to_string()}else{text.clone()};
+        let focused=focus.is_focused(window);
+        let displayed=editor.display(focused,hint);
         div().id(("edit", u32::from(which))).track_focus(&focus)
-            .p_3().rounded_md().border_1().border_color(rgb(c.border)).bg(rgb(c.raised))
+            .p_3().rounded_md().border_1().border_color(rgb(if focused{c.accent}else{c.border})).bg(rgb(c.raised))
             .child(displayed).on_click(move|_,window,_|window.focus(&focus))
             .on_key_down(cx.listener(move|this,event:&KeyDownEvent,_,cx|{
                 let target=match which{0=>&mut this.draft,1=>&mut this.name_draft,_=>&mut this.listen_draft};
                 let k=&event.keystroke;
-                if k.modifiers.control||k.modifiers.platform||k.modifiers.function{return;}
-                if k.key=="backspace"{target.pop();}
-                else if k.key=="enter"&&which==0&&target.len()<limit{target.push('\n');}
-                else if let Some(text)=&k.key_char{
-                    if !text.chars().any(char::is_control)&&target.len()+text.len()<=limit{target.push_str(text);}
+                let shortcut=(k.modifiers.control||k.modifiers.platform)&&!k.modifiers.alt;
+                let shift=k.modifiers.shift;
+                let mut result=Ok(());
+                if shortcut{
+                    match k.key.as_str(){
+                        "a"=>target.select_all(),
+                        "c"|"x"=>{
+                            if !target.selected().is_empty(){
+                                cx.write_to_clipboard(ClipboardItem::new_string(target.selected().to_owned()));
+                                if k.key=="x"{target.delete_selection();}
+                            }
+                        }
+                        "v"=>{
+                            if let Some(text)=cx.read_from_clipboard().and_then(|item|item.text()){
+                                result=target.insert(&text,limit,which==0);
+                            }
+                        }
+                        "home"=>target.home(shift,true),
+                        "end"=>target.end(shift,true),
+                        _=>return,
+                    }
+                }else{
+                    if k.modifiers.control||k.modifiers.platform||k.modifiers.function{return;}
+                    match k.key.as_str(){
+                        "left"=>target.left(shift),
+                        "right"=>target.right(shift),
+                        "home"=>target.home(shift,false),
+                        "end"=>target.end(shift,false),
+                        "backspace"=>target.backspace(),
+                        "delete"=>target.delete(),
+                        "enter" if which==0=>result=target.insert("\n",limit,true),
+                        _=>{
+                            if let Some(text)=&k.key_char{result=target.insert(text,limit,which==0);}
+                            else{return;}
+                        }
+                    }
                 }
-                cx.notify();
+                if let Err(message)=result{this.notice=message.into();}
+                cx.stop_propagation();cx.notify();
             }))
     }
     fn choose_files(&mut self,dirs:bool,cx:&mut Context<Self>){
@@ -232,7 +267,7 @@ impl Desktop{
     fn save(&mut self,settings:Settings){
         let r=self.rt.save_settings(settings);self.report(r,"Settings saved. Restart ShareCraft to apply service changes.");
     }
-    fn devices(&self,c:Colors,cx:&mut Context<Self>)->Div{
+    fn devices(&self,c:Colors,window:&Window,cx:&mut Context<Self>)->Div{
         let mut list=div().flex().flex_col().gap_2()
             .child(title("Nearby devices"))
             .child(subtitle("Select a peer, then choose what to send.",c))
@@ -270,7 +305,7 @@ impl Desktop{
         }
         if self.selected_peer().is_some(){
             list=list.child(panel(c).child("Send text to selected device")
-                .child(self.field(0,c,cx)).child(subtitle(format!("{} / 65536 bytes",self.draft.len()),c))
+                .child(self.field(0,c,window,cx)).child(subtitle(format!("{} / 65536 bytes · Arrow keys, Shift to select, Ctrl/Cmd+A/C/X/V",self.draft.len()),c))
                 .child(div().flex().flex_wrap().gap_2()
                     .child(button("send-draft","Send message",c,true,cx.listener(|this,_,_,cx|{this.send_draft();cx.notify();})))
                     .child(button("clear-draft","Clear message",c,false,cx.listener(|this,_,_,cx|{this.draft.clear();cx.notify();})))
@@ -366,14 +401,14 @@ impl Desktop{
         }
         section.child(subtitle("Per-user registration only. Login opens the normal unlock screen; no transfer is sent automatically.",c))
     }
-    fn settings(&self,c:Colors,cx:&mut Context<Self>)->Div{
+    fn settings(&self,c:Colors,window:&Window,cx:&mut Context<Self>)->Div{
         let s=&self.rt.settings;
         let mut body=div().flex().flex_col().gap_3().child(title("Settings"))
             .child(panel(c).child("Device and network")
-                .child(subtitle("Device name",c)).child(self.field(1,c,cx))
-                .child(subtitle("Listening address (numeric IP:PORT)",c)).child(self.field(2,c,cx))
+                .child(subtitle("Device name",c)).child(self.field(1,c,window,cx))
+                .child(subtitle("Listening address (numeric IP:PORT)",c)).child(self.field(2,c,window,cx))
                 .child(button("save-network","Save device and network settings",c,true,cx.listener(|this,_,_,cx|{this.save_network();cx.notify();})))
-                .child(button("reset-network","Reset unsaved edits",c,false,cx.listener(|this,_,_,cx|{this.name_draft=this.rt.settings.device_name.clone();this.listen_draft=this.rt.settings.listen.to_string();cx.notify();})))
+                .child(button("reset-network","Reset unsaved edits",c,false,cx.listener(|this,_,_,cx|{this.name_draft=Editor::new(this.rt.settings.device_name.clone());this.listen_draft=Editor::new(this.rt.settings.listen.to_string());cx.notify();})))
                 .child(button("visible",if s.discoverable{"Disable visibility on next launch"}else{"Enable visibility on next launch"},c,false,cx.listener(|this,_,_,cx|{let mut s=this.rt.settings.clone();s.discoverable=!s.discoverable;this.save(s);cx.notify();})))
                 .child(button("theme",if self.dark{"Switch to light theme"}else{"Switch to dark theme"},c,false,cx.listener(|this,_,_,cx|{let mut next=this.rt.settings.clone();next.dark_theme=!this.dark;let r=this.rt.save_settings(next);if r.is_ok(){this.dark=this.rt.settings.dark_theme;}this.report(r,"Theme saved.");cx.notify();}))))
             .child(panel(c).child("Receive directory")
@@ -436,7 +471,7 @@ impl Desktop{
     }
 }
 impl Render for Desktop{
-    fn render(&mut self,_:&mut Window,cx:&mut Context<Self>)->impl IntoElement{
+    fn render(&mut self,window:&mut Window,cx:&mut Context<Self>)->impl IntoElement{
         let c=Colors::new(self.dark);
         let jobs=self.rt.manager.snapshots();
         let pending=jobs.iter().filter(|s|matches!(s.phase,Phase::Verify|Phase::AwaitingApproval)).count();
@@ -449,8 +484,8 @@ impl Render for Desktop{
         }
         nav=nav.child(div().flex_1()).child(subtitle(self.rt.settings.device_name.clone(),c)).child(subtitle(self.rt.discovery_status.clone(),c));
         let content=match self.page{
-            Page::Devices=>self.devices(c,cx),Page::Transfers=>self.transfers(c,cx),Page::History=>self.history(c,cx),
-            Page::Settings=>self.settings(c,cx),Page::Diagnostics=>self.diagnostics(c,cx),
+            Page::Devices=>self.devices(c,window,cx),Page::Transfers=>self.transfers(c,cx),Page::History=>self.history(c,cx),
+            Page::Settings=>self.settings(c,window,cx),Page::Diagnostics=>self.diagnostics(c,cx),
         };
         div().size_full().flex().bg(rgb(c.bg)).text_color(rgb(c.text)).child(nav)
             .child(div().flex_1().min_w_0().min_h_0().flex().flex_col()

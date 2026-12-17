@@ -26,3 +26,5 @@ Milestone 14 adds the optional GNOME Files Scripts action and opt-in XDG/Windows
 Milestone 15 replaces user-facing Python and portable PowerShell registration helpers with native Rust Settings controls and headless status/enable/disable commands. Existing registration ownership markers remain compatible. MSIX package tools and macOS bundle behavior remain distinct; MSIX StartupTask, macOS Login Items and Share Extension still pending.
 
 Milestone 16 adds macOS 13+ ServiceManagement login registration and packaged Windows StartupTask, disabled by default. Signed application installation and native session tests remain required; macOS Share Extension is still pending.
+
+Milestone 17 improves non-secret keyboard editing; complete IME, mouse caret/selection, undo/redo and accessibility remain open. The compact progress graphic is generated from resources/development-progress.json; update the estimates and regenerate the SVG in the same change, without adding a duplicate README text table.

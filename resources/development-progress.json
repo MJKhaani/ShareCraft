@@ -1,0 +1,110 @@
+{
+  "note": "Estimated implementation progress, not test coverage.",
+  "features": [
+    {
+      "feature": "Protocol and cryptography",
+      "label": "Protocol & crypto",
+      "percent": 85
+    },
+    {
+      "feature": "Device discovery",
+      "label": "Device discovery",
+      "percent": 85
+    },
+    {
+      "feature": "Identity management",
+      "label": "Identity management",
+      "percent": 90
+    },
+    {
+      "feature": "Native credential integration",
+      "label": "Native credentials",
+      "percent": 80
+    },
+    {
+      "feature": "File and directory transfers",
+      "label": "File & folder transfers",
+      "percent": 80
+    },
+    {
+      "feature": "Background transfer management",
+      "label": "Background transfers",
+      "percent": 85
+    },
+    {
+      "feature": "Settings and configuration",
+      "label": "Settings & configuration",
+      "percent": 85
+    },
+    {
+      "feature": "Transfer history",
+      "label": "Transfer history",
+      "percent": 85
+    },
+    {
+      "feature": "Logging and diagnostics",
+      "label": "Logging & diagnostics",
+      "percent": 90
+    },
+    {
+      "feature": "Desktop GUI",
+      "label": "Desktop GUI",
+      "percent": 75
+    },
+    {
+      "feature": "Graphical setup wizard",
+      "label": "Graphical setup wizard",
+      "percent": 85
+    },
+    {
+      "feature": "CI and release automation",
+      "label": "CI & release automation",
+      "percent": 85
+    },
+    {
+      "feature": "System tray integration",
+      "label": "System tray integration",
+      "percent": 70
+    },
+    {
+      "feature": "Native notifications",
+      "label": "Native notifications",
+      "percent": 60
+    },
+    {
+      "feature": "Drag-and-drop sharing",
+      "label": "Drag-and-drop sharing",
+      "percent": 60
+    },
+    {
+      "feature": "Native share-menu integration",
+      "label": "Native share menus",
+      "percent": 90
+    },
+    {
+      "feature": "WebRTC connectivity",
+      "label": "WebRTC connectivity",
+      "percent": 0
+    },
+    {
+      "feature": "Native installation packages",
+      "label": "Native packages",
+      "percent": 40
+    },
+    {
+      "feature": "System integration manager",
+      "label": "System integration",
+      "percent": 75
+    },
+    {
+      "feature": "Launch at login",
+      "label": "Launch at login",
+      "percent": 70
+    },
+    {
+      "feature": "Graphical text editing",
+      "label": "Text editing",
+      "percent": 50
+    }
+  ]
+}

@@ -8,6 +8,10 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# Supersede older main pushes only; never cancel a tagged release.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 jobs:
   desktop:
     strategy:
@@ -26,6 +30,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - name: Verify compact development progress asset
+        if: runner.os == 'Linux'
+        run: python3 scripts/render_progress.py --check
       - run: cargo test --all-targets
       - run: cargo build --release
       - shell: bash

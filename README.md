@@ -36,7 +36,7 @@ ShareCraft is an independent implementation targeting LANDrop v2 wire interopera
 
 ## Development progress
 
-The estimates below track development on **main**. They are planning estimates, not test coverage or verified completion.
+The estimates below track development on **main**. They are planning estimates, not test coverage or verified completion. The compact chart is generated from the tracked progress data and checked by CI.
 
 <p align="center">
   <img src="resources/development-progress-grid.svg" alt="ShareCraft development progress — compact three-column grid" width="768">
