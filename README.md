@@ -38,7 +38,9 @@ ShareCraft is an independent implementation targeting LANDrop v2 wire interopera
 
 The estimates below track the **active development branch**, including work awaiting merge into main. They are planning estimates, not test coverage or verified completion.
 
-![ShareCraft development progress](resources/development-progress.svg)
+<p align="center">
+  <img src="resources/development-progress-grid.svg" alt="ShareCraft development progress — compact three-column grid" width="768">
+</p>
 
 [Development log](PROGRESS.md) · [Active development branch](https://github.com/MJKhaani/ShareCraft/tree/milestone-3-persistent-state) · [Pull request #1](https://github.com/MJKhaani/ShareCraft/pull/1)
 
