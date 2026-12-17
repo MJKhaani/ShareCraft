@@ -1,27 +1,112 @@
-# ShareCraft
+<p align="center">
+  <img src="resources/logo.png" alt="ShareCraft logo" width="128">
+</p>
 
-Independent Rust desktop file and text sharing application targeting LANDrop v2 wire interoperability. Desktop only: macOS, Windows, Linux and BSD. GPUI is planned; networking remains independent of UI.
+<h1 align="center">ShareCraft</h1>
 
-## Development preview
+<p align="center"><strong>Share across devices. Stay on your network.</strong></p>
+<p align="center">A privacy-focused desktop file and text sharing application, built in Rust with a native GPUI frontend in development.</p>
 
-Build: `cargo build --release`.
+<p align="center">
+  <a href="https://github.com/MJKhaani/ShareCraft/actions/workflows/ci.yml"><img src="https://github.com/MJKhaani/ShareCraft/actions/workflows/ci.yml/badge.svg?branch=main" alt="Core CI"></a>
+  <img src="https://img.shields.io/badge/Rust-2021-DEA584?logo=rust&amp;logoColor=white" alt="Rust">
+  <img src="https://img.shields.io/badge/GPUI-desktop-3478d8" alt="GPUI desktop">
+  <img src="https://img.shields.io/badge/status-development%20preview-2ea043" alt="Development preview">
+</p>
 
-Initialize a reusable, password-encrypted identity on each device (optional; otherwise ephemeral):
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#development-progress">Progress</a> ·
+  <a href="#platforms">Platforms</a> ·
+  <a href="docs/README.md">Documentation</a> ·
+  <a href="https://github.com/MJKhaani/ShareCraft/releases">Releases</a>
+</p>
+
+---
+
+## Designed for local sharing
+
+| Private by design | Built for desktop |
+| :--- | :--- |
+| Encrypted peer sessions and explicit consent | Rust core with a native GPUI interface in development |
+| LAN-first discovery without implicit vendor services | Windows, macOS, Linux and BSD targets |
+| Safe file staging and no silent overwrite | Background transfers, diagnostics and recovery |
+
+ShareCraft is an independent implementation targeting LANDrop v2 wire interoperability. Real LANDrop interoperability and production readiness are not yet verified. No affiliation with SkyArc LLC is implied. Mobile is outside the current scope.
+
+## Development progress
+
+The estimates below track the **active development branch**, including work awaiting merge into main. They are planning estimates, not test coverage or verified completion.
+
+![ShareCraft development progress](resources/development-progress.svg)
+
+<details>
+<summary>Progress as text</summary>
+
+| Feature | Estimate |
+| :--- | ---: |
+| Protocol and cryptography | 85% |
+| Device discovery | 85% |
+| Identity management | 90% |
+| Native credential integration | 80% |
+| File and directory transfers | 80% |
+| Background transfer management | 85% |
+| Settings and configuration | 85% |
+| Transfer history | 85% |
+| Logging and diagnostics | 90% |
+| Desktop GUI | 70% |
+| Graphical setup wizard | 85% |
+| CI and release automation | 85% |
+| System tray integration | 0% |
+| Drag-and-drop sharing | 0% |
+| Native share-menu integration | 0% |
+| WebRTC connectivity | 0% |
+| Native installation packages | 0% |
+
+</details>
+
+[Development log](PROGRESS.md) · [Active development branch](https://github.com/MJKhaani/ShareCraft/tree/milestone-3-persistent-state) · [Pull request #1](https://github.com/MJKhaani/ShareCraft/pull/1)
+
+## Platforms
+
+| Target | Core / CLI | Native desktop preview |
+| :--- | :--- | :--- |
+| Windows x86-64 | CI target | Development branch |
+| macOS ARM64 | CI target | Development branch |
+| macOS Intel | CI target | Development branch |
+| Linux x86-64 | CI target | Development branch |
+| FreeBSD x86-64 | CI target | Experimental |
+| OpenBSD | CI target | Backend pending |
+| NetBSD | CI target | Backend pending |
+
+The seven core build targets are independent of the graphical crate. Consult [Actions](https://github.com/MJKhaani/ShareCraft/actions) for actual results; successful compilation does not certify runtime behavior.
+
+## Quick start
+
+### Desktop preview
+
+The GUI and graphical identity setup are currently on the development branch. To try the latest source:
 
 ```sh
-cargo run -- identity-init
-cargo run -- doctor
-cargo run -- identity-show
+git clone https://github.com/MJKhaani/ShareCraft.git
+cd ShareCraft
+git switch milestone-3-persistent-state
+cargo run --manifest-path desktop/Cargo.toml
 ```
 
-On the receiving computer create a private directory and run:
+Choose an existing private receive folder, configure visibility and history, and create or unlock the encrypted identity. Optional keychain unlock depends on the OS credential service. See the [desktop build guide](https://github.com/MJKhaani/ShareCraft/blob/milestone-3-persistent-state/docs/DESKTOP.md) for prerequisites and limitations.
+
+### Portable CLI
 
 ```sh
+cargo build --release
+cargo run -- identity-init
+cargo run -- doctor
 mkdir received
 cargo run -- serve 0.0.0.0:52638 received
 ```
 
-On the sending computer:
+On another device, discover peers and send a file or text:
 
 ```sh
 cargo run -- probe
@@ -29,16 +114,35 @@ cargo run -- send-text 192.168.1.20:52638 BASE64_PEER_PUBLIC_KEY "Hello"
 cargo run -- send-files 192.168.1.20:52638 BASE64_PEER_PUBLIC_KEY report.pdf Pictures
 ```
 
-Compare the displayed verification codes over a separate trusted channel and type the matching code on both computers. The receiver separately consents to each transfer. Replace the example address and public key with the discovered values; discovery does not prove identity.
+Replace the example address and public key. Compare verification codes over a trusted channel on both devices and separately approve the incoming request.
 
-`serve-hidden` disables discovery; `receive` and `receive-text` are one-shot direct IP commands. Set SHARECRAFT_DEVICE_NAME to customize advertised name, SHARECRAFT_INTERFACE to select a discovery IPv4 address, SHARECRAFT_IDENTITY to use an explicitly initialized encrypted identity file.
+<details>
+<summary>Managed transfers and troubleshooting</summary>
 
-Each accepted file batch is staged in a unique private directory inside the chosen existing download root. Completed content is published as the `files` subdirectory; `.partial` identifies an interrupted or active batch. No overwrites, no symlinks, no remote permissions restored. Directory trees supported for regular files; empty directories are not represented by v2. Up to 1024 files and 10 GiB per batch. Do not choose a shared writable destination. v2 has no final delivery receipt. Ctrl+C or a system crash can leave a partial batch; `recover-list DIR` lists candidates without deleting them. No native keychain, persistent trust, GUI, clipboard integration or WebRTC yet. No claim of interoperability until real LANDrop tests.
+Run `cargo run -- manage 0.0.0.0:52638 received` for up to four concurrent incoming/outgoing jobs. Commands: `list`, `verify ID CODE`, `accept ID`, `reject ID`, `cancel ID`, `send-text IP:PORT KEY TEXT`, `send-files IP:PORT KEY JSON_PATHS`, `quit`.
 
-See PROGRESS.md, PROJECT.md, docs/DIAGNOSTICS.md and [the project documentation](docs/README.md). No original LANDrop executable, JavaScript, images or dependencies are distributed. LANDrop is a separate product by SkyArc LLC; no affiliation is implied.
+Use `serve-hidden` to disable discovery, or `receive` / `receive-text` for one-shot direct connections. Set `SHARECRAFT_DEVICE_NAME`, `SHARECRAFT_INTERFACE` or `SHARECRAFT_IDENTITY` to override the corresponding defaults.
 
-## Managed background transfers
+Completed batches are published in a unique `files` subdirectory; `.partial` means incomplete or active. Use `recover-list DIR` for read-only recovery inventory. Use a private receive root. Current v2 limits: 1024 files, 10 GiB, no empty-directory representation or final delivery receipt. See [diagnostics](docs/DIAGNOSTICS.md) for platform-specific logs and network checks.
 
-Run `cargo run -- manage 0.0.0.0:52638 received` on each device (separate hosts, or distinct direct-IP ports on one host). The command accepts up to four concurrent incoming/outgoing jobs without blocking on a terminal prompt.
+</details>
 
-Commands: list, verify ID CODE, accept ID, reject ID, cancel ID, send-text IP:PORT PUBLIC_KEY TEXT, send-files IP:PORT PUBLIC_KEY ["file","folder"], quit. A non-wildcard bind does not advertise via discovery. Verification is mandatory; the receiver also approves individual text/file requests. Approval expires after 90 seconds. The job list is an in-memory UI-ready snapshot, not durable transfer history. quit cancels jobs and attempts a bounded graceful shutdown. Use a private download directory. No graphical UI yet.
+## Documentation
+
+| Guide | Purpose |
+| :--- | :--- |
+| [Documentation index](docs/README.md) | Canonical specifications |
+| [Project scope](PROJECT.md) | Goals and requirements |
+| [Architecture](docs/ARCHITECTURE.md) | Core and frontend boundaries |
+| [Protocol](docs/PROTOCOL.md) | v2 wire contract |
+| [Security](docs/SECURITY.md) | Threat model and safeguards |
+| [Diagnostics](docs/DIAGNOSTICS.md) | Logs and troubleshooting |
+| [Progress](PROGRESS.md) | Milestones and verification |
+
+## Build and release
+
+Core CI runs on pushes and pull requests across seven targets. Tagged core releases are gated by required native jobs. GUI builds use a separate workflow on the development branch; GUI installers and signed release packages are pending.
+
+## License and attribution
+
+ShareCraft's license has not yet been finalized. The extracted LANDrop application and its assets are not redistributed. LANDrop is a separate product.
