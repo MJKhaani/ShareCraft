@@ -14,7 +14,7 @@ pub const GROUP: &str = "239.192.52.63";
 pub const PORT: u16 = 52637;
 pub const MAX_BLOCK: usize = 65518;
 pub const MAX_MESSAGE: usize = 1024 * 1024;
-pub const TYPES: [&str; 6] = ["ack", "supported_message_types", "device_info", "file_send_request", "file_send_request_reply", "text_send"];
+pub const TYPES: [&str; 4] = ["ack", "supported_message_types", "device_info", "text_send"];
 
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
