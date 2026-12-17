@@ -8,7 +8,9 @@ mod native_open;
 mod integration;
 mod nautilus;
 mod text_edit;
+mod selection;
 use text_edit::Editor;
+use selection::Selection;
 use std::{cell::Cell,rc::Rc};
 use gpui::{App,Application,Bounds,ClickEvent,ClipboardItem,Context,Div,IntoElement,PathPromptOptions,Render,SharedString,Window,WindowBounds,WindowOptions,div,prelude::*,px,rgb,size};
 use runtime::Runtime;
@@ -53,7 +55,7 @@ struct Desktop{
     scan:Option<mpsc::Receiver<std::io::Result<Vec<discovery::Peer>>>>,
     notice:String,opening_picker:bool,
     auto_scan:bool,next_scan:Instant,seen:HashMap<u64,Phase>,
-    pending_files:Vec<PathBuf>,draft:Editor,draft_focus:FocusHandle,
+    pending_files:Selection,draft:Editor,draft_focus:FocusHandle,
     name_draft:Editor,listen_draft:Editor,name_focus:FocusHandle,listen_focus:FocusHandle,
     tray_ready:bool,close_policy:Rc<Cell<bool>>,
     notifier:notifications::Notifier,
@@ -71,7 +73,7 @@ impl Desktop{
         let dark=rt.settings.dark_theme;
         let notifier=notifications::Notifier::new(rt.settings.native_notifications);
         let name_draft=Editor::new(rt.settings.device_name.clone());let listen_draft=Editor::new(rt.settings.listen.to_string());
-        Self{rt,page:Page::Devices,dark,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Vec::new(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,integration:integration::Controller::new()}
+        Self{rt,page:Page::Devices,dark,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,integration:integration::Controller::new()}
     }
     fn tick(&mut self){
         self.integration.poll();
@@ -136,21 +138,15 @@ impl Desktop{
     // A drop or picker selection never starts network activity by itself.
     fn stage_files(&mut self,paths:Vec<PathBuf>){
         if paths.is_empty(){return;}
-        let mut next=self.pending_files.clone();
-        for path in paths{
-            if !path.is_absolute(){self.notice="Only absolute local paths are accepted.".into();return;}
-            if !next.contains(&path){
-                if next.len()>=1024{self.notice="Maximum 1024 selected paths; selection unchanged.".into();return;}
-                next.push(path);
-            }
-        }
-        self.pending_files=next;
-        self.notice="Review the selected files and recipient, then Send files.".into();
+        self.notice=match self.pending_files.add(paths){
+            Ok(())=>"Review the selected files and recipient, then Send files.".into(),
+            Err(message)=>message.into(),
+        };
     }
     fn send_pending(&mut self){
         let Some(peer)=self.selected_peer()else{self.notice="Select a recipient first.".into();return;};
         if self.pending_files.is_empty(){return;}
-        let result=self.rt.manager.send_files(peer.address,peer.key,self.pending_files.clone());
+        let result=self.rt.manager.send_files(peer.address,peer.key,self.pending_files.paths().to_vec());
         if result.is_ok(){self.pending_files.clear();self.page=Page::Transfers;}
         self.report(result,"File job started. Compare codes with the recipient.");
     }
@@ -190,6 +186,9 @@ impl Desktop{
                 if shortcut{
                     match k.key.as_str(){
                         "a"=>target.select_all(),
+                        "z" if shift=>target.redo(),
+                        "z"=>target.undo(),
+                        "y"=>target.redo(),
                         "c"|"x"=>{
                             if !target.selected().is_empty(){
                                 cx.write_to_clipboard(ClipboardItem::new_string(target.selected().to_owned()));
@@ -210,6 +209,8 @@ impl Desktop{
                     match k.key.as_str(){
                         "left"=>target.left(shift),
                         "right"=>target.right(shift),
+                        "up" if which==0=>target.vertical(false,shift),
+                        "down" if which==0=>target.vertical(true,shift),
                         "home"=>target.home(shift,false),
                         "end"=>target.end(shift,false),
                         "backspace"=>target.backspace(),
@@ -294,18 +295,31 @@ impl Desktop{
         if !self.pending_files.is_empty(){
             let recipient=self.selected_peer().map(|p|format!("{} · {}",p.name.chars().filter(|ch|!ch.is_control()).take(80).collect::<String>(),p.address)).unwrap_or_else(||"No recipient selected".into());
             let mut review=panel(c).child(format!("{} selected item(s)",self.pending_files.len())).child(subtitle(format!("Recipient: {recipient}"),c));
-            for path in self.pending_files.iter().take(12){
+            for (index,path) in self.pending_files.visible().iter().enumerate(){
+                let selected=path.clone();
                 let name=path.file_name().map(|s|s.to_string_lossy().into_owned()).unwrap_or_else(||"Selected path".into());
-                review=review.child(subtitle(name.chars().filter(|ch|!ch.is_control()).take(180).collect::<String>(),c));
+                let name=name.chars().map(|ch|if ch.is_control(){'�'}else{ch}).take(180).collect::<String>();
+                let mut full=path.to_string_lossy().chars().map(|ch|if ch.is_control(){'�'}else{ch}).take(321).collect::<String>();
+                if full.chars().count()>320{full.pop();full.push('…');}
+                review=review.child(div().flex().items_center().justify_between().gap_2()
+                    .child(div().flex_1().min_w_0().flex().flex_col().gap_1().child(name).child(subtitle(full,c)))
+                    .child(button(format!("remove-staged-{index}"),"Remove",c,false,cx.listener(move|this,_,_,cx|{
+                        this.pending_files.remove(&selected);this.notice="Selection updated; review before sending.".into();cx.notify();
+                    }))));
             }
-            if self.pending_files.len()>12{review=review.child(subtitle(format!("… and {} more",self.pending_files.len()-12),c));}
+            if self.pending_files.page_count()>1{
+                review=review.child(div().flex().items_center().gap_2()
+                    .child(button("previous-staged","Previous",c,false,cx.listener(|this,_,_,cx|{this.pending_files.previous();cx.notify();})))
+                    .child(subtitle(format!("Page {} of {}",self.pending_files.page_index()+1,self.pending_files.page_count()),c))
+                    .child(button("next-staged","Next",c,false,cx.listener(|this,_,_,cx|{this.pending_files.next();cx.notify();}))));
+            }
             list=list.child(review.child(div().flex().gap_2()
                 .child(button("send-staged","Send files",c,true,cx.listener(|this,_,_,cx|{this.send_pending();cx.notify();})))
                 .child(button("clear-staged","Clear selection",c,false,cx.listener(|this,_,_,cx|{this.pending_files.clear();this.notice="Selection cleared.".into();cx.notify();})))));
         }
         if self.selected_peer().is_some(){
             list=list.child(panel(c).child("Send text to selected device")
-                .child(self.field(0,c,window,cx)).child(subtitle(format!("{} / 65536 bytes · Arrow keys, Shift to select, Ctrl/Cmd+A/C/X/V",self.draft.len()),c))
+                .child(self.field(0,c,window,cx)).child(subtitle(format!("{} / 65536 bytes · Arrow keys, Shift to select, Ctrl/Cmd+A/C/X/V/Z",self.draft.len()),c))
                 .child(div().flex().flex_wrap().gap_2()
                     .child(button("send-draft","Send message",c,true,cx.listener(|this,_,_,cx|{this.send_draft();cx.notify();})))
                     .child(button("clear-draft","Clear message",c,false,cx.listener(|this,_,_,cx|{this.draft.clear();cx.notify();})))

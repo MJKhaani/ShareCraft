@@ -42,3 +42,6 @@ Signed macOS bundles use SMAppService for the main application only, not agents 
 
 ## Non-secret keyboard editing
 Only explicit copy/cut/paste reads or writes the clipboard; text edits are bounded and invalid paste preserves the current value. The message remains a draft until explicit Send message. The password/confirmation fields remain separately masked and zeroized; no clipboard support was added to them.
+
+### Editing history and staged review
+Non-secret text editors keep bounded in-memory undo/redo snapshots only. The explicit Clear message action or a successful send submission discards draft history; network reset discards field history. This is not secure memory erasure, and no password history was added. Staged path removal never deletes source files. Review labels sanitize controls and may truncate long paths; actual native paths remain unchanged for the transfer worker. Selection changes do not contact peers or alter consent.

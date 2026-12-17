@@ -28,3 +28,5 @@ Milestone 15 replaces user-facing Python and portable PowerShell registration he
 Milestone 16 adds macOS 13+ ServiceManagement login registration and packaged Windows StartupTask, disabled by default. Signed application installation and native session tests remain required; macOS Share Extension is still pending.
 
 Milestone 17 improves non-secret keyboard editing; complete IME, mouse caret/selection, undo/redo and accessibility remain open. The compact progress graphic is generated from resources/development-progress.json; update the estimates and regenerate the SVG in the same change, without adding a duplicate README text table.
+
+Milestone 18 adds grapheme-aware keyboard editing, logical multiline navigation, bounded undo/redo and paginated per-item file selection review. Full IME, mouse selection and accessibility remain open. Native runtime and compilation acceptance remain pending.

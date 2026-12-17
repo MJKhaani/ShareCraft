@@ -16,6 +16,7 @@ sha2 = "0.10"
 tempfile = "3"
 notify-rust = "=4.19.0"
 url = "2"
+unicode-segmentation = "1.12"
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(windows)'.dependencies]

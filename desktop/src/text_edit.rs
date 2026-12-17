@@ -1,68 +1,126 @@
-//! Bounded keyboard editor for non-secret fields. Byte offsets always lie
-//! on UTF-8 scalar boundaries. No clipboard polling or implicit sending.
-use std::ops::Range;
+//! Bounded non-secret keyboard editing, with extended grapheme boundaries.
+use std::{collections::VecDeque,ops::Range};
+use unicode_segmentation::UnicodeSegmentation;
+const HISTORY_LIMIT:usize=32;
+#[derive(Clone,Default)]
+struct Snapshot{value:String,anchor:usize,cursor:usize}
 #[derive(Default)]
-pub struct Editor{value:String,anchor:usize,cursor:usize}
+pub struct Editor{current:Snapshot,undo:VecDeque<Snapshot>,redo:VecDeque<Snapshot>}
+fn floor_boundary(s:&str,at:usize)->usize{
+    if at>=s.len(){return s.len();}
+    s.grapheme_indices(true).map(|(i,_)|i).take_while(|i|*i<=at).last().unwrap_or(0)
+}
+fn ceil_boundary(s:&str,at:usize)->usize{
+    s.grapheme_indices(true).map(|(i,_)|i).find(|i|*i>=at).unwrap_or(s.len())
+}
+fn push_bounded(history:&mut VecDeque<Snapshot>,snapshot:Snapshot){
+    if history.len()>=HISTORY_LIMIT{history.pop_front();}
+    history.push_back(snapshot);
+}
 impl Editor{
-    pub fn new(value:String)->Self{let n=value.len();Self{value,anchor:n,cursor:n}}
-    pub fn text(&self)->&str{&self.value}
-    pub fn len(&self)->usize{self.value.len()}
-    pub fn is_empty(&self)->bool{self.value.is_empty()}
+    pub fn new(value:String)->Self{let n=value.len();Self{current:Snapshot{value,anchor:n,cursor:n},..Self::default()}}
+    pub fn text(&self)->&str{&self.current.value}
+    pub fn len(&self)->usize{self.current.value.len()}
+    pub fn is_empty(&self)->bool{self.current.value.is_empty()}
+    // Discard history after explicit clear or successful send.
     pub fn clear(&mut self){*self=Self::default();}
-    fn selection(&self)->Range<usize>{self.anchor.min(self.cursor)..self.anchor.max(self.cursor)}
-    pub fn selected(&self)->&str{&self.value[self.selection()]}
-    pub fn select_all(&mut self){self.anchor=0;self.cursor=self.value.len();}
+    fn selection(&self)->Range<usize>{self.current.anchor.min(self.current.cursor)..self.current.anchor.max(self.current.cursor)}
+    pub fn selected(&self)->&str{&self.text()[self.selection()]}
+    pub fn select_all(&mut self){self.current.anchor=0;self.current.cursor=self.len();}
+    fn checkpoint(&mut self){push_bounded(&mut self.undo,self.current.clone());self.redo.clear();}
+    pub fn undo(&mut self){
+        if let Some(previous)=self.undo.pop_back(){
+            let old=std::mem::replace(&mut self.current,previous);push_bounded(&mut self.redo,old);
+        }
+    }
+    pub fn redo(&mut self){
+        if let Some(next)=self.redo.pop_back(){
+            let old=std::mem::replace(&mut self.current,next);push_bounded(&mut self.undo,old);
+        }
+    }
     fn move_to(&mut self,target:usize,extend:bool){
-        self.cursor=target;if !extend{self.anchor=target;}
+        self.current.cursor=floor_boundary(self.text(),target);
+        if !extend{self.current.anchor=self.current.cursor;}
+    }
+    fn collapse_after_edit(&mut self,at:usize){
+        // An edit can join neighboring clusters, so snap to a valid boundary.
+        let at=ceil_boundary(self.text(),at);
+        self.current.cursor=at;self.current.anchor=at;
     }
     pub fn left(&mut self,extend:bool){
         let selection=self.selection();
         let next=if !extend&&!selection.is_empty(){selection.start}
-            else{self.value[..self.cursor].char_indices().last().map(|(i,_)|i).unwrap_or(0)};
+            else{self.text().grapheme_indices(true).map(|(i,_)|i).take_while(|i|*i<self.current.cursor).last().unwrap_or(0)};
         self.move_to(next,extend);
     }
     pub fn right(&mut self,extend:bool){
         let selection=self.selection();
         let next=if !extend&&!selection.is_empty(){selection.end}
-            else{self.cursor+self.value[self.cursor..].chars().next().map(char::len_utf8).unwrap_or(0)};
+            else{self.text().grapheme_indices(true).map(|(i,_)|i).find(|i|*i>self.current.cursor).unwrap_or(self.len())};
         self.move_to(next,extend);
     }
     pub fn home(&mut self,extend:bool,document:bool){
-        let next=if document{0}else{self.value[..self.cursor].rfind('\n').map(|i|i+1).unwrap_or(0)};
+        let next=if document{0}else{self.text()[..self.current.cursor].rfind('\n').map(|i|i+1).unwrap_or(0)};
         self.move_to(next,extend);
     }
     pub fn end(&mut self,extend:bool,document:bool){
-        let next=if document{self.value.len()}else{self.value[self.cursor..].find('\n').map(|i|self.cursor+i).unwrap_or(self.value.len())};
+        let next=if document{self.len()}else{self.text()[self.current.cursor..].find('\n').map(|i|self.current.cursor+i).unwrap_or(self.len())};
         self.move_to(next,extend);
     }
-    pub fn delete_selection(&mut self)->bool{
-        let selection=self.selection();if selection.is_empty(){return false;}
-        let start=selection.start;self.value.replace_range(selection,"");self.move_to(start,false);true
+    pub fn vertical(&mut self,down:bool,extend:bool){
+        let text=self.text();let cursor=self.current.cursor;
+        let start=text[..cursor].rfind('\n').map(|i|i+1).unwrap_or(0);
+        let end=text[cursor..].find('\n').map(|i|cursor+i).unwrap_or(text.len());
+        let column=text[start..cursor].graphemes(true).count();
+        let (other_start,other_end)=if down{
+            if end==text.len(){return;}
+            let next=end+1;
+            (next,text[next..].find('\n').map(|i|next+i).unwrap_or(text.len()))
+        }else{
+            if start==0{return;}
+            let previous_end=start-1;
+            (text[..previous_end].rfind('\n').map(|i|i+1).unwrap_or(0),previous_end)
+        };
+        let next=text[other_start..other_end].grapheme_indices(true).nth(column)
+            .map(|(i,_)|other_start+i).unwrap_or(other_end);
+        self.move_to(next,extend);
     }
+    fn remove(&mut self,range:Range<usize>)->bool{
+        if range.is_empty(){return false;}
+        self.checkpoint();let start=range.start;
+        self.current.value.replace_range(range,"");self.collapse_after_edit(start);true
+    }
+    pub fn delete_selection(&mut self)->bool{let range=self.selection();self.remove(range)}
     pub fn backspace(&mut self){
-        if self.delete_selection(){return;}self.left(true);self.delete_selection();
+        if self.delete_selection(){return;}
+        let end=self.current.cursor;
+        let start=self.text().grapheme_indices(true).map(|(i,_)|i).take_while(|i|*i<end).last().unwrap_or(0);
+        self.remove(start..end);
     }
     pub fn delete(&mut self){
-        if self.delete_selection(){return;}self.right(true);self.delete_selection();
+        if self.delete_selection(){return;}
+        let start=self.current.cursor;
+        let end=self.text().grapheme_indices(true).map(|(i,_)|i).find(|i|*i>start).unwrap_or(self.len());
+        self.remove(start..end);
     }
     pub fn insert(&mut self,input:&str,limit:usize,multiline:bool)->Result<(),&'static str>{
-        // Bound normalization allocation even if CRLF reduces the byte count.
         if input.len()>limit.saturating_mul(2){return Err("Text exceeds field size limit.");}
         let normalized=input.replace("\r\n","\n").replace('\r',"\n");
         if normalized.chars().any(|ch|ch.is_control()&&!(multiline&&matches!(ch,'\n'|'\t'))){
             return Err("Unsupported control characters in text field.");
         }
         let selection=self.selection();
-        if self.value.len()-selection.len()+normalized.len()>limit{return Err("Text exceeds field size limit; previous text preserved.");}
-        let next=selection.start+normalized.len();
-        self.value.replace_range(selection,&normalized);self.move_to(next,false);Ok(())
+        if self.len()-selection.len()+normalized.len()>limit{return Err("Text exceeds field size limit; previous text preserved.");}
+        if selection.is_empty()&&normalized.is_empty(){return Ok(());}
+        self.checkpoint();let next=selection.start+normalized.len();
+        self.current.value.replace_range(selection,&normalized);self.collapse_after_edit(next);Ok(())
     }
-    // A textual caret and selection markers are a preview, not inserted data.
     pub fn display(&self,focused:bool,hint:&str)->String{
-        if !focused{return if self.value.is_empty(){hint.into()}else{self.value.clone()};}
-        let s=self.selection();
-        if s.is_empty(){format!("{}│{}",&self.value[..self.cursor],&self.value[self.cursor..])}
-        else{format!("{}⟦{}⟧{}",&self.value[..s.start],&self.value[s.clone()],&self.value[s.end..])}
+        let text=self.text();
+        if !focused{return if text.is_empty(){hint.into()}else{text.into()};}
+        let s=self.selection();let cursor=self.current.cursor;
+        if s.is_empty(){format!("{}│{}",&text[..cursor],&text[cursor..])}
+        else{format!("{}⟦{}⟧{}",&text[..s.start],&text[s.clone()],&text[s.end..])}
     }
 }
 #[cfg(test)]
@@ -75,15 +133,44 @@ mod tests{
         e.backspace();assert_eq!(e.text(),"aΩz");
         e.left(false);e.delete();assert_eq!(e.text(),"az");
     }
+    #[test]fn extended_clusters_and_joined_insert(){
+        let mut e=Editor::new("a\u{301}👩‍💻🇮🇷".into());
+        e.backspace();assert_eq!(e.text(),"a\u{301}👩‍💻");
+        e.backspace();assert_eq!(e.text(),"a\u{301}");
+        e.left(true);assert_eq!(e.selected(),"a\u{301}");
+        e.delete_selection();assert!(e.is_empty());
+        e.insert("a",64,false).unwrap();e.insert("\u{301}",64,false).unwrap();
+        e.backspace();assert!(e.is_empty());
+        let mut e=Editor::new("👩💻".into());e.left(false);
+        e.insert("\u{200d}",64,false).unwrap();assert_eq!(e.text(),"👩‍💻");
+        assert_eq!(e.current.cursor,e.len());e.backspace();assert!(e.is_empty());
+    }
+    #[test]fn undo_redo_and_history_limit(){
+        let mut e=Editor::new("abc".into());e.select_all();
+        e.insert("def",16,false).unwrap();
+        e.undo();assert_eq!(e.text(),"abc");assert_eq!(e.selected(),"abc");
+        e.redo();assert_eq!(e.text(),"def");
+        e.undo();e.insert("x",16,false).unwrap();e.redo();assert_eq!(e.text(),"x");
+        for _ in 0..40{e.insert("a",100,false).unwrap();}
+        assert_eq!(e.undo.len(),HISTORY_LIMIT);
+        e.clear();e.undo();assert!(e.is_empty());assert!(e.redo.is_empty());
+    }
     #[test]fn paste_limits_and_control_rejection_are_atomic(){
         let mut e=Editor::new("abc".into());e.select_all();
         assert!(e.insert("123456",5,false).is_err());assert_eq!(e.selected(),"abc");
-        assert!(e.insert("a\nb",5,false).is_err());assert_eq!(e.text(),"abc");
+        assert!(e.insert("a\nb",5,false).is_err());assert_eq!(e.text(),"abc");assert!(e.undo.is_empty());
         e.insert("a\r\nb",5,true).unwrap();assert_eq!(e.text(),"a\nb");
-        e.home(false,false);assert_eq!(e.cursor,2);
-        e.home(false,true);assert_eq!(e.cursor,0);
+        e.home(false,false);assert_eq!(e.current.cursor,2);
+        e.home(false,true);assert_eq!(e.current.cursor,0);
         e.end(true,true);assert_eq!(e.selected(),"a\nb");
         assert!(e.delete_selection());assert!(e.is_empty());
+    }
+    #[test]fn vertical_moves_by_logical_line(){
+        let mut e=Editor::new("a\u{301}b\n👩‍💻c\nx".into());
+        e.home(false,true);e.right(false);e.vertical(true,false);
+        assert_eq!(&e.text()[e.current.cursor..],"c\nx");
+        e.vertical(true,false);assert_eq!(e.current.cursor,e.len());
+        e.vertical(false,false);assert_eq!(&e.text()[e.current.cursor..],"c\nx");
     }
     #[test]fn rendering_never_changes_payload(){
         let mut e=Editor::new("hello".into());e.left(false);
