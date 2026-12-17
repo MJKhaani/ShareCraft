@@ -40,8 +40,8 @@ fn check_regular(path:&Path)->io::Result<bool>{
 fn private_dir(root:&Path)->io::Result<PathBuf>{
     fs::create_dir_all(root)?;
     let dir=root.join("desktop-instance");
-    let mut builder=fs::DirBuilder::new();
-    #[cfg(unix)]{use std::os::unix::fs::DirBuilderExt;builder.mode(0o700);}
+    let builder=fs::DirBuilder::new();
+    #[cfg(unix)] let builder={use std::os::unix::fs::DirBuilderExt;let mut b=builder;b.mode(0o700);b};
     match builder.create(&dir){Ok(())=>{},Err(e) if e.kind()==io::ErrorKind::AlreadyExists=>{},Err(e)=>return Err(e)}
     let m=fs::symlink_metadata(&dir)?;
     if !m.is_dir()||m.file_type().is_symlink(){return Err(invalid("instance directory must be private and not a symlink"));}
@@ -283,6 +283,20 @@ mod tests{
         assert!(primary.try_recv().unwrap().is_empty());
         drop(primary);
         assert!(matches!(start(dir.path(),&[]).unwrap(),Start::Primary(_)));
+    }
+    #[test]fn child_forward_helper(){
+        let Some(root)=std::env::var_os("SHARECRAFT_IPC_TEST_ROOT")else{return;};
+        let path=std::env::current_dir().unwrap().join("cross-process staged item");
+        assert!(matches!(start(Path::new(&root),&[path]).unwrap(),Start::Forwarded));
+    }
+    #[test]fn separate_process_forwarding(){
+        let dir=tempfile::tempdir().unwrap();
+        let Start::Primary(primary)=start(dir.path(),&[]).unwrap()else{panic!("expected primary")};
+        let status=std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact","instance::tests::child_forward_helper","--nocapture"])
+            .env("SHARECRAFT_IPC_TEST_ROOT",dir.path()).status().unwrap();
+        assert!(status.success());
+        assert_eq!(primary.try_recv().unwrap(),vec![std::env::current_dir().unwrap().join("cross-process staged item")]);
     }
     #[test]fn wrong_key_rejected(){
         let dir=tempfile::tempdir().unwrap();

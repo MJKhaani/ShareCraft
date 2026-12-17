@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build portable desktop distributions from the already-built native executable."""
 import argparse
-import os
+import stat
 import plistlib
 from pathlib import Path
 import shutil
@@ -19,6 +19,9 @@ Icon=sharecraft
 Terminal=false
 Categories=Network;Utility;
 """
+
+def archive_mode(path, executable):
+    return 0o755 if path == executable or path.is_dir() else 0o644
 
 def package(target, binary, logo, output, version, icon=None):
     if target not in TARGETS or not binary.is_file() or not logo.is_file():
@@ -55,14 +58,19 @@ def package(target, binary, logo, output, version, icon=None):
             folder.mkdir()
             executable = folder / ("sharecraft-desktop.exe" if target.startswith("windows-") else "sharecraft-desktop")
             shutil.copyfile(logo, folder / "sharecraft.png")
-            if not target.startswith("windows-"):
+            scripts = Path(__file__).resolve().parent
+            if target.startswith("windows-"):
+                shutil.copyfile(scripts / "sharecraft-sendto.ps1", folder / "sharecraft-sendto.ps1")
+            else:
                 (folder / "sharecraft.desktop").write_text(DESKTOP_ENTRY, encoding="utf-8")
+                shutil.copyfile(scripts / "sharecraft-filemanager.py", folder / "sharecraft-filemanager.py")
             (folder / "README.txt").write_text(
                 "ShareCraft development preview\n"
                 "Run the included native executable. Choose a private receive directory and unlock or create an identity.\n"
                 "File paths passed to the executable are staged for explicit review; no automatic transfer.\n"
-                "Linux/BSD: install executable to a directory on PATH, desktop entry to ~/.local/share/applications/, "
-                "and PNG to ~/.local/share/icons/hicolor/512x512/apps/ (or use the executable directly).\n"
+                "Windows: run sharecraft-sendto.ps1 -Action Install to add the per-user Explorer Send To shortcut.\n"
+                "Linux/BSD: run python3 sharecraft-filemanager.py install to register user-level desktop integration.\n"
+                "Use the corresponding Remove/uninstall action before moving the portable folder.\n"
                 "Native graphics and credential services may be required. No installer, signing or runtime certification.\n"
                 "Documentation: https://github.com/MJKhaani/ShareCraft/tree/main/docs\n",
                 encoding="utf-8",
@@ -75,14 +83,24 @@ def package(target, binary, logo, output, version, icon=None):
             with zipfile.ZipFile(result, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
                 for path in sorted(root.rglob("*")):
                     if path.is_file():
-                        archive.write(path, path.relative_to(root).as_posix())
+                        # Explicit Unix metadata even when testing on a Windows filesystem.
+                        # Stream large binaries rather than loading them into memory.
+                        info = zipfile.ZipInfo(path.relative_to(root).as_posix())
+                        info.create_system = 3
+                        info.external_attr = (stat.S_IFREG | archive_mode(path, executable)) << 16
+                        info.compress_type = zipfile.ZIP_DEFLATED
+                        with path.open("rb") as source, archive.open(info, "w", force_zip64=True) as dest:
+                            shutil.copyfileobj(source, dest)
             with zipfile.ZipFile(result) as archive:
                 if archive.testzip() is not None or executable.relative_to(root).as_posix() not in archive.namelist():
                     raise RuntimeError("invalid ZIP package")
         else:
             result = output / (name + ".tar.gz")
             with tarfile.open(result, "w:gz") as archive:
-                archive.add(root / "ShareCraft", arcname="ShareCraft")
+                def normalize_mode(info):
+                    info.mode = 0o755 if info.isdir() or info.name == "ShareCraft/sharecraft-desktop" else 0o644
+                    return info
+                archive.add(root / "ShareCraft", arcname="ShareCraft", filter=normalize_mode)
             with tarfile.open(result) as archive:
                 member = archive.getmember("ShareCraft/sharecraft-desktop")
                 if not member.isfile() or not member.mode & 0o111:

@@ -23,15 +23,18 @@ class PackageTests(unittest.TestCase):
                             self.assertEqual(info["CFBundleExecutable"], "sharecraft-desktop")
                             exe = archive.getinfo("ShareCraft.app/Contents/MacOS/sharecraft-desktop")
                             self.assertEqual(archive.read(exe), binary.read_bytes())
-                            if exe.create_system == 3:
-                                self.assertTrue((exe.external_attr >> 16) & 0o111)
+                            self.assertEqual(exe.create_system, 3)
+                            self.assertEqual((exe.external_attr >> 16) & 0o777, 0o755)
                     elif target.startswith("windows"):
                         with zipfile.ZipFile(out) as archive:
                             self.assertEqual(archive.read("ShareCraft/sharecraft-desktop.exe"), binary.read_bytes())
+                            self.assertIn("ShareCraft/sharecraft-sendto.ps1", archive.namelist())
                     else:
                         with tarfile.open(out) as archive:
                             self.assertIn(b"Exec=sharecraft-desktop -- %F", archive.extractfile("ShareCraft/sharecraft.desktop").read())
-                            self.assertTrue(archive.getmember("ShareCraft/sharecraft-desktop").mode & 0o111)
+                            self.assertEqual(archive.getmember("ShareCraft/sharecraft-desktop").mode, 0o755)
+                            self.assertEqual(archive.getmember("ShareCraft/sharecraft.desktop").mode, 0o644)
+                            self.assertTrue(archive.getmember("ShareCraft/sharecraft-filemanager.py").isfile())
     def test_missing_binary_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -59,7 +59,7 @@ The estimates below track the **active development branch**, including work awai
 | CI and release automation | 85% |
 | System tray integration | 0% |
 | Drag-and-drop sharing | 60% |
-| Native share-menu integration | 45% |
+| Native share-menu integration | 65% |
 | WebRTC connectivity | 0% |
 | Native installation packages | 40% |
 
@@ -146,3 +146,6 @@ The development branch now calls the reusable five-target GUI build and packagin
 ## License and attribution
 
 ShareCraft's license has not yet been finalized. The extracted LANDrop application and its assets are not redistributed. LANDrop is a separate product.
+
+### File-manager integration
+Portable desktop packages include optional per-user Windows Explorer Send To and Linux/BSD XDG launcher/KDE service-menu registration scripts. See [desktop guide](docs/DESKTOP.md) for install/remove commands. Selected files are staged for review, never automatically sent.
