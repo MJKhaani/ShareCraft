@@ -355,7 +355,7 @@ impl Desktop{
                 if matches!(state,integration::State::Disabled|integration::State::Repair){
                     item=item.child(button(format!("integration-enable-{}",kind.id()),if state==integration::State::Repair{"Repair"}else{"Enable"},c,false,cx.listener(move|this,_,_,cx|{this.integration.request(Some((kind,integration::Change::Enable)));cx.notify();})));
                 }
-                if matches!(state,integration::State::Enabled|integration::State::Repair){
+                if matches!(state,integration::State::Enabled|integration::State::Repair|integration::State::ApprovalRequired){
                     item=item.child(button(format!("integration-disable-{}",kind.id()),"Disable",c,false,cx.listener(move|this,_,_,cx|{this.integration.request(Some((kind,integration::Change::Disable)));cx.notify();})));
                 }
             }

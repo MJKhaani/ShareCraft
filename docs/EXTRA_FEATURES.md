@@ -24,3 +24,5 @@ Milestone 13 implements opt-in generic native notifications, rate-limited worker
 Milestone 14 adds the optional GNOME Files Scripts action and opt-in XDG/Windows portable login launch. Native session acceptance remains pending; macOS Share Extension, macOS login items, and MSIX StartupTask remain open.
 
 Milestone 15 replaces user-facing Python and portable PowerShell registration helpers with native Rust Settings controls and headless status/enable/disable commands. Existing registration ownership markers remain compatible. MSIX package tools and macOS bundle behavior remain distinct; MSIX StartupTask, macOS Login Items and Share Extension still pending.
+
+Milestone 16 adds macOS 13+ ServiceManagement login registration and packaged Windows StartupTask, disabled by default. Signed application installation and native session tests remain required; macOS Share Extension is still pending.

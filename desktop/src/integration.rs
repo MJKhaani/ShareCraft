@@ -1,9 +1,13 @@
 //! Native per-user registration. Actual OS artifacts determine status.
-use std::{fs,io::{self,Read,Write},path::{Path,PathBuf},sync::mpsc,thread,ffi::OsString};
+use std::{io,path::{Path,PathBuf},sync::mpsc,thread,ffi::OsString};
+#[cfg(any(target_os="linux",target_os="freebsd",windows))]
+use std::{fs,io::{Read,Write}};
 #[cfg(any(target_os="linux",target_os="freebsd"))]
 mod unix;
 #[cfg(windows)]
 mod win;
+#[cfg(target_os="macos")]
+mod mac;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Kind{Launcher,Gnome,Kde,SendTo,Login}
 impl Kind{
@@ -12,9 +16,9 @@ impl Kind{
     pub fn parse(value:&str)->Option<Self>{[Self::Launcher,Self::Gnome,Self::Kde,Self::SendTo,Self::Login].into_iter().find(|k|k.id()==value)}
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum State{Disabled,Enabled,Repair,Conflict,Unavailable}
+pub enum State{Disabled,Enabled,Repair,Conflict,Unavailable,ApprovalRequired,PolicyEnabled,PolicyDisabled,UserDisabled}
 impl State{
-    pub fn label(self)->&'static str{match self{Self::Disabled=>"Not registered",Self::Enabled=>"Registered",Self::Repair=>"Registered; repair recommended",Self::Conflict=>"Unmanaged entry; left untouched",Self::Unavailable=>"Unavailable or inaccessible"}}
+    pub fn label(self)->&'static str{match self{Self::Disabled=>"Not registered",Self::Enabled=>"Registered",Self::Repair=>"Registered; repair recommended",Self::Conflict=>"Unmanaged entry; left untouched",Self::Unavailable=>"Unavailable or inaccessible",Self::ApprovalRequired=>"Requires approval in macOS System Settings → Login Items",Self::PolicyEnabled=>"Enabled by system policy",Self::PolicyDisabled=>"Disabled by system policy",Self::UserDisabled=>"Disabled by user in Windows Startup Apps; re-enable there"}}
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Change{Enable,Disable}
@@ -22,8 +26,9 @@ pub enum Change{Enable,Disable}
 pub struct Row{pub kind:Kind,pub state:State}
 pub fn kinds()->&'static [Kind]{
     #[cfg(any(target_os="linux",target_os="freebsd"))]{&[Kind::Launcher,Kind::Gnome,Kind::Kde,Kind::Login]}
-    #[cfg(windows)]{if win::portable(){&[Kind::Launcher,Kind::SendTo,Kind::Login]}else{&[]}}
-    #[cfg(not(any(target_os="linux",target_os="freebsd",windows)))]{&[]}
+    #[cfg(windows)]{if win::portable(){&[Kind::Launcher,Kind::SendTo,Kind::Login]}else{&[Kind::Login]}}
+    #[cfg(target_os="macos")]{&[Kind::Login]}
+    #[cfg(not(any(target_os="linux",target_os="freebsd",target_os="macos",windows)))]{&[]}
 }
 pub fn platform_note()->&'static str{
     #[cfg(any(target_os="linux",target_os="freebsd"))]{
@@ -34,9 +39,9 @@ pub fn platform_note()->&'static str{
     }
     #[cfg(windows)]{
         if win::portable(){"Portable Windows: manage per-user shortcuts. Install the signed MSIX for the modern Windows 11 menu."}
-        else{"Packaged Windows: primary context-menu registration is managed by MSIX. Portable shortcuts are not created from this package."}
+        else{"Packaged Windows: primary context-menu registration is managed by MSIX. Startup uses Windows StartupTask and respects system policy."}
     }
-    #[cfg(target_os="macos")]{"Finder document-open registration is supplied by ShareCraft.app. Share Extension and Login Items are pending."}
+    #[cfg(target_os="macos")]{"Finder registration is supplied by ShareCraft.app. Login Items requires a code-signed app on macOS 13 or later. Share Extension remains pending."}
     #[cfg(not(any(target_os="linux",target_os="freebsd",target_os="macos",windows)))]{"Native registration unavailable on this target."}
 }
 fn invalid(message:&str)->io::Error{io::Error::new(io::ErrorKind::InvalidData,message)}
@@ -78,13 +83,15 @@ fn publish(path:&Path,bytes:&[u8],mode:u32,replace:bool)->io::Result<()>{
 fn inspect(kind:Kind,exe:&Path)->State{
     #[cfg(any(target_os="linux",target_os="freebsd"))]{unix::inspect(kind,exe).unwrap_or(State::Unavailable)}
     #[cfg(windows)]{win::inspect(kind,exe).unwrap_or(State::Unavailable)}
-    #[cfg(not(any(target_os="linux",target_os="freebsd",windows)))]{let _=(kind,exe);State::Unavailable}
+    #[cfg(target_os="macos")]{mac::inspect(kind,exe).unwrap_or(State::Unavailable)}
+    #[cfg(not(any(target_os="linux",target_os="freebsd",target_os="macos",windows)))]{let _=(kind,exe);State::Unavailable}
 }
 fn apply(kind:Kind,change:Change,exe:&Path)->io::Result<()>{
     if !kinds().contains(&kind){return Err(invalid("integration not available for this installation"));}
     #[cfg(any(target_os="linux",target_os="freebsd"))]{unix::apply(kind,change,exe)}
     #[cfg(windows)]{win::apply(kind,change,exe)}
-    #[cfg(not(any(target_os="linux",target_os="freebsd",windows)))]{let _=(change,exe);Err(invalid("integration unavailable"))}
+    #[cfg(target_os="macos")]{mac::apply(kind,change,exe)}
+    #[cfg(not(any(target_os="linux",target_os="freebsd",target_os="macos",windows)))]{let _=(change,exe);Err(invalid("integration unavailable"))}
 }
 fn status(exe:&Path)->Vec<Row>{kinds().iter().copied().map(|kind|Row{kind,state:inspect(kind,exe)}).collect()}
 struct Report{rows:Vec<Row>,message:Option<String>}

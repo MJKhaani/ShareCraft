@@ -4,6 +4,7 @@ import tarfile
 import tempfile
 import unittest
 import zipfile
+import xml.etree.ElementTree as ET
 from package_desktop import package, TARGETS
 
 class PackageTests(unittest.TestCase):
@@ -51,6 +52,14 @@ class PackageTests(unittest.TestCase):
             with zipfile.ZipFile(out) as archive:
                 self.assertEqual(archive.read("ShareCraft/ShareCraft-x64.msix"), msix.read_bytes())
                 self.assertIn("ShareCraft/install-msix.ps1", archive.namelist())
+    def test_msix_startup_disabled_by_default(self):
+        manifest = Path(__file__).resolve().parent.parent / "windows/shell/Package.appxmanifest.in"
+        root = ET.parse(manifest).getroot()
+        ns = {"desktop": "http://schemas.microsoft.com/appx/manifest/desktop/windows10"}
+        tasks = root.findall(".//desktop:StartupTask", ns)
+        self.assertEqual(len(tasks), 1)
+        self.assertEqual(tasks[0].attrib["TaskId"], "ShareCraftLogin")
+        self.assertEqual(tasks[0].attrib["Enabled"], "false")
     def test_missing_binary_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

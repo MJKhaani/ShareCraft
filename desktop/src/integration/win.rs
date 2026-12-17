@@ -85,18 +85,64 @@ fn apply_at(path:&Path,marker:&str,args:&str,exe:&Path,change:Change)->io::Resul
     publish(path,&data,0o644,state!=State::Disabled)
 }
 pub fn inspect(kind:Kind,exe:&Path)->io::Result<State>{
-    if !portable(){return Ok(State::Unavailable);}
+    if !portable(){return if kind==Kind::Login{packaged_inspect()}else{Ok(State::Unavailable)};}
     let _apartment=Apartment::new()?;
     let (path,marker,args)=entry(kind)?;inspect_at(&path,marker,args,exe)
 }
 pub fn apply(kind:Kind,change:Change,exe:&Path)->io::Result<()>{
-    if !portable(){return Err(invalid("packaged registration is managed by Windows"));}
+    if !portable(){return if kind==Kind::Login{packaged_apply(change)}else{Err(invalid("packaged registration is managed by Windows"))};}
     let _apartment=Apartment::new()?;
     let (path,marker,args)=entry(kind)?;apply_at(&path,marker,args,exe,change)
+}
+// WinRT StartupTask belongs to this package and is disabled in its manifest.
+// Worker thread uses a multithreaded apartment for blocking WinRT completion.
+use windows::{ApplicationModel::{StartupTask,StartupTaskState},core::HSTRING,Win32::System::WinRT::{RoInitialize,RoUninitialize,RO_INIT_MULTITHREADED}};
+const TASK_ID:&str="ShareCraftLogin";
+struct RuntimeApartment;
+impl RuntimeApartment{
+    fn new()->io::Result<Self>{unsafe{RoInitialize(RO_INIT_MULTITHREADED).map_err(err)?;}Ok(Self)}
+}
+impl Drop for RuntimeApartment{fn drop(&mut self){unsafe{RoUninitialize();}}}
+fn startup()->io::Result<StartupTask>{
+    StartupTask::GetAsync(&HSTRING::from(TASK_ID)).map_err(err)?.join().map_err(err)
+}
+fn task_state(value:StartupTaskState)->State{
+    match value{
+        StartupTaskState::Enabled=>State::Enabled,
+        StartupTaskState::Disabled=>State::Disabled,
+        StartupTaskState::DisabledByUser=>State::UserDisabled,
+        StartupTaskState::DisabledByPolicy=>State::PolicyDisabled,
+        StartupTaskState::EnabledByPolicy=>State::PolicyEnabled,
+        _=>State::Unavailable,
+    }
+}
+fn packaged_inspect()->io::Result<State>{
+    let _runtime=RuntimeApartment::new()?;
+    Ok(task_state(startup()?.State().map_err(err)?))
+}
+fn packaged_apply(change:Change)->io::Result<()>{
+    let _runtime=RuntimeApartment::new()?;
+    let task=startup()?;
+    let before=task_state(task.State().map_err(err)?);
+    let after=match (change,before){
+        (Change::Enable,State::Enabled)|(Change::Disable,State::Disabled)=>return Ok(()),
+        (Change::Enable,State::Disabled)=>task_state(task.RequestEnableAsync().map_err(err)?.join().map_err(err)?),
+        (Change::Disable,State::Enabled)=>{task.Disable().map_err(err)?;task_state(task.State().map_err(err)?)}
+        _=>return Err(io::Error::new(io::ErrorKind::PermissionDenied,"Startup Apps or system policy controls registration")),
+    };
+    if matches!((change,after),(Change::Enable,State::Enabled)|(Change::Disable,State::Disabled)){Ok(())}
+    else{Err(io::Error::new(io::ErrorKind::PermissionDenied,"Windows did not accept startup change"))}
 }
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn packaged_startup_state_mapping(){
+        assert_eq!(task_state(StartupTaskState::Enabled),State::Enabled);
+        assert_eq!(task_state(StartupTaskState::Disabled),State::Disabled);
+        assert_eq!(task_state(StartupTaskState::DisabledByUser),State::UserDisabled);
+        assert_eq!(task_state(StartupTaskState::DisabledByPolicy),State::PolicyDisabled);
+        assert_eq!(task_state(StartupTaskState::EnabledByPolicy),State::PolicyEnabled);
+    }
     #[test]fn native_shell_link_roundtrip(){
         let _apartment=Apartment::new().unwrap();
         let tmp=tempfile::tempdir().unwrap();let exe=std::env::current_exe().unwrap();

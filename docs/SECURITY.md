@@ -36,3 +36,6 @@ Login registration is explicit, per-user, removable, and only opens the normal s
 
 ## Native registration manager
 Portable integrations are managed directly by Rust with bounded reads, ownership markers, refusal of symlinks/reparse points and atomic publication (no-clobber for new files). Windows uses native Shell Link COM and known-folder APIs; XDG uses explicit desktop entry escaping, and Nautilus uses only a fixed quoted executable with separate argv, resolved by Rust from the local folder URI. Existing managed entries from old scripts can be repaired or removed. No root/system registration, automatic login registration, default-association changes or transfer approval bypass. User-controlled integration directories are required; concurrent external modifications are outside the ownership check's guarantee. No Python/PowerShell subprocess for portable integration.
+
+### OS-managed login items
+Signed macOS bundles use SMAppService for the main application only, not agents or daemons; Windows MSIX uses a disabled-by-default StartupTask. Explicit user enable is required, and OS approval, user-disabled and policy-controlled states are respected. No auto-unlock or auto-transfer. Native session acceptance remains pending.
