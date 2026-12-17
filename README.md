@@ -33,6 +33,12 @@ Compare the displayed verification codes over a separate trusted channel and typ
 
 `serve-hidden` disables discovery; `receive` and `receive-text` are one-shot direct IP commands. Set SHARECRAFT_DEVICE_NAME to customize advertised name, SHARECRAFT_INTERFACE to select a discovery IPv4 address, SHARECRAFT_IDENTITY to use an explicitly initialized encrypted identity file.
 
-Each accepted file batch is written to a unique private directory inside the chosen existing download root. No overwrites, no symlinks, no remote permissions restored. Directory trees supported for regular files; empty directories are not represented by v2. Up to 1024 files and 10 GiB per batch. Do not choose a shared writable destination. v2 has no final delivery receipt. Ctrl+C or a system crash can leave a partial batch; see diagnostics. No native keychain, persistent trust, GUI, clipboard integration or WebRTC yet. No claim of interoperability until real LANDrop tests.
+Each accepted file batch is staged in a unique private directory inside the chosen existing download root. Completed content is published as the `files` subdirectory; `.partial` identifies an interrupted or active batch. No overwrites, no symlinks, no remote permissions restored. Directory trees supported for regular files; empty directories are not represented by v2. Up to 1024 files and 10 GiB per batch. Do not choose a shared writable destination. v2 has no final delivery receipt. Ctrl+C or a system crash can leave a partial batch; `recover-list DIR` lists candidates without deleting them. No native keychain, persistent trust, GUI, clipboard integration or WebRTC yet. No claim of interoperability until real LANDrop tests.
 
 See PROGRESS.md, PROJECT.md, docs/DIAGNOSTICS.md and [the corrected detailed specifications](docs/detailed/README.md). No original LANDrop executable, JavaScript, images or dependencies are distributed. LANDrop is a separate product by SkyArc LLC; no affiliation is implied.
+
+## Managed background transfers
+
+Run `cargo run -- manage 0.0.0.0:52638 received` on each device (separate hosts, or distinct direct-IP ports on one host). The command accepts up to four concurrent incoming/outgoing jobs without blocking on a terminal prompt.
+
+Commands: list, verify ID CODE, accept ID, reject ID, cancel ID, send-text IP:PORT PUBLIC_KEY TEXT, send-files IP:PORT PUBLIC_KEY ["file","folder"], quit. A non-wildcard bind does not advertise via discovery. Verification is mandatory; the receiver also approves individual text/file requests. Approval expires after 90 seconds. The job list is an in-memory UI-ready snapshot, not durable transfer history. quit cancels jobs and attempts a bounded graceful shutdown. Use a private download directory. No graphical UI yet.

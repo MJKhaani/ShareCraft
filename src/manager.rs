@@ -1,0 +1,322 @@
+//! UI-independent bounded job orchestration. No network or approval waits on the UI thread.
+use crate::{device, envelope, public_id, supported, transfer, Session};
+use k256::ecdsa::SigningKey;
+use serde_json::json;
+use std::{
+    collections::BTreeMap,
+    io::{self, Read, Write},
+    net::{Shutdown, SocketAddr, TcpStream},
+    path::{Path, PathBuf},
+    sync::{Arc, Condvar, Mutex, atomic::{AtomicBool, Ordering}},
+    thread,
+    time::{Duration, Instant},
+};
+
+const MAX_ACTIVE: usize = 4;
+const MAX_RECORDS: usize = 32;
+const APPROVAL_TIMEOUT: Duration = Duration::from_secs(90);
+const SESSION_LIMIT: Duration = Duration::from_secs(3600);
+const MAX_TEXT: usize = 64 * 1024;
+fn error(s: &str) -> io::Error { io::Error::other(s) }
+fn denied() -> io::Error { io::Error::new(io::ErrorKind::PermissionDenied,"approval declined") }
+fn interrupted() -> io::Error { io::Error::new(io::ErrorKind::ConnectionAborted,"job cancelled") }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase { Connecting, Handshake, Verify, AwaitingApproval, AwaitingPeer, Transferring, Completed, Failed, Cancelled, Declined }
+impl Phase {
+    pub fn terminal(self) -> bool { matches!(self,Self::Completed|Self::Failed|Self::Cancelled|Self::Declined) }
+}
+#[derive(Clone, Debug)]
+pub struct Snapshot {
+    pub id: u64, pub outgoing: bool, pub phase: Phase,
+    pub verification_code: Option<String>,
+    pub peer_id: Option<String>,
+    pub description: String,
+    pub done: u64, pub total: u64,
+    pub result: Option<String>,
+}
+struct State { snapshot: Snapshot, decision: Option<bool> }
+struct Job {
+    state: Mutex<State>, changed: Condvar,
+    cancelled: AtomicBool, socket: Mutex<Option<TcpStream>>,
+}
+impl Job {
+    fn check(&self) -> io::Result<()> {
+        if self.cancelled.load(Ordering::Acquire) { Err(interrupted()) } else { Ok(()) }
+    }
+    fn phase(&self,p:Phase) {
+        let mut s=self.state.lock().unwrap();
+        s.snapshot.phase=p; s.snapshot.verification_code=None;
+    }
+    fn finish(&self,result:io::Result<String>) {
+        let mut s=self.state.lock().unwrap();
+        let (phase,message)=match result {
+            Ok(message)=>(Phase::Completed,message),
+            Err(_e) if self.cancelled.load(Ordering::Acquire)=>(Phase::Cancelled,"Cancelled".into()),
+            Err(e) if e.kind()==io::ErrorKind::PermissionDenied=>(Phase::Declined,"Approval declined".into()),
+            Err(e)=>(Phase::Failed,format!("Operation failed ({})",e.kind())),
+        };
+        s.snapshot.phase=phase; s.snapshot.result=Some(message);
+        s.snapshot.verification_code=None; s.decision=None;
+        drop(s);
+        self.socket.lock().unwrap().take();
+        self.changed.notify_all();
+    }
+    fn progress(&self,done:u64,total:u64) {
+        let mut s=self.state.lock().unwrap();
+        s.snapshot.done=done; s.snapshot.total=total;
+    }
+    fn cancel(&self) {
+        self.cancelled.store(true,Ordering::Release);
+        if let Some(s)=self.socket.lock().unwrap().as_ref() { let _=s.shutdown(Shutdown::Both); }
+        // Lock before notifying so an approval waiter cannot miss the wakeup.
+        let _guard=self.state.lock().unwrap();
+        self.changed.notify_all();
+    }
+    fn wait(&self,phase:Phase,code:Option<String>,description:String)->io::Result<()> {
+        let mut s=self.state.lock().unwrap();
+        self.check()?;
+        s.snapshot.phase=phase; s.snapshot.verification_code=code;
+        s.snapshot.description=description; s.decision=None;
+        let until=Instant::now()+APPROVAL_TIMEOUT;
+        loop {
+            self.check()?;
+            if let Some(value)=s.decision.take() {
+                s.snapshot.verification_code=None;
+                // Consume the decision and immediately leave the prompt state.
+                s.snapshot.phase=Phase::Handshake;
+                return if value {Ok(())} else {Err(denied())};
+            }
+            let left=until.saturating_duration_since(Instant::now());
+            if left.is_zero() {return Err(io::Error::new(io::ErrorKind::TimedOut,"approval expired"));}
+            s=self.changed.wait_timeout(s,left).unwrap().0;
+        }
+    }
+}
+/// A bounded I/O wrapper: cancellation shuts down the cloned socket, and each
+/// read/write checks an absolute session deadline as well as idle timeout.
+struct Wire { stream:TcpStream, job:Arc<Job>, until:Instant }
+impl Wire {
+    fn new(stream:TcpStream,job:Arc<Job>)->io::Result<Self> {
+        stream.set_nodelay(true)?;
+        *job.socket.lock().unwrap()=Some(stream.try_clone()?);
+        job.check()?;
+        Ok(Self{stream,job,until:Instant::now()+SESSION_LIMIT})
+    }
+    fn timeout(&self)->io::Result<Duration> {
+        self.job.check()?;
+        let left=self.until.saturating_duration_since(Instant::now());
+        if left.is_zero(){return Err(io::Error::new(io::ErrorKind::TimedOut,"session deadline"));}
+        Ok(left.min(Duration::from_secs(120)))
+    }
+}
+impl Read for Wire {
+    fn read(&mut self,b:&mut [u8])->io::Result<usize> {
+        self.stream.set_read_timeout(Some(self.timeout()?))?;
+        self.stream.read(b)
+    }
+}
+impl Write for Wire {
+    fn write(&mut self,b:&[u8])->io::Result<usize> {
+        self.stream.set_write_timeout(Some(self.timeout()?.min(Duration::from_secs(30))))?;
+        self.stream.write(b)
+    }
+    fn flush(&mut self)->io::Result<()> {self.stream.flush()}
+}
+
+struct Inner { next:u64, jobs:BTreeMap<u64,Arc<Job>> }
+#[derive(Clone)]
+pub struct Manager { inner:Arc<Mutex<Inner>>, key:Arc<SigningKey>, name:Arc<String> }
+impl Manager {
+    pub fn new(key:SigningKey,name:String)->io::Result<Self> {
+        if name.is_empty()||name.len()>256||name.chars().any(char::is_control){return Err(error("invalid device name"));}
+        Ok(Self{inner:Arc::new(Mutex::new(Inner{next:1,jobs:BTreeMap::new()})),key:Arc::new(key),name:Arc::new(name)})
+    }
+    pub fn public_id(&self)->String {public_id(&self.key)}
+    pub fn snapshots(&self)->Vec<Snapshot> {
+        self.inner.lock().unwrap().jobs.values().map(|j|j.state.lock().unwrap().snapshot.clone()).collect()
+    }
+    fn get(&self,id:u64)->io::Result<Arc<Job>> {
+        self.inner.lock().unwrap().jobs.get(&id).cloned().ok_or_else(||error("unknown job"))
+    }
+    fn spawn(&self,outgoing:bool,work:impl FnOnce(Arc<Job>,Arc<SigningKey>,Arc<String>)->io::Result<String>+Send+'static)->io::Result<u64> {
+        let mut inner=self.inner.lock().unwrap();
+        if inner.jobs.values().filter(|j|!j.state.lock().unwrap().snapshot.phase.terminal()).count()>=MAX_ACTIVE {
+            return Err(error("all four transfer slots are occupied"));
+        }
+        while inner.jobs.len()>=MAX_RECORDS {
+            let old=inner.jobs.iter().find(|(_,j)|j.state.lock().unwrap().snapshot.phase.terminal()).map(|(id,_)|*id);
+            if let Some(id)=old{inner.jobs.remove(&id);}else{return Err(error("job history full"));}
+        }
+        let id=inner.next;
+        inner.next=inner.next.checked_add(1).ok_or_else(||error("job identifier exhausted"))?;
+        let job=Arc::new(Job{state:Mutex::new(State{snapshot:Snapshot{id,outgoing,phase:Phase::Connecting,verification_code:None,peer_id:None,description:String::new(),done:0,total:0,result:None},decision:None}),changed:Condvar::new(),cancelled:AtomicBool::new(false),socket:Mutex::new(None)});
+        inner.jobs.insert(id,job.clone());
+        let k=self.key.clone();let name=self.name.clone();let j=job.clone();
+        if let Err(e)=thread::Builder::new().name(format!("sharecraft-{id}")).spawn(move||{
+            let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||work(j.clone(),k,name)))
+                .unwrap_or_else(|_|Err(error("worker panicked")));
+            j.finish(result);
+        }) {inner.jobs.remove(&id);return Err(e);}
+        Ok(id)
+    }
+    pub fn verify(&self,id:u64,code:&str)->io::Result<()> {
+        let j=self.get(id)?; let mut s=j.state.lock().unwrap();
+        if s.snapshot.phase!=Phase::Verify || s.decision.is_some(){return Err(error("job is not awaiting verification"));}
+        // A mismatch fails closed rather than allowing repeated guesses.
+        let matched=s.snapshot.verification_code.as_deref()==Some(code);
+        s.decision=Some(matched);j.changed.notify_all();
+        if matched {Ok(())} else {Err(denied())}
+    }
+    pub fn approve(&self,id:u64,accept:bool)->io::Result<()> {
+        let j=self.get(id)?; let mut s=j.state.lock().unwrap();
+        if !matches!(s.snapshot.phase,Phase::AwaitingApproval|Phase::Verify)||s.decision.is_some()|| (accept&&s.snapshot.phase==Phase::Verify) {
+            return Err(error("job is not awaiting this decision"));
+        }
+        s.decision=Some(accept);j.changed.notify_all();Ok(())
+    }
+    pub fn cancel(&self,id:u64)->io::Result<()> {
+        let j=self.get(id)?;
+        if j.state.lock().unwrap().snapshot.phase.terminal(){return Err(error("job already ended"));}
+        j.cancel();Ok(())
+    }
+    pub fn cancel_all(&self) {
+        for s in self.snapshots(){if !s.phase.terminal(){let _=self.cancel(s.id);}}
+    }
+    pub fn receive(&self,stream:TcpStream,root:PathBuf)->io::Result<u64> {
+        self.spawn(false,move|j,k,name|incoming(stream,&root,j,&k,&name))
+    }
+    pub fn send_text(&self,address:SocketAddr,peer:String,text:String)->io::Result<u64>{
+        if text.len()>MAX_TEXT{return Err(error("managed text limit is 64 KiB"));}
+        self.spawn(true,move|j,k,name|{
+            let mut s=outbound(address,&peer,"text_send",j.clone(),&k,&name)?;
+            j.phase(Phase::Transferring);
+            s.send_json(&envelope("text_send",json!({"text":text})))?;
+            let r=s.receive_json()?;
+            if r["type"]!="ack"||r["data"]["ack"]!=true{return Err(denied());}
+            j.progress(text.len() as u64,text.len() as u64);
+            Ok("Text acknowledged".into())
+        })
+    }
+    pub fn send_files(&self,address:SocketAddr,peer:String,paths:Vec<PathBuf>)->io::Result<u64>{
+        self.spawn(true,move|j,k,name|{
+            j.check()?;
+            let plan=transfer::SendPlan::build(&paths)?;
+            let total=plan.request.validate()?;
+            j.progress(0,total);
+            let mut s=outbound(address,&peer,"file_send_request",j.clone(),&k,&name)?;
+            j.phase(Phase::AwaitingPeer);
+            s.send_json(&plan.offer())?;
+            let r=s.receive_json()?;
+            if r["type"]!="file_send_request_reply"||r["data"]["accept"]!=true||r["data"]["compression"]!="none"{return Err(denied());}
+            j.phase(Phase::Transferring);
+            plan.stream(&mut s,|a,b|j.progress(a,b))?;
+            Ok("Bytes sent; v2 has no final delivery receipt".into())
+        })
+    }
+}
+fn authenticate(stream:TcpStream,j:Arc<Job>,key:&SigningKey,peer:Option<&str>,client:bool)->io::Result<Session<Wire>> {
+    j.phase(Phase::Handshake);
+    let mut session=Session::handshake(Wire::new(stream,j.clone())?,key,client,peer)?;
+    j.state.lock().unwrap().snapshot.peer_id=Some(session.peer_id.clone());
+    j.wait(Phase::Verify,Some(session.code.clone()),"Compare verification code out of band".into())?;
+    // Do not retain a verification code in a job once the prompt is complete.
+    session.code.clear();
+    j.check()?;Ok(session)
+}
+fn outbound(address:SocketAddr,peer:&str,cap:&str,j:Arc<Job>,key:&SigningKey,name:&str)->io::Result<Session<Wire>> {
+    j.check()?;
+    let stream=TcpStream::connect_timeout(&address,Duration::from_secs(10))?;
+    let mut s=authenticate(stream,j,key,Some(peer),true)?;
+    s.send_json(&supported())?;
+    let r=s.receive_json()?;
+    if r["type"]!="supported_message_types"||!r["data"]["types"].as_array().is_some_and(|a|a.iter().any(|v|v==cap)){return Err(error("unsupported peer capability"));}
+    s.send_json(&device(name))?;
+    if s.receive_json()?["type"]!="device_info"{return Err(error("invalid device response"));}
+    Ok(s)
+}
+fn incoming(stream:TcpStream,root:&Path,j:Arc<Job>,key:&SigningKey,name:&str)->io::Result<String>{
+    let mut s=authenticate(stream,j.clone(),key,None,false)?;
+    for _ in 0..16{
+        let r=s.receive_json()?;
+        match r["type"].as_str(){
+            Some("supported_message_types")=>s.send_json(&supported())?,
+            Some("device_info")=>s.send_json(&device(name))?,
+            Some("text_send")=>{
+                let text=r["data"]["text"].as_str().ok_or_else(||error("invalid text"))?;
+                if text.len()>MAX_TEXT {s.send_json(&envelope("ack",json!({"ack":false})))?;return Err(error("managed text limit exceeded"));}
+                if let Err(e)=j.wait(Phase::AwaitingApproval,None,format!("Receive {} bytes of text",text.len())){
+                    let _=s.send_json(&envelope("ack",json!({"ack":false})));return Err(e);
+                }
+                s.send_json(&envelope("ack",json!({"ack":true})))?;
+                j.progress(text.len() as u64,text.len() as u64);
+                return Ok(format!("Received text: {}",serde_json::to_string(text).unwrap()));
+            }
+            Some("file_send_request")=>{
+                let req=match transfer::Request::parse(r["data"].clone()){Ok(req)=>req,Err(e)=>{s.send_json(&transfer::reply(false))?;return Err(e);}};
+                let total=req.validate()?;j.progress(0,total);
+                let preview=req.files.iter().take(8).map(|f|serde_json::to_string(&f.filename).unwrap()).collect::<Vec<_>>().join(", ");
+                if let Err(e)=j.wait(Phase::AwaitingApproval,None,format!("Receive {} files, {total} bytes: {preview}",req.files.len())){
+                    let _=s.send_json(&transfer::reply(false));return Err(e);
+                }
+                let stage=match transfer::Staged::prepare(root,req){Ok(x)=>x,Err(e)=>{s.send_json(&transfer::reply(false))?;return Err(e);}};
+                j.check()?;
+                s.send_json(&transfer::reply(true))?;j.phase(Phase::Transferring);
+                let path=stage.receive(&mut s,|a,b|j.progress(a,b))?;
+                return Ok(format!("Saved to {}",path.display()));
+            }
+            _=>s.send_json(&envelope("ack",json!({"ack":false})))?,
+        }
+    }
+    Err(error("control message limit"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+    fn wait_for(m:&Manager,id:u64,phase:Phase)->Snapshot{
+        let until=Instant::now()+Duration::from_secs(10);
+        loop{
+            let s=m.snapshots().into_iter().find(|s|s.id==id).unwrap();
+            if s.phase==phase{return s;}
+            assert!(!s.phase.terminal()&&Instant::now()<until,"unexpected job state: {:?}",s.phase);
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+    #[test] fn managed_text_approval_and_completion(){
+        let a=Manager::new(crate::identity(),"a".into()).unwrap();
+        let b=Manager::new(crate::identity(),"b".into()).unwrap();
+        let root=tempfile::tempdir().unwrap();let l=TcpListener::bind("127.0.0.1:0").unwrap();
+        let aid=a.send_text(l.local_addr().unwrap(),b.public_id(),"hello".into()).unwrap();
+        let bid=b.receive(l.accept().unwrap().0,root.path().to_owned()).unwrap();
+        let ac=wait_for(&a,aid,Phase::Verify).verification_code.unwrap();
+        let bc=wait_for(&b,bid,Phase::Verify).verification_code.unwrap();assert_eq!(ac,bc);
+        assert!(b.approve(bid,true).is_err());
+        a.verify(aid,&ac).unwrap();b.verify(bid,&bc).unwrap();
+        wait_for(&b,bid,Phase::AwaitingApproval);
+        b.approve(bid,true).unwrap();
+        assert!(wait_for(&b,bid,Phase::Completed).result.unwrap().contains("hello"));
+        wait_for(&a,aid,Phase::Completed);
+    }
+    #[test] fn cancellation_interrupts_blocking_handshake(){
+        let m=Manager::new(crate::identity(),"b".into()).unwrap();
+        let root=tempfile::tempdir().unwrap();let l=TcpListener::bind("127.0.0.1:0").unwrap();
+        let _client=TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let id=m.receive(l.accept().unwrap().0,root.path().to_owned()).unwrap();
+        wait_for(&m,id,Phase::Handshake);
+        m.cancel(id).unwrap();wait_for(&m,id,Phase::Cancelled);
+    }
+    #[test] fn four_job_limit_and_cancel_all(){
+        let m=Manager::new(crate::identity(),"b".into()).unwrap();
+        let root=tempfile::tempdir().unwrap();let l=TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut clients=Vec::new();let mut ids=Vec::new();
+        for _ in 0..4{
+            clients.push(TcpStream::connect(l.local_addr().unwrap()).unwrap());
+            ids.push(m.receive(l.accept().unwrap().0,root.path().to_owned()).unwrap());
+        }
+        clients.push(TcpStream::connect(l.local_addr().unwrap()).unwrap());
+        assert!(m.receive(l.accept().unwrap().0,root.path().to_owned()).is_err());
+        m.cancel_all();for id in ids{wait_for(&m,id,Phase::Cancelled);}
+    }
+}

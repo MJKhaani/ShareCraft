@@ -1,5 +1,5 @@
 use sharecraft::{device, envelope, identity, public_id, supported, Session, GROUP};
-use sharecraft::{discovery, identity_store, transfer};
+use sharecraft::{discovery, identity_store, transfer, manager::{Manager,Phase}};
 use k256::ecdsa::SigningKey;
 use zeroize::Zeroizing;
 use serde_json::json;
@@ -223,6 +223,8 @@ fn main() {
     log("application started");
     let result=match args.get(1).map(String::as_str) {
         Some("doctor")=>doctor(),
+        Some("manage") if args.len()==4=>manage(&args[2],Path::new(&args[3])),
+        Some("recover-list") if args.len()==3=>transfer::incomplete_batches(Path::new(&args[2])).map(|paths|{for p in paths{println!("{}",p.display());}}),
         Some("identity-init")=>init_identity(),
         Some("identity-show")=>key().map(|k|println!("{}",public_id(&k))),
         Some("probe")=>probe(),
@@ -233,7 +235,96 @@ fn main() {
         Some("serve") if args.len()==4=>receive(&args[2],Some(Path::new(&args[3])),true,true),
         Some("serve-hidden") if args.len()==4=>receive(&args[2],Some(Path::new(&args[3])),true,false),
         Some("--version")=>{println!("{}",env!("CARGO_PKG_VERSION"));Ok(())},
-        _=>{eprintln!("Usage: sharecraft doctor | identity-init | identity-show | probe | receive-text IP:PORT | receive IP:PORT DIR | serve IP:PORT DIR | serve-hidden IP:PORT DIR | send-text IP:PORT PEER_ID TEXT | send-files IP:PORT PEER_ID PATH... | --version"); Err(io::Error::other("invalid arguments"))}
+        _=>{eprintln!("Usage: sharecraft doctor | manage IP:PORT DIR | recover-list DIR | identity-init | identity-show | probe | receive-text IP:PORT | receive IP:PORT DIR | serve IP:PORT DIR | serve-hidden IP:PORT DIR | send-text IP:PORT PEER_ID TEXT | send-files IP:PORT PEER_ID PATH... | --version"); Err(io::Error::other("invalid arguments"))}
     };
     if let Err(e)=result { log("operation failed; inspect console error"); eprintln!("ShareCraft: {e}"); std::process::exit(1); }
+}
+
+fn manage(addr:&str,root:&Path)->io::Result<()>{
+    use std::{collections::HashMap,sync::mpsc,thread};
+    let root=fs::canonicalize(root)?;
+    if !root.is_dir(){return Err(io::Error::other("destination must be an existing private directory"));}
+    let key=key()?;let name=name()?;
+    let listener=TcpListener::bind(addr)?;listener.set_nonblocking(true)?;
+    let local=listener.local_addr()?;
+    let _responder=if local.is_ipv4()&&local.ip().is_unspecified(){
+        match discovery::start_responder(&key,&name,local.port()){
+            Ok(r)=>Some(r),Err(e)=>{eprintln!("Discovery unavailable: {e}; direct IP still works.");None}
+        }
+    }else{None};
+    let manager=Manager::new(key,name)?;
+    println!("Managed receiver at {local}; public key: {}",manager.public_id());
+    println!("Commands: list | verify ID CODE | accept ID | reject ID | cancel ID | send-text IP:PORT KEY TEXT | send-files IP:PORT KEY [\"file\",\"folder\"] | quit");
+    let (tx,rx)=mpsc::sync_channel::<String>(32);
+    thread::spawn(move||{
+        use std::io::BufRead;
+        for line in io::stdin().lock().lines(){
+            match line{Ok(line)=>{if tx.send(line).is_err(){break;}},Err(_)=>break}
+        }
+    });
+    let mut seen=HashMap::<u64,Phase>::new();
+    let mut quitting=false;
+    while !quitting{
+        for _ in 0..8{
+            match listener.accept(){
+                Ok((s,_))=>match manager.receive(s,root.clone()){
+                    Ok(id)=>{println!("Incoming job {id}");log("managed incoming job queued");}
+                    Err(_)=>log("managed incoming job refused: capacity"),
+                },
+                Err(e) if e.kind()==io::ErrorKind::WouldBlock=>break,
+                Err(e) if e.kind()==io::ErrorKind::Interrupted=>continue,
+                Err(e)=>{manager.cancel_all();return Err(e);}
+            }
+        }
+        let snapshots=manager.snapshots();
+        seen.retain(|id,_|snapshots.iter().any(|s|s.id==*id));
+        for s in &snapshots{
+            if seen.insert(s.id,s.phase)!=Some(s.phase){
+                println!("#{} {:?}: {}",s.id,s.phase,s.description);
+                if let Some(code)=&s.verification_code{println!("Compare code {code} with peer; verify {} CODE",s.id);}
+                if s.phase==Phase::AwaitingApproval{println!("accept {} or reject {}",s.id,s.id);}
+                if let Some(result)=&s.result{println!("{}",serde_json::to_string(result).unwrap());}
+                // Never persist description, public key, verification code, paths or text.
+                log(&format!("managed job {} {:?}",s.id,s.phase));
+            }
+        }
+        match rx.recv_timeout(Duration::from_millis(100)){
+            Ok(line)=>{
+                let parts:Vec<&str>=line.trim().splitn(4,' ').collect();
+                let parse_id=||parts.get(1).and_then(|v|v.parse::<u64>().ok()).ok_or_else(||io::Error::other("invalid job id"));
+                let result=(||->io::Result<()>{
+                    match parts.as_slice(){
+                        ["quit"]=>quitting=true,
+                        ["list"]=>for s in manager.snapshots(){println!("#{} {:?}: {}/{} bytes",s.id,s.phase,s.done,s.total);},
+                        ["verify",_,code]=>manager.verify(parse_id()?,code)?,
+                        ["accept",_]=>manager.approve(parse_id()?,true)?,
+                        ["reject",_]=>manager.approve(parse_id()?,false)?,
+                        ["cancel",_]=>manager.cancel(parse_id()?)?,
+                        ["send-text",addr,peer,text]=>{
+                            let addr=addr.parse().map_err(|_|io::Error::other("invalid numeric socket address"))?;
+                            println!("Outgoing job {}",manager.send_text(addr,peer.to_string(),text.to_string())?);
+                        }
+                        ["send-files",addr,peer,paths]=>{
+                            let addr=addr.parse().map_err(|_|io::Error::other("invalid numeric socket address"))?;
+                            let paths:Vec<PathBuf>=serde_json::from_str(paths).map_err(io::Error::other)?;
+                            println!("Outgoing job {}",manager.send_files(addr,peer.to_string(),paths)?);
+                        }
+                        _=>println!("Unknown command; use list, verify, accept, reject, cancel, send-text, send-files or quit"),
+                    }Ok(())
+                })();
+                if let Err(e)=result{eprintln!("Command failed: {e}");}
+            }
+            Err(mpsc::RecvTimeoutError::Timeout)=>{},
+            Err(mpsc::RecvTimeoutError::Disconnected)=>quitting=true,
+        }
+    }
+    manager.cancel_all();
+    let until=std::time::Instant::now()+Duration::from_secs(12);
+    while manager.snapshots().iter().any(|s|!s.phase.terminal())&&std::time::Instant::now()<until{
+        thread::sleep(Duration::from_millis(50));
+    }
+    if manager.snapshots().iter().any(|s|!s.phase.terminal()){
+        eprintln!("Some workers did not stop; inspect incomplete batches before reuse.");
+    }
+    log("managed receiver stopped");Ok(())
 }

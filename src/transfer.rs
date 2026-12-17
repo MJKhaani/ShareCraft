@@ -151,10 +151,12 @@ impl Staged {
             fs::set_permissions(directory.path(),fs::Permissions::from_mode(0o700))?;
         }
         // Reserve every path before accepting. Exclusive file creation catches filesystem aliases.
+        let partial = directory.path().join(".partial");
+        fs::create_dir(&partial)?;
         let mut created_dirs = HashSet::new();
         for info in &request.files {
             let parts = validate_path(&info.filename)?;
-            let mut dest = directory.path().to_owned();
+            let mut dest = partial.clone();
             for part in &parts[..parts.len()-1] {
                 dest.push(part);
                 if created_dirs.insert(dest.clone()) { fs::create_dir(&dest)?; }
@@ -173,7 +175,7 @@ impl Staged {
         let mut done = 0;
         progress(0,total);
         for info in &self.request.files {
-            let mut dest = self.directory.path().to_owned();
+            let mut dest = self.directory.path().join(".partial");
             for component in validate_path(&info.filename)? { dest.push(component); }
             let meta = fs::symlink_metadata(&dest)?;
             if !meta.is_file() || !safe_local(&meta) || meta.len() != 0 { return Err(invalid("staging path changed")); }
@@ -189,10 +191,12 @@ impl Staged {
             }
             file.sync_all()?;
         }
-        // Only keep the unique batch directory after all expected bytes are written.
+        // Publish the entire payload with one same-directory rename inside the
+        // exclusively created batch wrapper. A crash before rename leaves .partial.
+        fs::rename(self.directory.path().join(".partial"), self.directory.path().join("files"))?;
         #[allow(deprecated)]
         let path = self.directory.into_path();
-        Ok(path)
+        Ok(path.join("files"))
     }
 }
 pub fn reply(accept: bool) -> Value {
@@ -221,7 +225,8 @@ mod tests {
         fs::write(root.path().join("same"),b"original").unwrap();
         let staged = Staged::prepare(root.path(),request(&[("same",3),("dir/empty",0)])).unwrap();
         let path = staged.directory.path().to_owned();
-        assert!(path.join("dir/empty").is_file());
+        assert!(path.join(".partial/dir/empty").is_file());
+        assert!(!path.join("files").exists());
         drop(staged);
         assert!(!path.exists());
         assert_eq!(fs::read(root.path().join("same")).unwrap(),b"original");
@@ -258,6 +263,7 @@ mod tests {
         let out = worker.join().unwrap();
         assert_eq!(fs::read(out.join("folder/data")).unwrap(),content);
         assert_eq!(fs::metadata(out.join("folder/empty")).unwrap().len(),0);
+        assert!(!out.parent().unwrap().join(".partial").exists());
     }
     #[test] fn oversized_chunk_discards_batch() {
         let root = tempfile::tempdir().unwrap();
@@ -277,4 +283,26 @@ mod tests {
         worker.join().unwrap();
         assert!(!path.exists());
     }
+}
+
+/// Non-destructive inventory: never delete a potentially active or completed batch.
+pub fn incomplete_batches(root: &Path) -> io::Result<Vec<PathBuf>> {
+    let meta = fs::symlink_metadata(root)?;
+    if !meta.is_dir() || !safe_local(&meta) { return Err(invalid("invalid recovery root")); }
+    let mut out = Vec::new();
+    for item in fs::read_dir(root)? {
+        let item = item?;
+        if !item.file_name().to_string_lossy().starts_with("ShareCraft-transfer-") { continue; }
+        let m = fs::symlink_metadata(item.path())?;
+        if !m.is_dir() || !safe_local(&m) { continue; }
+        let path = item.path();
+        let partial = fs::symlink_metadata(path.join(".partial"));
+        let complete = fs::symlink_metadata(path.join("files"));
+        if partial.is_ok_and(|m| m.is_dir() && safe_local(&m)) &&
+            complete.is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
+            out.push(path);
+        }
+    }
+    out.sort();
+    Ok(out)
 }
