@@ -2,6 +2,8 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include <utility>
+#include <cstddef>
 
 namespace sharecraft {
 constexpr size_t max_paths = 1024;
