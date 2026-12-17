@@ -1,5 +1,6 @@
 //! Owns the TCP listener, discovery responder and transfer manager independently of GPUI.
 use k256::ecdsa::SigningKey;
+use sharecraft::diagnostics::{self,Event};
 use sharecraft::{discovery, identity, identity_store, manager::Manager, state::{self,History,Settings}};
 use std::{fs,io,net::{SocketAddr,TcpListener},path::PathBuf,sync::{Arc,atomic::{AtomicBool,Ordering}},thread,time::Duration};
 use zeroize::Zeroizing;
@@ -20,6 +21,12 @@ pub struct Runtime {
 }
 impl Runtime {
     pub fn start()->io::Result<Self>{
+        diagnostics::record(Event::DesktopStarting);
+        let result=Self::start_inner();
+        diagnostics::record(if result.is_ok(){Event::DesktopStarted}else{Event::DesktopStartFailed});
+        result
+    }
+    fn start_inner()->io::Result<Self>{
         let config=state::config_root()?;
         let settings_path=config.join("settings.json");
         let settings=Settings::load(&settings_path)?;
@@ -57,7 +64,7 @@ impl Runtime {
                         Ok((socket,_))=>{let _=worker_manager.receive(socket,worker_root.clone());}
                         Err(e) if e.kind()==io::ErrorKind::WouldBlock=>break,
                         Err(e) if e.kind()==io::ErrorKind::Interrupted=>continue,
-                        Err(e)=>{eprintln!("Receiver stopped: {}",e.kind());flag.store(true,Ordering::Release);break;}
+                        Err(e)=>{eprintln!("Receiver stopped: {}",e.kind());diagnostics::record(Event::ReceiverFailed);flag.store(true,Ordering::Release);break;}
                     }
                 }
                 thread::sleep(Duration::from_millis(25));
@@ -67,7 +74,9 @@ impl Runtime {
     }
     pub fn receiver_running(&self)->bool{!self.stop.load(Ordering::Acquire)}
     pub fn save_settings(&mut self,settings:Settings)->io::Result<()>{
-        settings.save(&self.settings_path)?;self.settings=settings;Ok(())
+        let result=settings.save(&self.settings_path);
+        diagnostics::record(if result.is_ok(){Event::SettingsSaved}else{Event::SettingsFailed});
+        result?;self.settings=settings;Ok(())
     }
 }
 impl Drop for Runtime {
@@ -76,6 +85,7 @@ impl Drop for Runtime {
         if let Some(worker)=self.listener.take(){let _=worker.join();}
         self._responder.take();
         self.manager.cancel_all();
+        diagnostics::record(Event::DesktopStopped);
         // No unbounded GUI-thread wait; abandoned .partial batches remain recoverable.
     }
 }

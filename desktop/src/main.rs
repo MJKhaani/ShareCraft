@@ -2,6 +2,8 @@
 mod runtime;
 use gpui::{App,Application,Bounds,ClickEvent,ClipboardItem,Context,Div,IntoElement,PathPromptOptions,Render,SharedString,Window,WindowBounds,WindowOptions,div,prelude::*,px,rgb,size};
 use runtime::Runtime;
+use sharecraft::diagnostics::{self,Event};
+use std::{collections::HashMap,path::PathBuf,time::Instant};
 use sharecraft::{discovery,manager::{Phase,Snapshot},state::Settings};
 use std::{net::SocketAddr,sync::mpsc,thread,time::Duration};
 
@@ -36,6 +38,7 @@ struct Desktop{
     peers:Vec<Peer>,selected:Option<String>,
     scan:Option<mpsc::Receiver<std::io::Result<Vec<discovery::Peer>>>>,
     notice:String,opening_picker:bool,
+    auto_scan:bool,next_scan:Instant,seen:HashMap<u64,Phase>,
 }
 impl Desktop{
     fn new(rt:Runtime,cx:&mut Context<Self>)->Self{
@@ -43,13 +46,24 @@ impl Desktop{
         cx.spawn(async move |this,cx|{
             loop{
                 timer.timer(Duration::from_millis(200)).await;
-                if this.update(cx,|view,cx|{view.poll_scan();cx.notify();}).is_err(){break;}
+                if this.update(cx,|view,cx|{view.tick();cx.notify();}).is_err(){break;}
             }
         }).detach();
-        Self{rt,page:Page::Devices,dark:true,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false}
+        Self{rt,page:Page::Devices,dark:true,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new()}
+    }
+    fn tick(&mut self){
+        self.poll_scan();
+        if self.auto_scan&&self.page==Page::Devices&&self.scan.is_none()&&Instant::now()>=self.next_scan{self.refresh();}
+        let snapshots=self.rt.manager.snapshots();
+        self.seen.retain(|id,_|snapshots.iter().any(|s|s.id==*id));
+        for s in snapshots{
+            if self.seen.insert(s.id,s.phase)!=Some(s.phase){diagnostics::record(Event::JobPhase(s.phase));}
+        }
     }
     fn refresh(&mut self){
         if self.scan.is_some(){return;}
+        self.next_scan=Instant::now()+Duration::from_secs(20);
+        diagnostics::record(Event::DiscoveryStarted);
         let key=self.rt.key.clone();
         let(tx,rx)=mpsc::sync_channel(1);
         match thread::Builder::new().name("desktop-discovery".into()).spawn(move||{let _=tx.send(discovery::scan(&key,Duration::from_secs(5)));}){
@@ -67,9 +81,9 @@ impl Desktop{
                         self.peers.push(Peer{key:p.packet.public_key,name:p.packet.device_info.name,kind:p.packet.device_info.kind,address:p.address,manual:false});
                     }
                 }
-                self.notice=format!("{} device(s). Discovery is not identity verification.",self.peers.len());self.scan=None;
+                self.notice=format!("{} device(s). Discovery is not identity verification.",self.peers.len());self.scan=None;diagnostics::record(Event::DiscoveryFinished);
             }
-            Ok(Err(e))=>{self.peers.retain(|p|p.manual);self.notice=format!("Discovery failed: {e}");self.scan=None;}
+            Ok(Err(e))=>{self.peers.retain(|p|p.manual);self.notice=format!("Discovery failed: {e}");self.scan=None;diagnostics::record(Event::DiscoveryFailed);}
             Err(mpsc::TryRecvError::Disconnected)=>{self.notice="Discovery worker exited".into();self.scan=None;}
             Err(mpsc::TryRecvError::Empty)=>{},
         }
@@ -144,7 +158,8 @@ impl Desktop{
             .child(subtitle("Select a peer, then choose what to send.",c))
             .child(div().flex().flex_wrap().gap_2()
                 .child(button("scan",if self.scan.is_some(){"Scanning…"}else{"Refresh devices"},c,true,cx.listener(|this,_,_,cx|{this.refresh();cx.notify();})))
-                .child(button("manual","Paste peer address + key",c,false,cx.listener(|this,_,_,cx|{this.paste_peer(cx);cx.notify();}))));
+                .child(button("manual","Paste peer address + key",c,false,cx.listener(|this,_,_,cx|{this.paste_peer(cx);cx.notify();})))
+                .child(button("auto-scan",if self.auto_scan{"Stop auto-refresh"}else{"Auto-refresh"},c,false,cx.listener(|this,_,_,cx|{this.auto_scan=!this.auto_scan;if this.auto_scan{this.refresh();}cx.notify();}))));
         if self.peers.is_empty(){list=list.child(panel(c).child("No devices to display").child(subtitle("Check LAN connectivity, or paste a known numeric address and public key.",c)));}
         for p in &self.peers{
             let key=p.key.clone();let selected=self.selected.as_ref()==Some(&p.key);
@@ -212,10 +227,11 @@ impl Desktop{
         for s in jobs.into_iter().rev(){body=body.child(self.job_card(s,c,cx));}
         body
     }
-    fn history(&self,c:Colors)->Div{
+    fn history(&self,c:Colors,cx:&mut Context<Self>)->Div{
         let mut body=div().flex().flex_col().gap_2().child(title("History")).child(subtitle("Redacted local history; no names, text, keys or file paths.",c));
         match &self.rt.history{
             Some(h)=>{
+                body=body.child(button("clear-history","Clear retained history",c,false,cx.listener(|this,_,_,cx|{if let Some(history)=this.rt.history.clone(){let r=history.clear();this.report(r,"History cleared.");}cx.notify();})));
                 let entries=h.entries();
                 if entries.is_empty(){body=body.child(panel(c).child("No retained transfers."));}
                 for e in entries.into_iter().rev(){
@@ -261,6 +277,9 @@ impl Desktop{
                 .child(button("recovery","Inspect incomplete batches",c,false,cx.listener(|this,_,_,cx|{
                     this.notice=match sharecraft::transfer::incomplete_batches(&this.rt.root){Ok(p)=>format!("{} incomplete or active batch(es). No files deleted.",p.len()),Err(e)=>format!("Recovery inventory failed: {e}")};cx.notify();
                 }))))
+            .child(panel(c).child("Redacted diagnostic log")
+                .child(subtitle("Last 100 recognized event records; excludes file names, text, keys and verification codes.",c))
+                .child(button("copy-log","Copy diagnostic log",c,false,cx.listener(|this,_,_,cx|{match diagnostics::tail(){Ok(log)=>{cx.write_to_clipboard(ClipboardItem::new_string(log));this.notice="Redacted diagnostic log copied.".into();}Err(e)=>this.notice=format!("Could not read diagnostic log: {}",e.kind())}cx.notify();}))))
             .child(subtitle("For detailed network checks run the CLI doctor. No actual LANDrop interoperability or graphical runtime certification yet.",c))
     }
 }
@@ -278,7 +297,7 @@ impl Render for Desktop{
         }
         nav=nav.child(div().flex_1()).child(subtitle(self.rt.settings.device_name.clone(),c)).child(subtitle(self.rt.discovery_status.clone(),c));
         let content=match self.page{
-            Page::Devices=>self.devices(c,cx),Page::Transfers=>self.transfers(c,cx),Page::History=>self.history(c),
+            Page::Devices=>self.devices(c,cx),Page::Transfers=>self.transfers(c,cx),Page::History=>self.history(c,cx),
             Page::Settings=>self.settings(c,cx),Page::Diagnostics=>self.diagnostics(c,cx),
         };
         div().size_full().flex().bg(rgb(c.bg)).text_color(rgb(c.text)).child(nav)
@@ -288,12 +307,109 @@ impl Render for Desktop{
                 .child(div().id("content-scroll").flex_1().min_h_0().overflow_y_scroll().p_5().child(content)))
     }
 }
+/// Startup is a separate view so missing configuration is not a fatal GUI exit.
+struct Launch{
+    settings:Option<Settings>,path:Option<PathBuf>,
+    starting:Option<mpsc::Receiver<std::io::Result<Runtime>>>,
+    desktop:Option<gpui::Entity<Desktop>>,
+    notice:String,picking:bool,
+}
+impl Launch{
+    fn new(cx:&mut Context<Self>)->Self{
+        let loaded=sharecraft::state::config_root().and_then(|p|{
+            let path=p.join("settings.json");
+            Settings::load(&path).map(|settings|(path,settings))
+        });
+        let (path,settings,notice)=match loaded{
+            Ok((p,s))=>(Some(p),Some(s),"Choose your receive directory and privacy preferences.".into()),
+            Err(e)=>(None,None,format!("Cannot load configuration: {e}. Existing settings were not modified.")),
+        };
+        let timer=cx.background_executor().clone();
+        cx.spawn(async move|this,cx|{
+            loop{
+                timer.timer(Duration::from_millis(100)).await;
+                match this.update(cx,|view,cx|{view.poll(cx);view.desktop.is_some()}){
+                    Ok(true)|Err(_)=>break,
+                    Ok(false)=>{},
+                }
+            }
+        }).detach();
+        Self{settings,path,starting:None,desktop:None,notice,picking:false}
+    }
+    fn choose(&mut self,cx:&mut Context<Self>){
+        if self.picking||self.starting.is_some(){return;}
+        self.picking=true;
+        let picker=cx.prompt_for_paths(PathPromptOptions{files:false,directories:true,multiple:false,prompt:Some("Choose a private receive directory".into())});
+        cx.spawn(async move|view,cx|{
+            let result=picker.await;
+            let _=view.update(cx,|this,cx|{
+                this.picking=false;
+                match result{
+                    Ok(Ok(Some(paths)))=>{
+                        if let Some(p)=paths.first(){
+                            match std::fs::canonicalize(p){
+                                Ok(p) if p.is_dir()=>{if let Some(s)=this.settings.as_mut(){s.download_dir=Some(p);}this.notice="Receive directory selected.".into();}
+                                _=>this.notice="Choose an existing directory.".into(),
+                            }
+                        }
+                    }
+                    Ok(Ok(None))=>this.notice="Directory selection cancelled.".into(),
+                    _=>this.notice="Native directory picker unavailable.".into(),
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+    fn begin(&mut self){
+        if self.starting.is_some()||self.picking{return;}
+        let (Some(settings),Some(path))=(self.settings.clone(),self.path.clone())else{return;};
+        if settings.download_dir.is_none(){self.notice="Select a private receive directory first.".into();return;}
+        let(tx,rx)=mpsc::sync_channel(1);
+        match thread::Builder::new().name("desktop-startup".into()).spawn(move||{
+            let result=settings.save(&path).and_then(|_|Runtime::start());
+            let _=tx.send(result);
+        }){
+            Ok(_)=>{self.starting=Some(rx);self.notice="Starting… If an encrypted identity exists, unlock it in the launching terminal.".into();}
+            Err(e)=>self.notice=format!("Cannot start worker: {}",e.kind()),
+        }
+    }
+    fn poll(&mut self,cx:&mut Context<Self>){
+        let Some(rx)=self.starting.as_ref()else{return;};
+        match rx.try_recv(){
+            Ok(Ok(rt))=>{self.starting=None;self.desktop=Some(cx.new(|cx|Desktop::new(rt,cx)));cx.notify();}
+            Ok(Err(e))=>{self.starting=None;self.notice=format!("Startup failed: {e}. Correct the configuration or check the terminal, then retry.");cx.notify();}
+            Err(mpsc::TryRecvError::Disconnected)=>{self.starting=None;self.notice="Startup worker stopped.".into();cx.notify();}
+            Err(mpsc::TryRecvError::Empty)=>{},
+        }
+    }
+}
+impl Render for Launch{
+    fn render(&mut self,_:&mut Window,cx:&mut Context<Self>)->impl IntoElement{
+        if let Some(view)=&self.desktop{return div().size_full().child(view.clone());}
+        let c=Colors::new(true);
+        let mut body=div().w_full().max_w(px(650.)).flex().flex_col().gap_3()
+            .child(title("Welcome to ShareCraft"))
+            .child(subtitle("Private, local file and text sharing. Your device remains hidden unless you enable visibility.",c));
+        if let Some(s)=&self.settings{
+            body=body.child(panel(c).child("1. Receive directory")
+                .child(subtitle(s.download_dir.as_ref().map(|p|p.display().to_string()).unwrap_or_else(||"Not selected".into()),c))
+                .child(button("setup-dir","Choose folder",c,false,cx.listener(|this,_,_,cx|{this.choose(cx);cx.notify();}))))
+                .child(panel(c).child("2. Privacy")
+                .child(button("setup-visible",if s.discoverable{"LAN visibility: On"}else{"LAN visibility: Off"},c,false,cx.listener(|this,_,_,cx|{if this.starting.is_none(){if let Some(s)=this.settings.as_mut(){s.discoverable=!s.discoverable;}}cx.notify();})))
+                .child(button("setup-history",if s.retain_history{"Retain redacted history: On"}else{"Retain redacted history: Off"},c,false,cx.listener(|this,_,_,cx|{if this.starting.is_none(){if let Some(s)=this.settings.as_mut(){s.retain_history=!s.retain_history;}}cx.notify();}))))
+                .child(panel(c).child("3. Device identity")
+                .child(subtitle("An existing encrypted identity requires its passphrase in the launching terminal. Otherwise this preview uses a temporary identity. Use CLI identity-init for a reusable key.",c)))
+                .child(button("setup-start",if self.starting.is_some(){"Starting…"}else{"Start ShareCraft"},c,true,cx.listener(|this,_,_,cx|{this.begin();cx.notify();})));
+        }
+        body=body.child(subtitle(self.notice.clone(),c));
+        div().id("setup-scroll").size_full().overflow_y_scroll().bg(rgb(c.bg)).text_color(rgb(c.text)).p_6().flex().justify_center().child(body)
+    }
+}
 fn main(){
-    let rt=match Runtime::start(){Ok(rt)=>rt,Err(e)=>{eprintln!("ShareCraft Desktop: {e}");std::process::exit(1);}};
     Application::new().run(move|cx:&mut App|{
         cx.on_window_closed(|cx|{if cx.windows().is_empty(){cx.quit();}}).detach();
         let bounds=Bounds::centered(None,size(px(1060.),px(720.)),cx);
-        cx.open_window(WindowOptions{window_bounds:Some(WindowBounds::Windowed(bounds)),..Default::default()},move|_,cx|cx.new(|cx|Desktop::new(rt,cx))).expect("open ShareCraft window");
+        cx.open_window(WindowOptions{window_bounds:Some(WindowBounds::Windowed(bounds)),..Default::default()},move|_,cx|cx.new(Launch::new)).expect("open ShareCraft window");
         cx.activate(true);
     });
 }

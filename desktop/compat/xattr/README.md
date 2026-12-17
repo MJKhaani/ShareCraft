@@ -1,0 +1,3 @@
+# Temporary compatibility facade
+
+GPUI 0.2.2 resolves zed-async-tar's xattr ^0.2 dependency to xattr 0.2.3, which references libc::ENOATTR on Linux. libc 0.2.190 removed that obsolete alias. The facade presents the public xattr API by re-exporting xattr 1.6.1, including its non-dereferencing path functions. It is not a copy of upstream source; the upstream crate retains its own license. The version 0.2.4 is local only, not a published upstream release. Remove this patch once GPUI updates the dependency. Verify all native builds and upstream archive behavior before shipping. See https://github.com/zed-industries/zed/issues/67211 and https://docs.rs/xattr/1.6.1/xattr/.

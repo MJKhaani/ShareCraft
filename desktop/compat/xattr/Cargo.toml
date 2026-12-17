@@ -1,0 +1,10 @@
+[package]
+name = "xattr"
+version = "0.2.4"
+edition = "2021"
+publish = false
+license = "MIT OR Apache-2.0"
+description = "ShareCraft compatibility facade for GPUI's legacy xattr dependency"
+
+[dependencies]
+xattr_current = { package = "xattr", version = "=1.6.1" }

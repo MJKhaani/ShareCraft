@@ -4,6 +4,7 @@ pub mod identity_store;
 pub mod transfer;
 pub mod manager;
 pub mod state;
+pub mod diagnostics;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use blake2::{digest::consts::U16, Blake2b, Blake2b512, Digest};
 use chacha20poly1305::{aead::{Aead, KeyInit}, ChaCha20Poly1305, Nonce};

@@ -11,3 +11,8 @@ k256 = { version = "0.13", features = ["ecdsa"] }
 rpassword = "7.4"
 zeroize = "1"
 serde_json = "1"
+
+# GPUI 0.2.2 -> zed-async-tar -> xattr 0.2; the old crate references
+# libc::ENOATTR on Linux, removed in libc 0.2.190. Use maintained implementation.
+[patch.crates-io]
+xattr = { path = "compat/xattr" }
