@@ -40,31 +40,6 @@ The estimates below track the **active development branch**, including work awai
 
 ![ShareCraft development progress](resources/development-progress.svg)
 
-<details>
-<summary>Progress as text</summary>
-
-| Feature | Estimate |
-| :--- | ---: |
-| Protocol and cryptography | 85% |
-| Device discovery | 85% |
-| Identity management | 90% |
-| Native credential integration | 80% |
-| File and directory transfers | 80% |
-| Background transfer management | 85% |
-| Settings and configuration | 85% |
-| Transfer history | 85% |
-| Logging and diagnostics | 90% |
-| Desktop GUI | 70% |
-| Graphical setup wizard | 85% |
-| CI and release automation | 85% |
-| System tray integration | 0% |
-| Drag-and-drop sharing | 0% |
-| Native share-menu integration | 0% |
-| WebRTC connectivity | 0% |
-| Native installation packages | 0% |
-
-</details>
-
 [Development log](PROGRESS.md) · [Active development branch](https://github.com/MJKhaani/ShareCraft/tree/milestone-3-persistent-state) · [Pull request #1](https://github.com/MJKhaani/ShareCraft/pull/1)
 
 ## Platforms
