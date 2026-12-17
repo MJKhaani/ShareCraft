@@ -59,9 +59,9 @@ The estimates below track the **active development branch**, including work awai
 | CI and release automation | 85% |
 | System tray integration | 0% |
 | Drag-and-drop sharing | 60% |
-| Native share-menu integration | 0% |
+| Native share-menu integration | 20% |
 | WebRTC connectivity | 0% |
-| Native installation packages | 0% |
+| Native installation packages | 40% |
 
 </details>
 
@@ -94,7 +94,7 @@ git switch milestone-3-persistent-state
 cargo run --manifest-path desktop/Cargo.toml
 ```
 
-Choose an existing private receive folder, configure visibility and history, and create or unlock the encrypted identity. Drop or choose files/folders, review the staged selection and recipient, then send. Text composition, editable device/network settings and a persistent theme are also available in this preview. Optional keychain unlock depends on the OS credential service. See the [desktop build guide](https://github.com/MJKhaani/ShareCraft/blob/milestone-3-persistent-state/docs/DESKTOP.md) for prerequisites and limitations.
+Choose an existing private receive folder, configure visibility and history, and create or unlock the encrypted identity. Drop or choose files/folders, review the staged selection and recipient, then send. Text composition, editable device/network settings and a persistent theme are also available in this preview. Launch with `sharecraft-desktop -- PATH ...` to stage files after unlocking; no automatic send. Optional keychain unlock depends on the OS credential service. See the [desktop build guide](https://github.com/MJKhaani/ShareCraft/blob/milestone-3-persistent-state/docs/DESKTOP.md) for prerequisites and limitations.
 
 ### Portable CLI
 
@@ -141,7 +141,7 @@ Completed batches are published in a unique `files` subdirectory; `.partial` mea
 
 ## Build and release
 
-Core CI runs on pushes and pull requests across seven targets. Tagged core releases are gated by required native jobs. GUI builds use a separate workflow on the development branch; GUI installers and signed release packages are pending.
+The development branch now calls the reusable five-target GUI build and packaging workflow from seven-target core CI. Tags require all twelve target jobs and publish seven CLI binaries, five portable GUI archives and SHA256SUMS as a prerelease. Native app bundles/portable archives are implemented; signed installers and runtime validation are pending. No release tag has been created by this milestone.
 
 ## License and attribution
 

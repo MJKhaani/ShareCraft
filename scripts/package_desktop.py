@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Build portable desktop distributions from the already-built native executable."""
+import argparse
+import os
+import plistlib
+from pathlib import Path
+import shutil
+import tarfile
+import tempfile
+import zipfile
+
+TARGETS = ("windows-x86_64", "macos-aarch64", "macos-x86_64", "linux-x86_64", "freebsd-x86_64")
+DESKTOP_ENTRY = """[Desktop Entry]
+Type=Application
+Name=ShareCraft
+Comment=Private local file and text sharing
+Exec=sharecraft-desktop -- %F
+Icon=sharecraft
+Terminal=false
+Categories=Network;Utility;
+"""
+
+def package(target, binary, logo, output, version, icon=None):
+    if target not in TARGETS or not binary.is_file() or not logo.is_file():
+        raise ValueError("missing native binary/logo or unsupported target")
+    if not version or any(c not in "0123456789." for c in version):
+        raise ValueError("bundle version must be numeric")
+    output.mkdir(parents=True, exist_ok=True)
+    name = "sharecraft-desktop-" + target
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        if target.startswith("macos-"):
+            contents = root / "ShareCraft.app" / "Contents"
+            executable = contents / "MacOS" / "sharecraft-desktop"
+            resources = contents / "Resources"
+            resources.mkdir(parents=True)
+            info = {
+                "CFBundleIdentifier": "com.sharecraft.desktop",
+                "CFBundleName": "ShareCraft",
+                "CFBundleDisplayName": "ShareCraft",
+                "CFBundleExecutable": "sharecraft-desktop",
+                "CFBundlePackageType": "APPL",
+                "CFBundleVersion": version,
+                "CFBundleShortVersionString": version,
+                "NSHighResolutionCapable": True,
+                "NSLocalNetworkUsageDescription": "ShareCraft discovers nearby devices and transfers files on your local network.",
+            }
+            shutil.copyfile(logo, resources / "logo.png")
+            if icon is not None:
+                shutil.copyfile(icon, resources / "ShareCraft.icns")
+                info["CFBundleIconFile"] = "ShareCraft.icns"
+            (contents / "Info.plist").write_bytes(plistlib.dumps(info))
+        else:
+            folder = root / "ShareCraft"
+            folder.mkdir()
+            executable = folder / ("sharecraft-desktop.exe" if target.startswith("windows-") else "sharecraft-desktop")
+            shutil.copyfile(logo, folder / "sharecraft.png")
+            if not target.startswith("windows-"):
+                (folder / "sharecraft.desktop").write_text(DESKTOP_ENTRY, encoding="utf-8")
+            (folder / "README.txt").write_text(
+                "ShareCraft development preview\n"
+                "Run the included native executable. Choose a private receive directory and unlock or create an identity.\n"
+                "File paths passed to the executable are staged for explicit review; no automatic transfer.\n"
+                "Linux/BSD: install executable to a directory on PATH, desktop entry to ~/.local/share/applications/, "
+                "and PNG to ~/.local/share/icons/hicolor/512x512/apps/ (or use the executable directly).\n"
+                "Native graphics and credential services may be required. No installer, signing or runtime certification.\n"
+                "Documentation: https://github.com/MJKhaani/ShareCraft/tree/main/docs\n",
+                encoding="utf-8",
+            )
+        executable.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(binary, executable)
+        executable.chmod(0o755)
+        if target.startswith(("windows-", "macos-")):
+            result = output / (name + ".zip")
+            with zipfile.ZipFile(result, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+                for path in sorted(root.rglob("*")):
+                    if path.is_file():
+                        archive.write(path, path.relative_to(root).as_posix())
+            with zipfile.ZipFile(result) as archive:
+                if archive.testzip() is not None or executable.relative_to(root).as_posix() not in archive.namelist():
+                    raise RuntimeError("invalid ZIP package")
+        else:
+            result = output / (name + ".tar.gz")
+            with tarfile.open(result, "w:gz") as archive:
+                archive.add(root / "ShareCraft", arcname="ShareCraft")
+            with tarfile.open(result) as archive:
+                member = archive.getmember("ShareCraft/sharecraft-desktop")
+                if not member.isfile() or not member.mode & 0o111:
+                    raise RuntimeError("native executable missing or not executable")
+        return result
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--target", choices=TARGETS, required=True)
+    p.add_argument("--binary", type=Path, required=True)
+    p.add_argument("--logo", type=Path, default=Path("resources/logo.png"))
+    p.add_argument("--output", type=Path, default=Path("desktop-dist"))
+    p.add_argument("--version", default="0.1.0")
+    p.add_argument("--icon", type=Path)
+    a = p.parse_args()
+    print(package(a.target, a.binary, a.logo, a.output, a.version, a.icon))
+
+if __name__ == "__main__":
+    main()

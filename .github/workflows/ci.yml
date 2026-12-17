@@ -101,9 +101,11 @@ jobs:
           name: netbsd-x86_64
           path: dist/*
           if-no-files-found: error
+  graphical:
+    uses: ./.github/workflows/desktop.yml
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [desktop, freebsd, openbsd, netbsd]
+    needs: [desktop, freebsd, openbsd, netbsd, graphical]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -119,6 +121,9 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -eu
-          test "$(find dist -maxdepth 1 -type f | wc -l)" -eq 7
+          test "$(find dist -maxdepth 1 -type f | wc -l)" -eq 12
+          for file in sharecraft-linux-x86_64 sharecraft-macos-aarch64 sharecraft-macos-x86_64 sharecraft-windows-x86_64.exe sharecraft-freebsd-x86_64 sharecraft-openbsd-x86_64 sharecraft-netbsd-x86_64 sharecraft-desktop-linux-x86_64.tar.gz sharecraft-desktop-freebsd-x86_64.tar.gz sharecraft-desktop-macos-aarch64.zip sharecraft-desktop-macos-x86_64.zip sharecraft-desktop-windows-x86_64.zip; do
+            test -s "dist/$file"
+          done
           (cd dist && sha256sum sharecraft-* > SHA256SUMS)
           gh release create "$TAG" dist/* --verify-tag --prerelease --generate-notes --title "ShareCraft $TAG"

@@ -1,5 +1,6 @@
 //! Native GPUI development preview; portable core remains separately buildable.
 mod runtime;
+mod launch_args;
 use gpui::{App,Application,Bounds,ClickEvent,ClipboardItem,Context,Div,IntoElement,PathPromptOptions,Render,SharedString,Window,WindowBounds,WindowOptions,div,prelude::*,px,rgb,size};
 use runtime::Runtime;
 use zeroize::{Zeroize,Zeroizing};
@@ -160,7 +161,7 @@ impl Desktop{
             _=>(self.listen_focus.clone(),&self.listen_draft,"0.0.0.0:52638",128),
         };
         let displayed=if text.is_empty(){hint.to_string()}else{text.clone()};
-        div().id(format!("edit-{which}")).track_focus(&focus)
+        div().id(("edit", u32::from(which))).track_focus(&focus)
             .p_3().rounded_md().border_1().border_color(rgb(c.border)).bg(rgb(c.raised))
             .child(displayed).on_click(move|_,window,_|window.focus(&focus))
             .on_key_down(cx.listener(move|this,event:&KeyDownEvent,_,cx|{
@@ -426,9 +427,10 @@ struct Launch{
     starting:Option<mpsc::Receiver<std::io::Result<Ready>>>,
     desktop:Option<gpui::Entity<Desktop>>,
     notice:String,picking:bool,
+    initial_paths:Vec<PathBuf>,
 }
 impl Launch{
-    fn new(cx:&mut Context<Self>)->Self{
+    fn new(initial_paths:Vec<PathBuf>,cx:&mut Context<Self>)->Self{
         let loaded=sharecraft::state::config_root().and_then(|p|{
             let path=p.join("settings.json");
             Settings::load(&path).map(|settings|(path,settings))
@@ -455,7 +457,7 @@ impl Launch{
                 }
             }
         }).detach();
-        Self{settings,path,identity_path,mode,password:Zeroizing::new(Vec::new()),confirmation:Zeroizing::new(Vec::new()),password_focus:cx.focus_handle(),confirm_focus:cx.focus_handle(),remember:false,keychain_busy:false,starting:None,desktop:None,notice,picking:false}
+        Self{settings,path,identity_path,mode,password:Zeroizing::new(Vec::new()),confirmation:Zeroizing::new(Vec::new()),password_focus:cx.focus_handle(),confirm_focus:cx.focus_handle(),remember:false,keychain_busy:false,starting:None,desktop:None,notice,picking:false,initial_paths}
     }
     fn busy(&self)->bool{self.starting.is_some()||self.keychain_busy}
     fn choose(&mut self,cx:&mut Context<Self>){
@@ -575,9 +577,11 @@ impl Launch{
     }
     fn show_desktop(&mut self,rt:Runtime,notice:Option<String>,cx:&mut Context<Self>){
         self.clear_secrets();
+        let initial_paths=std::mem::take(&mut self.initial_paths);
         self.desktop=Some(cx.new(|cx|{
             let mut desktop=Desktop::new(rt,cx);
             if let Some(notice)=notice{desktop.notice=notice;}
+            desktop.stage_files(initial_paths);
             desktop
         }));
         cx.notify();
@@ -633,6 +637,7 @@ impl Render for Launch{
         let c=Colors::new(true);
         let mut body=div().w_full().max_w(px(650.)).flex().flex_col().gap_3()
             .child(title("Welcome to ShareCraft"))
+            .child(subtitle(if self.initial_paths.is_empty(){"No launch files staged".into()}else{format!("{} launch item(s) will be staged after setup; nothing is sent automatically.",self.initial_paths.len())},c))
             .child(subtitle("Private, local file and text sharing. Your device remains hidden unless you enable visibility.",c));
         if let Some(s)=&self.settings{
             body=body.child(panel(c).child("1. Receive directory")
@@ -672,10 +677,16 @@ impl Render for Launch{
     }
 }
 fn main(){
+    let paths=match launch_args::parse(std::env::args_os().skip(1),std::env::current_dir()){
+        Ok(launch_args::Action::Help)=>{println!("ShareCraft Desktop\nUsage: sharecraft-desktop [--] [PATH ...]\nPaths are staged for review; never sent automatically.");return;}
+        Ok(launch_args::Action::Version)=>{println!("sharecraft-desktop {}",env!("CARGO_PKG_VERSION"));return;}
+        Ok(launch_args::Action::Open(paths))=>paths,
+        Err(e)=>{eprintln!("ShareCraft Desktop: {e}");std::process::exit(2);}
+    };
     Application::new().run(move|cx:&mut App|{
         cx.on_window_closed(|cx|{if cx.windows().is_empty(){cx.quit();}}).detach();
         let bounds=Bounds::centered(None,size(px(1060.),px(720.)),cx);
-        cx.open_window(WindowOptions{window_bounds:Some(WindowBounds::Windowed(bounds)),..Default::default()},move|_,cx|cx.new(Launch::new)).expect("open ShareCraft window");
+        cx.open_window(WindowOptions{window_bounds:Some(WindowBounds::Windowed(bounds)),..Default::default()},move|_,cx|cx.new(|cx|Launch::new(paths,cx))).expect("open ShareCraft window");
         cx.activate(true);
     });
 }

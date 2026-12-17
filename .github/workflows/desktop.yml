@@ -1,8 +1,6 @@
-name: GPUI desktop preview
+name: GPUI desktop build and packaging
 on:
-  push:
-    branches: ['**']
-  pull_request:
+  workflow_call:
   workflow_dispatch:
 permissions:
   contents: read
@@ -29,14 +27,32 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential clang libclang-dev pkg-config libfontconfig1-dev libfreetype6-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libx11-xcb-dev libvulkan-dev libssl-dev
+      - run: cargo test --manifest-path desktop/Cargo.toml --bin sharecraft-desktop
       - run: cargo build --manifest-path desktop/Cargo.toml --release
-      - shell: bash
+      - run: python3 scripts/test_package_desktop.py
+        if: runner.os != 'Windows'
+      - run: python scripts/test_package_desktop.py
+        if: runner.os == 'Windows'
+      - name: Package native application
+        shell: bash
+        env:
+          TARGET: ${{ matrix.name }}
         run: |
-          mkdir -p desktop-dist
-          if [ -f desktop/target/release/sharecraft-desktop.exe ]; then
-            cp desktop/target/release/sharecraft-desktop.exe desktop-dist/sharecraft-desktop-${{ matrix.name }}.exe
+          set -eu
+          binary=desktop/target/release/sharecraft-desktop
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            python scripts/package_desktop.py --target "$TARGET" --binary "$binary.exe"
+          elif [ "$RUNNER_OS" = "macOS" ]; then
+            mkdir -p ShareCraft.iconset
+            for size in 16 32 128 256 512; do
+              sips -z "$size" "$size" resources/logo.png --out "ShareCraft.iconset/icon_${size}x${size}.png" >/dev/null
+              doubled=$((size * 2))
+              sips -z "$doubled" "$doubled" resources/logo.png --out "ShareCraft.iconset/icon_${size}x${size}@2x.png" >/dev/null
+            done
+            iconutil -c icns ShareCraft.iconset -o ShareCraft.icns
+            python3 scripts/package_desktop.py --target "$TARGET" --binary "$binary" --icon ShareCraft.icns
           else
-            cp desktop/target/release/sharecraft-desktop desktop-dist/sharecraft-desktop-${{ matrix.name }}
+            python3 scripts/package_desktop.py --target "$TARGET" --binary "$binary"
           fi
       - uses: actions/upload-artifact@v4
         with:
@@ -52,12 +68,13 @@ jobs:
         with:
           usesh: true
           mem: 8192
-          prepare: pkg install -y rust pkgconf llvm fontconfig freetype2 wayland libxkbcommon libxcb libX11 vulkan-loader openssl
+          prepare: pkg install -y rust python3 pkgconf llvm fontconfig freetype2 wayland libxkbcommon libxcb libX11 vulkan-loader openssl
           run: |
             set -eu
+            cargo test --manifest-path desktop/Cargo.toml --bin sharecraft-desktop
             cargo build --manifest-path desktop/Cargo.toml --release
-            mkdir -p desktop-dist
-            cp desktop/target/release/sharecraft-desktop desktop-dist/sharecraft-desktop-freebsd-x86_64
+            python3 scripts/test_package_desktop.py
+            python3 scripts/package_desktop.py --target freebsd-x86_64 --binary desktop/target/release/sharecraft-desktop
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-freebsd-x86_64

@@ -62,3 +62,9 @@
 - Added native ExternalPaths file/folder drop zone and a shared picker/drop review list, with deduplication, bounded selection, visible recipient and explicit Send files action. No transfer starts on drop or picker completion. Existing verification and receiver consent remain mandatory.
 - Added keyboard text composer with explicit send and clear, and editable device name/listening address with validation and restart guidance. Persisted light/dark preference using backward-compatible serde default; added settings migration test. Minimal fields do not support IME, caret selection or rich editing.
 - Reconciled main's documentation and logo changes into the development branch history; preserved source and CI gates. Native GUI runtime and keychain testing still pending. No mobile development.
+
+## Milestone 8 — native distribution and launch staging
+- Milestone 7 core CI 50110416842: six passed, macOS ARM cancelled; desktop CI 50110416862 failed on all five targets at the same ElementId conversion. Replaced dynamic String ID with supported (&str,u32) tuple.
+- Added OS-native path arguments and headless --help/--version, staging paths after setup and identity unlock; no implicit transfer. Bounded and deduplicated selection with tests. Existing running-instance forwarding and Finder open-file events are not implemented.
+- Added portable packaging script and archive-layout tests: macOS .app ZIP with Info.plist and generated ICNS, Windows executable ZIP, Linux/FreeBSD tar.gz with desktop entry and logo. Packages are unsigned, not installers.
+- Desktop workflow is reusable by the seven-target core workflow, with five GUI package jobs and CLI/GUI tests. A v* tag now requires all seven core and five GUI builds and exactly twelve expected nonempty artifacts before publishing checksums and a prerelease. No tag created. Native build and runtime verification remain pending.

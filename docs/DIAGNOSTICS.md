@@ -39,3 +39,6 @@ The welcome screen now accepts masked passphrases and optionally remembers the u
 
 ## Staged sending and settings
 Dropped paths and picker selections do not create a transfer until Send files is pressed. Choose a recipient, review the staged list, and check Transfers for validation or network errors. If native file drop is unavailable on a desktop backend, use the picker. Invalid device name/listening address is rejected; changes to listener settings require restart. Light/dark theme is persisted. The minimal text fields are keyboard-only and do not yet implement IME or caret editing.
+
+## Native launch packages
+Use sharecraft-desktop --version to check a packaged executable without starting the receiver. Verify release SHA256SUMS before extracting. macOS app bundles are unsigned/unnotarized; OS policy may block launch. Windows archives are portable unsigned executables, not MSI installers. Linux/FreeBSD require compatible system graphics libraries and session services; desktop entry requires executable on PATH. If file-manager invocation starts a second listener, close the other instance first; single-instance forwarding is not implemented. Paths are staged, never automatically sent.
