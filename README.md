@@ -42,3 +42,13 @@ See PROGRESS.md, PROJECT.md, docs/DIAGNOSTICS.md and [the corrected detailed spe
 Run `cargo run -- manage 0.0.0.0:52638 received` on each device (separate hosts, or distinct direct-IP ports on one host). The command accepts up to four concurrent incoming/outgoing jobs without blocking on a terminal prompt.
 
 Commands: list, verify ID CODE, accept ID, reject ID, cancel ID, send-text IP:PORT PUBLIC_KEY TEXT, send-files IP:PORT PUBLIC_KEY ["file","folder"], quit. A non-wildcard bind does not advertise via discovery. Verification is mandatory; the receiver also approves individual text/file requests. Approval expires after 90 seconds. The job list is an in-memory UI-ready snapshot, not durable transfer history. quit cancels jobs and attempts a bounded graceful shutdown. Use a private download directory. No graphical UI yet.
+
+## Saved settings and verified devices
+```sh
+cargo run -- settings name "My Desktop"
+cargo run -- settings download received
+cargo run -- settings visible true
+cargo run -- settings history true
+cargo run -- start
+```
+Use settings without arguments to inspect values. Saved startup is hidden by default; visibility must be enabled. History is opt-in, and records only terminal outcome, timestamp, direction and byte counts. In managed mode, remember ID LABEL saves a manually verified public key as an address-book entry; trusted lists entries and forget KEY removes one. Saved peers still require verification and transfer approval. history displays retained records; history clear resets them. Use only one writer per config directory, and stop managed services before editing settings or clearing history. No OS keychain or graphical shell yet.

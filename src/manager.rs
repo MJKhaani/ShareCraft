@@ -29,6 +29,7 @@ impl Phase {
 #[derive(Clone, Debug)]
 pub struct Snapshot {
     pub id: u64, pub outgoing: bool, pub phase: Phase,
+    pub verified: bool,
     pub verification_code: Option<String>,
     pub peer_id: Option<String>,
     pub description: String,
@@ -48,7 +49,7 @@ impl Job {
         let mut s=self.state.lock().unwrap();
         s.snapshot.phase=p; s.snapshot.verification_code=None;
     }
-    fn finish(&self,result:io::Result<String>) {
+    fn finish(&self,result:io::Result<String>,history:Option<&crate::state::History>) {
         let mut s=self.state.lock().unwrap();
         let (phase,message)=match result {
             Ok(message)=>(Phase::Completed,message),
@@ -57,6 +58,9 @@ impl Job {
             Err(e)=>(Phase::Failed,format!("Operation failed ({})",e.kind())),
         };
         s.snapshot.phase=phase; s.snapshot.result=Some(message);
+        if let Some(history)=history {
+            if history.record(&s.snapshot).is_err() { eprintln!("Warning: could not persist transfer history"); }
+        }
         s.snapshot.verification_code=None; s.decision=None;
         drop(s);
         self.socket.lock().unwrap().take();
@@ -98,6 +102,7 @@ impl Job {
 struct Wire { stream:TcpStream, job:Arc<Job>, until:Instant }
 impl Wire {
     fn new(stream:TcpStream,job:Arc<Job>)->io::Result<Self> {
+        stream.set_nonblocking(false)?;
         stream.set_nodelay(true)?;
         *job.socket.lock().unwrap()=Some(stream.try_clone()?);
         job.check()?;
@@ -112,8 +117,16 @@ impl Wire {
 }
 impl Read for Wire {
     fn read(&mut self,b:&mut [u8])->io::Result<usize> {
-        self.stream.set_read_timeout(Some(self.timeout()?))?;
-        self.stream.read(b)
+        let idle = Instant::now() + Duration::from_secs(120);
+        loop {
+            let remaining = idle.saturating_duration_since(Instant::now());
+            if remaining.is_zero() { return Err(io::Error::new(io::ErrorKind::TimedOut,"read idle timeout")); }
+            self.stream.set_read_timeout(Some(self.timeout()?.min(remaining).min(Duration::from_millis(250))))?;
+            match self.stream.read(b) {
+                Err(e) if matches!(e.kind(),io::ErrorKind::TimedOut|io::ErrorKind::WouldBlock|io::ErrorKind::Interrupted) => continue,
+                result => { self.job.check()?; return result; }
+            }
+        }
     }
 }
 impl Write for Wire {
@@ -126,11 +139,17 @@ impl Write for Wire {
 
 struct Inner { next:u64, jobs:BTreeMap<u64,Arc<Job>> }
 #[derive(Clone)]
-pub struct Manager { inner:Arc<Mutex<Inner>>, key:Arc<SigningKey>, name:Arc<String> }
+pub struct Manager { inner:Arc<Mutex<Inner>>, key:Arc<SigningKey>, name:Arc<String>, history:Option<crate::state::History> }
 impl Manager {
     pub fn new(key:SigningKey,name:String)->io::Result<Self> {
         if name.is_empty()||name.len()>256||name.chars().any(char::is_control){return Err(error("invalid device name"));}
-        Ok(Self{inner:Arc::new(Mutex::new(Inner{next:1,jobs:BTreeMap::new()})),key:Arc::new(key),name:Arc::new(name)})
+        Ok(Self{inner:Arc::new(Mutex::new(Inner{next:1,jobs:BTreeMap::new()})),key:Arc::new(key),name:Arc::new(name),history:None})
+    }
+    pub fn with_history(mut self,history:crate::state::History)->Self {self.history=Some(history);self}
+    pub fn verified_peer(&self,id:u64)->io::Result<String> {
+        let j=self.get(id)?;let s=j.state.lock().unwrap();
+        if !s.snapshot.verified{return Err(error("job identity has not been verified"));}
+        s.snapshot.peer_id.clone().ok_or_else(||error("missing verified peer identity"))
     }
     pub fn public_id(&self)->String {public_id(&self.key)}
     pub fn snapshots(&self)->Vec<Snapshot> {
@@ -150,13 +169,13 @@ impl Manager {
         }
         let id=inner.next;
         inner.next=inner.next.checked_add(1).ok_or_else(||error("job identifier exhausted"))?;
-        let job=Arc::new(Job{state:Mutex::new(State{snapshot:Snapshot{id,outgoing,phase:Phase::Connecting,verification_code:None,peer_id:None,description:String::new(),done:0,total:0,result:None},decision:None}),changed:Condvar::new(),cancelled:AtomicBool::new(false),socket:Mutex::new(None)});
+        let job=Arc::new(Job{state:Mutex::new(State{snapshot:Snapshot{id,outgoing,phase:Phase::Connecting,verified:false,verification_code:None,peer_id:None,description:String::new(),done:0,total:0,result:None},decision:None}),changed:Condvar::new(),cancelled:AtomicBool::new(false),socket:Mutex::new(None)});
         inner.jobs.insert(id,job.clone());
-        let k=self.key.clone();let name=self.name.clone();let j=job.clone();
+        let k=self.key.clone();let name=self.name.clone();let j=job.clone();let history=self.history.clone();
         if let Err(e)=thread::Builder::new().name(format!("sharecraft-{id}")).spawn(move||{
             let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||work(j.clone(),k,name)))
                 .unwrap_or_else(|_|Err(error("worker panicked")));
-            j.finish(result);
+            j.finish(result,history.as_ref());
         }) {inner.jobs.remove(&id);return Err(e);}
         Ok(id)
     }
@@ -222,7 +241,9 @@ fn authenticate(stream:TcpStream,j:Arc<Job>,key:&SigningKey,peer:Option<&str>,cl
     j.wait(Phase::Verify,Some(session.code.clone()),"Compare verification code out of band".into())?;
     // Do not retain a verification code in a job once the prompt is complete.
     session.code.clear();
-    j.check()?;Ok(session)
+    j.check()?;
+    j.state.lock().unwrap().snapshot.verified=true;
+    Ok(session)
 }
 fn outbound(address:SocketAddr,peer:&str,cap:&str,j:Arc<Job>,key:&SigningKey,name:&str)->io::Result<Session<Wire>> {
     j.check()?;
