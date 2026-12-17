@@ -6,7 +6,7 @@
 - Added independent reference vectors, record boundary tests, signature tamper test and TCP roundtrip test.
 - Added push/PR/tag CI with native Linux, macOS, Windows and BSD VM jobs; tag release publishes only after successful jobs. Builds are CLI previews, not complete GUI installers.
 - No local Rust compiler or network available; initial CI passed Linux, Windows, macOS ARM64/x86-64, FreeBSD and OpenBSD; NetBSD failed before compilation because pkgin was absent. No runtime test against LANDrop. No claim of completed BSD support.
-- Preserved all seven supplied documents with audit amendments, plus evidence, REA progress and README under docs/detailed/. All ten uploaded blob hashes matched independently calculated local Git object hashes. Reference bundle excluded. The detailed historical import contains its pre-upload progress snapshot; this root file records current progress.
+- Imported the corrected project specifications and source evidence; reference bundle excluded. The current canonical documentation consolidates those specifications into docs/.
 - Next: confirm corrected NetBSD CI, commit Cargo.lock, persistent key storage, multi-interface discovery responder and peer cache, safe file staging and transfer tests, GPUI desktop and native adapters, avatars, optional WebRTC, release signing/packaging, real device differential tests. No mobile work.
 
 ## 2026-12-17 — CI repair
@@ -53,3 +53,6 @@
 - Milestone 5 Linux dependency facade succeeded in compiling GPUI and dependencies; Linux and Windows then failed at Launch::render E0308 (Div vs Stateful<Div>). Normalize both branches to AnyElement. Six core targets passed at inspection; ARM macOS queued. Native CI for this change pending.
 - Graphical first-run persistent identity creation, passphrase confirmation and existing identity unlock; no terminal prompt in desktop. Explicit temporary identity option only if no default identity exists. Refuse bypass or overwrite of existing/explicit identity. KDF and TCP startup remain on worker.
 - Optional GPUI OS credential read/write/delete integration stores unlock passphrase only with user opt-in, in a random per-file salt-derived slot. No plaintext fallback, manual unlock retained. Added credential slot tests. Native keychain runtime behavior, keyboard-only masked input, graphical accessibility and IME remain unverified. No mobile work.
+
+## Documentation consolidation
+- Kept one canonical specification per subject, with a single root progress record. Removed obsolete analysis progress and the duplicate historical guide; retained reviewed protocol evidence, security requirements, desktop feature acceptance criteria and current diagnostic instructions. Source code and workflows unchanged.
