@@ -73,6 +73,7 @@ struct Desktop{
     integration:integration::Controller,
     rates:rates::Rates,preflight:preflight::Preflight,transfer_filter:TransferFilter,
     send_queue:send_queue::Queue,
+    review_pages:HashMap<u64,usize>,
 }
 impl Desktop{
     fn new(rt:Runtime,close_policy:Rc<Cell<bool>>,cx:&mut Context<Self>)->Self{
@@ -86,7 +87,7 @@ impl Desktop{
         let dark=rt.settings.dark_theme;
         let notifier=notifications::Notifier::new(rt.settings.native_notifications);
         let name_draft=Editor::new(rt.settings.device_name.clone());let listen_draft=Editor::new(rt.settings.listen.to_string());
-        Self{rt,page:Page::Devices,dark,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default()}
+        Self{rt,page:Page::Devices,dark,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default(),review_pages:HashMap::new()}
     }
     fn tick(&mut self){
         self.integration.poll();
@@ -97,6 +98,7 @@ impl Desktop{
         let snapshots=self.rt.manager.snapshots();
         self.rates.update(&snapshots,Instant::now());
         self.seen.retain(|id,_|snapshots.iter().any(|s|s.id==*id));
+        self.review_pages.retain(|id,_|snapshots.iter().any(|s|s.id==*id&&s.phase==Phase::AwaitingApproval));
         let has_pending=snapshots.iter().any(|s|matches!(s.phase,Phase::Verify|Phase::AwaitingApproval));
         for s in snapshots{
             if self.seen.insert(s.id,s.phase)!=Some(s.phase){diagnostics::record(Event::JobPhase(s.phase));self.notifier.observe(s.phase);}
@@ -395,6 +397,33 @@ impl Desktop{
         }
         list
     }
+    fn offer_review(&self,id:u64,files:&[sharecraft::transfer::FileInfo],c:Colors,cx:&mut Context<Self>)->Div{
+        const PAGE:usize=12;
+        let pages=files.len().div_ceil(PAGE).max(1);
+        let page=self.review_pages.get(&id).copied().unwrap_or(0).min(pages-1);
+        let start=page*PAGE;
+        let mut review=div().flex().flex_col().gap_2().p_3().rounded_md().bg(rgb(c.raised))
+            .child(format!("Offered files · {}",files.len()))
+            .child(subtitle(format!("Destination: {}",self.rt.root.display()),c));
+        for file in files.iter().skip(start).take(PAGE){
+            // Quoted debug display also escapes nonprinting directional controls.
+            // The exact validated wire name remains unchanged.
+            review=review.child(div().flex().flex_col().gap_1()
+                .child(format!("{:?}",file.filename))
+                .child(subtitle(rates::bytes(file.size),c)));
+        }
+        if pages>1{
+            review=review.child(div().flex().items_center().gap_2()
+                .child(button(format!("review-prev-{id}"),"Previous",c,false,cx.listener(move|this,_,_,cx|{
+                    this.review_pages.insert(id,page.saturating_sub(1));cx.notify();
+                })))
+                .child(subtitle(format!("Page {} of {pages}",page+1),c))
+                .child(button(format!("review-next-{id}"),"Next",c,false,cx.listener(move|this,_,_,cx|{
+                    this.review_pages.insert(id,(page+1).min(pages-1));cx.notify();
+                }))));
+        }
+        review
+    }
     fn job_card(&self,s:Snapshot,c:Colors,cx:&mut Context<Self>)->Div{
         let id=s.id;
         let mut card=panel(c).child(div().flex().justify_between().items_center()
@@ -411,18 +440,31 @@ impl Desktop{
                 card=card.child(subtitle(match estimate{Some((rate,eta))=>format!("{}/s · about {} remaining",rates::bytes(rate as u64),rates::eta(eta)),None=>"Measuring transfer speed…".into()},c));
             }
         }
-        if s.phase==Phase::Verify{
-            if let Some(code)=s.verification_code{
-                card=card.child(div().text_2xl().child(code.clone()))
-                    .child(subtitle("Compare this code over a separate trusted channel. Confirm only if both codes match.",c))
-                    .child(div().flex().gap_2()
-                        .child(button(format!("verify-{id}"),"Codes match",c,true,cx.listener(move|this,_,_,cx|{let r=this.rt.manager.verify(id,&code);this.report(r,"Verification approved.");cx.notify();})))
-                        .child(button(format!("deny-code-{id}"),"Do not match",c,false,cx.listener(move|this,_,_,cx|{let r=this.rt.manager.approve(id,false);this.report(r,"Verification rejected.");cx.notify();}))));
+        if matches!(s.phase,Phase::Verify|Phase::AwaitingApproval){
+            if let Some(prompt)=self.rt.manager.approval_prompt(id){
+                let seconds=prompt.remaining.as_millis().div_ceil(1000);
+                card=card.child(subtitle(format!("Decision expires in {seconds}s"),c));
+                if let Some(key)=s.peer_id.as_ref(){
+                    let label=self.rt.settings.trusted_devices.get(key).map(String::as_str).unwrap_or("Not remembered");
+                    card=card.child(subtitle(format!("Peer key: {key} · {label}"),c));
+                }
+                if s.phase==Phase::Verify{
+                    if let Some(code)=s.verification_code{
+                        card=card.child(div().text_2xl().child(code.clone()))
+                            .child(subtitle("Compare this code over a separate trusted channel. Confirm only if both codes match.",c))
+                            .child(div().flex().gap_2()
+                                .child(button(format!("verify-{id}"),"Codes match",c,true,cx.listener(move|this,_,_,cx|{let r=this.rt.manager.verify(id,&code);this.report(r,"Verification approved.");cx.notify();})))
+                                .child(button(format!("deny-code-{id}"),"Do not match",c,false,cx.listener(move|this,_,_,cx|{let r=this.rt.manager.approve(id,false);this.report(r,"Verification rejected.");cx.notify();}))));
+                    }
+                }else{
+                    if let Some(files)=prompt.files.as_ref(){card=card.child(self.offer_review(id,files,c,cx));}
+                    card=card.child(div().flex().gap_2()
+                        .child(button(format!("accept-{id}"),"Accept",c,true,cx.listener(move|this,_,_,cx|{let r=this.rt.manager.approve(id,true);this.report(r,"Transfer accepted.");cx.notify();})))
+                        .child(button(format!("reject-{id}"),"Reject",c,false,cx.listener(move|this,_,_,cx|{let r=this.rt.manager.approve(id,false);this.report(r,"Transfer rejected.");cx.notify();}))));
+                }
+            }else{
+                card=card.child(subtitle("Decision expired or already submitted.",c));
             }
-        }else if s.phase==Phase::AwaitingApproval{
-            card=card.child(div().flex().gap_2()
-                .child(button(format!("accept-{id}"),"Accept",c,true,cx.listener(move|this,_,_,cx|{let r=this.rt.manager.approve(id,true);this.report(r,"Transfer accepted.");cx.notify();})))
-                .child(button(format!("reject-{id}"),"Reject",c,false,cx.listener(move|this,_,_,cx|{let r=this.rt.manager.approve(id,false);this.report(r,"Transfer rejected.");cx.notify();}))));
         }
         if !s.phase.terminal(){
             card=card.child(button(format!("cancel-{id}"),"Cancel transfer",c,false,cx.listener(move|this,_,_,cx|{let r=this.rt.manager.cancel(id);this.report(r,"Cancellation requested.");cx.notify();})));

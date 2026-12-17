@@ -70,3 +70,6 @@ Use Check selection size and files to inspect local metadata and identify source
 
 ### Outgoing queue diagnosis
 Check Transfers > Queued for pause state, recipient and removal controls. A queued job waits for a free shared active slot. WouldBlock at manager spawn indicates slot exhaustion; other launch errors pause the queue. Review or remove the job before resuming. No queued paths, text or keys appear in diagnostic logs. Cancel all clears queued work and requests active cancellation; a blocking filesystem operation may delay active cancellation. No automatic failed-network-job retry or byte-offset resume.
+
+### Approval review
+Use Transfers > Needs review, or managed CLI `review ID`, before accepting. The countdown uses the core's existing 90-second approval timeout. An expired or already-submitted prompt is no longer actionable. Review pages do not renew the deadline. If a peer disconnects, the worker may leave the prompt and report a failed job; inspect the current transfer state. No offered filenames or key material are added to diagnostic logs.

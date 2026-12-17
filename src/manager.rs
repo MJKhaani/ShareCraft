@@ -36,7 +36,14 @@ pub struct Snapshot {
     pub done: u64, pub total: u64,
     pub result: Option<String>,
 }
-struct State { snapshot: Snapshot, decision: Option<bool> }
+/// Metadata visible only during a live, undecided approval prompt.
+#[derive(Clone, Debug)]
+pub struct ApprovalPrompt {
+    pub remaining: Duration,
+    pub files: Option<Arc<[transfer::FileInfo]>>,
+}
+struct Prompt { deadline: Instant, files: Option<Arc<[transfer::FileInfo]>> }
+struct State { snapshot: Snapshot, decision: Option<bool>, prompt: Option<Prompt> }
 struct Job {
     state: Mutex<State>, changed: Condvar,
     cancelled: AtomicBool, socket: Mutex<Option<TcpStream>>,
@@ -47,10 +54,11 @@ impl Job {
     }
     fn phase(&self,p:Phase) {
         let mut s=self.state.lock().unwrap();
-        s.snapshot.phase=p; s.snapshot.verification_code=None;
+        s.snapshot.phase=p; s.snapshot.verification_code=None; s.prompt=None;
     }
     fn finish(&self,result:io::Result<String>,history:Option<&crate::state::History>) {
-        let s=self.state.lock().unwrap();
+        let mut s=self.state.lock().unwrap();
+        s.prompt=None;s.snapshot.verification_code=None;
         let (phase,message)=match result {
             Ok(message)=>(Phase::Completed,message),
             Err(_e) if self.cancelled.load(Ordering::Acquire)=>(Phase::Cancelled,"Cancelled".into()),
@@ -65,7 +73,7 @@ impl Job {
             if history.record(&completed).is_err() { eprintln!("Warning: could not persist transfer history"); }
         }
         let mut s=self.state.lock().unwrap();
-        s.snapshot=completed;s.decision=None;
+        s.snapshot=completed;s.decision=None;s.prompt=None;
         drop(s);
         self.socket.lock().unwrap().take();
         self.changed.notify_all();
@@ -82,24 +90,30 @@ impl Job {
         self.changed.notify_all();
     }
     fn wait(&self,phase:Phase,code:Option<String>,description:String)->io::Result<()> {
+        self.wait_with_files(phase,code,description,None)
+    }
+    fn wait_with_files(&self,phase:Phase,code:Option<String>,description:String,files:Option<Arc<[transfer::FileInfo]>>)->io::Result<()> {
         let mut s=self.state.lock().unwrap();
         self.check()?;
-        s.snapshot.phase=phase; s.snapshot.verification_code=code;
-        s.snapshot.description=description; s.decision=None;
-        let until=Instant::now()+APPROVAL_TIMEOUT;
-        loop {
-            self.check()?;
-            if let Some(value)=s.decision.take() {
-                s.snapshot.verification_code=None;
-                // Consume the decision and immediately leave the prompt state.
-                s.snapshot.phase=Phase::Handshake;
-                return if value {Ok(())} else {Err(denied())};
+        let deadline=Instant::now()+APPROVAL_TIMEOUT;
+        s.snapshot.phase=phase;s.snapshot.verification_code=code;
+        s.snapshot.description=description;s.decision=None;s.prompt=Some(Prompt{deadline,files});
+        let result=loop {
+            if let Err(e)=self.check(){break Err(e);}
+            // Enforce deadline before consuming even a previously queued decision.
+            let left=deadline.saturating_duration_since(Instant::now());
+            if left.is_zero(){break Err(io::Error::new(io::ErrorKind::TimedOut,"approval expired"));}
+            if let Some(value)=s.decision.take(){
+                break if value{Ok(())}else{Err(denied())};
             }
-            let left=until.saturating_duration_since(Instant::now());
-            if left.is_zero() {return Err(io::Error::new(io::ErrorKind::TimedOut,"approval expired"));}
             s=self.changed.wait_timeout(s,left).unwrap().0;
-        }
+        };
+        // Do not leave a stale actionable prompt visible while finishing.
+        s.prompt=None;s.decision=None;s.snapshot.verification_code=None;
+        s.snapshot.phase=Phase::Handshake;
+        result
     }
+
 }
 /// A bounded I/O wrapper: cancellation shuts down the cloned socket, and each
 /// read/write checks an absolute session deadline as well as idle timeout.
@@ -186,7 +200,7 @@ impl Manager {
         }
         let id=inner.next;
         inner.next=inner.next.checked_add(1).ok_or_else(||error("job identifier exhausted"))?;
-        let job=Arc::new(Job{state:Mutex::new(State{snapshot:Snapshot{id,outgoing,phase:Phase::Connecting,verified:false,verification_code:None,peer_id:None,description:String::new(),done:0,total:0,result:None},decision:None}),changed:Condvar::new(),cancelled:AtomicBool::new(false),socket:Mutex::new(None)});
+        let job=Arc::new(Job{state:Mutex::new(State{snapshot:Snapshot{id,outgoing,phase:Phase::Connecting,verified:false,verification_code:None,peer_id:None,description:String::new(),done:0,total:0,result:None},decision:None,prompt:None}),changed:Condvar::new(),cancelled:AtomicBool::new(false),socket:Mutex::new(None)});
         inner.jobs.insert(id,job.clone());
         let k=self.key.clone();let name=self.name.clone();let j=job.clone();let history=self.history.clone();
         if let Err(e)=thread::Builder::new().name(format!("sharecraft-{id}")).spawn(move||{
@@ -196,9 +210,18 @@ impl Manager {
         }) {inner.jobs.remove(&id);return Err(if e.kind()==io::ErrorKind::WouldBlock{io::Error::other("transfer worker could not start")}else{e});}
         Ok(id)
     }
+    /// Read-only, process-local review data. Never added to snapshots or history.
+    pub fn approval_prompt(&self,id:u64)->Option<ApprovalPrompt> {
+        let j=self.get(id).ok()?;let s=j.state.lock().unwrap();
+        if j.cancelled.load(Ordering::Acquire)||s.decision.is_some()||!matches!(s.snapshot.phase,Phase::Verify|Phase::AwaitingApproval){return None;}
+        let prompt=s.prompt.as_ref()?;
+        let remaining=prompt.deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero(){return None;}
+        Some(ApprovalPrompt{remaining,files:prompt.files.clone()})
+    }
     pub fn verify(&self,id:u64,code:&str)->io::Result<()> {
         let j=self.get(id)?; let mut s=j.state.lock().unwrap();
-        if s.snapshot.phase!=Phase::Verify || s.decision.is_some(){return Err(error("job is not awaiting verification"));}
+        if s.snapshot.phase!=Phase::Verify || s.decision.is_some() || j.cancelled.load(Ordering::Acquire) || s.prompt.as_ref().is_none_or(|p|Instant::now()>=p.deadline){return Err(error("job is not awaiting verification"));}
         // A mismatch fails closed rather than allowing repeated guesses.
         let matched=s.snapshot.verification_code.as_deref()==Some(code);
         s.decision=Some(matched);j.changed.notify_all();
@@ -206,7 +229,7 @@ impl Manager {
     }
     pub fn approve(&self,id:u64,accept:bool)->io::Result<()> {
         let j=self.get(id)?; let mut s=j.state.lock().unwrap();
-        if !matches!(s.snapshot.phase,Phase::AwaitingApproval|Phase::Verify)||s.decision.is_some()|| (accept&&s.snapshot.phase==Phase::Verify) {
+        if !matches!(s.snapshot.phase,Phase::AwaitingApproval|Phase::Verify)||s.decision.is_some()||j.cancelled.load(Ordering::Acquire)||s.prompt.as_ref().is_none_or(|p|Instant::now()>=p.deadline)|| (accept&&s.snapshot.phase==Phase::Verify) {
             return Err(error("job is not awaiting this decision"));
         }
         s.decision=Some(accept);j.changed.notify_all();Ok(())
@@ -293,8 +316,8 @@ fn incoming(stream:TcpStream,root:&Path,j:Arc<Job>,key:&SigningKey,name:&str)->i
             Some("file_send_request")=>{
                 let req=match transfer::Request::parse(r["data"].clone()){Ok(req)=>req,Err(e)=>{s.send_json(&transfer::reply(false))?;return Err(e);}};
                 let total=req.validate()?;j.progress(0,total);
-                let preview=req.files.iter().take(8).map(|f|serde_json::to_string(&f.filename).unwrap()).collect::<Vec<_>>().join(", ");
-                if let Err(e)=j.wait(Phase::AwaitingApproval,None,format!("Receive {} files, {total} bytes: {preview}",req.files.len())){
+                let files:Arc<[transfer::FileInfo]>=req.files.clone().into();
+                if let Err(e)=j.wait_with_files(Phase::AwaitingApproval,None,format!("Receive {} files, {total} bytes",req.files.len()),Some(files)){
                     let _=s.send_json(&transfer::reply(false));return Err(e);
                 }
                 let stage=match transfer::Staged::prepare(root,req){Ok(x)=>x,Err(e)=>{s.send_json(&transfer::reply(false))?;return Err(e);}};
@@ -331,11 +354,50 @@ mod tests {
         let ac=wait_for(&a,aid,Phase::Verify).verification_code.unwrap();
         let bc=wait_for(&b,bid,Phase::Verify).verification_code.unwrap();assert_eq!(ac,bc);
         assert!(b.approve(bid,true).is_err());
+        assert!(b.approval_prompt(bid).is_some_and(|p|p.files.is_none()&&p.remaining<=APPROVAL_TIMEOUT));
         a.verify(aid,&ac).unwrap();b.verify(bid,&bc).unwrap();
         wait_for(&b,bid,Phase::AwaitingApproval);
         b.approve(bid,true).unwrap();
+        assert!(b.approval_prompt(bid).is_none());
         assert!(wait_for(&b,bid,Phase::Completed).result.unwrap().contains("hello"));
         wait_for(&a,aid,Phase::Completed);
+    }
+    #[test] fn full_file_review_is_available_only_until_decision(){
+        let a=Manager::new(crate::identity(),"a".into()).unwrap();
+        let b=Manager::new(crate::identity(),"b".into()).unwrap();
+        let source=tempfile::tempdir().unwrap();let root=tempfile::tempdir().unwrap();
+        let folder=source.path().join("offer");std::fs::create_dir(&folder).unwrap();
+        for i in 0..15{std::fs::write(folder.join(format!("file-{i:02}")),vec![0u8;i+1]).unwrap();}
+        let l=TcpListener::bind("127.0.0.1:0").unwrap();
+        let aid=a.send_files(l.local_addr().unwrap(),b.public_id(),vec![folder]).unwrap();
+        let bid=b.receive(l.accept().unwrap().0,root.path().to_owned()).unwrap();
+        let ac=wait_for(&a,aid,Phase::Verify).verification_code.unwrap();
+        let bc=wait_for(&b,bid,Phase::Verify).verification_code.unwrap();assert_eq!(ac,bc);
+        assert!(b.approval_prompt(bid).unwrap().files.is_none());
+        a.verify(aid,&ac).unwrap();b.verify(bid,&bc).unwrap();
+        wait_for(&b,bid,Phase::AwaitingApproval);
+        let prompt=b.approval_prompt(bid).unwrap();
+        let files=prompt.files.unwrap();assert_eq!(files.len(),15);
+        assert_eq!(files[14].filename,"offer/file-14");assert_eq!(files.iter().map(|f|f.size).sum::<u64>(),120);
+        assert!(std::fs::read_dir(root.path()).unwrap().next().is_none());
+        b.approve(bid,false).unwrap();assert!(b.approval_prompt(bid).is_none());
+        wait_for(&b,bid,Phase::Declined);wait_for(&a,aid,Phase::Declined);
+        assert!(std::fs::read_dir(root.path()).unwrap().next().is_none());
+    }
+    #[test] fn expired_prompt_cannot_be_approved(){
+        let m=Manager::new(crate::identity(),"test".into()).unwrap();
+        let root=tempfile::tempdir().unwrap();let l=TcpListener::bind("127.0.0.1:0").unwrap();
+        let _client=TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let id=m.receive(l.accept().unwrap().0,root.path().to_owned()).unwrap();
+        wait_for(&m,id,Phase::Handshake);
+        let j=m.get(id).unwrap();
+        {
+            let mut state=j.state.lock().unwrap();
+            state.snapshot.phase=Phase::AwaitingApproval;
+            state.prompt=Some(Prompt{deadline:Instant::now(),files:None});
+        }
+        assert!(m.approval_prompt(id).is_none());assert!(m.approve(id,true).is_err());
+        m.cancel(id).unwrap();wait_for(&m,id,Phase::Cancelled);
     }
     #[test] fn cancellation_interrupts_blocking_handshake(){
         let m=Manager::new(crate::identity(),"b".into()).unwrap();

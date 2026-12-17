@@ -51,3 +51,6 @@ The optional preflight traverses bounded local metadata through the existing Sen
 
 ### Outgoing queue safety
 Only explicit Queue files/Queue message actions enqueue. Selection, clipboard and native file-open events do not automatically enqueue. Destination address and key are pinned; dispatch uses the authenticated core path and per-transfer consent. Bounded payloads remain in memory until dispatch, removal or quit; no persistent queue or secure erasure guarantee. Pause prevents queued dispatch only. Explicit quit clears the queue and requests active cancellation.
+
+### Incoming file review
+The core publishes a read-only bounded file manifest only during an undecided live approval prompt. It disappears from the approval API immediately after submission, cancellation or expiry. UI page state is session-only. File paths remain validated by Request::parse/validate, with no writes before approval. A monotonic deadline is enforced both when submitting and consuming a decision; stale UI events cannot grant late approval. Review metadata is not added to history or logs. The peer key and remembered label are informational, never an authorization override. No wire protocol or automatic acceptance changes.

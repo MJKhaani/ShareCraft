@@ -134,3 +134,6 @@ Optional generic native transfer alerts are disabled by default, with a test act
 
 ### Outgoing queue
 Explicitly queue file selections or text messages for the selected recipient. Up to eight waiting jobs and four shared active slots, pause/resume dispatch, individual removal and cancel all. Waiting jobs are session-only; each started transfer still requires verification and consent.
+
+### Incoming transfer review
+Inspect the complete offered file list, individual file sizes, destination and remaining decision time before accepting. The graphical review is paginated. Managed CLI users can use `review ID` during the live approval prompt. No files are staged before acceptance.

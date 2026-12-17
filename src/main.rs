@@ -261,7 +261,7 @@ fn manage(addr:&str,root:&Path,visible:bool)->io::Result<()>{
     let mut manager=Manager::new(key,name)?;
     if settings.retain_history{manager=manager.with_history(History::open(config.join("history.json"))?);}
     println!("Managed receiver at {local}; public key: {}",manager.public_id());
-    println!("Commands: list | verify ID CODE | accept ID | reject ID | cancel ID | send-text IP:PORT KEY TEXT | send-files IP:PORT KEY [\"file\",\"folder\"] | remember ID LABEL | trusted | forget KEY | quit");
+    println!("Commands: list | review ID | verify ID CODE | accept ID | reject ID | cancel ID | send-text IP:PORT KEY TEXT | send-files IP:PORT KEY [\"file\",\"folder\"] | remember ID LABEL | trusted | forget KEY | quit");
     let (tx,rx)=mpsc::sync_channel::<String>(32);
     thread::spawn(move||{
         use std::io::BufRead;
@@ -304,6 +304,17 @@ fn manage(addr:&str,root:&Path,visible:bool)->io::Result<()>{
                         ["quit"]=>quitting=true,
                         ["list"]=>for s in manager.snapshots(){println!("#{} {:?}: {}/{} bytes",s.id,s.phase,s.done,s.total);},
                         ["verify",_,code]=>manager.verify(parse_id()?,code)?,
+                        ["review",_]=>{
+                            match manager.approval_prompt(parse_id()?){
+                                Some(prompt)=>{
+                                    println!("Decision expires in {}s",prompt.remaining.as_millis().div_ceil(1000));
+                                    if let Some(files)=prompt.files{
+                                        for file in files.iter(){println!("{:?} · {} bytes",file.filename,file.size);}
+                                    }
+                                }
+                                None=>println!("No active approval prompt for this job."),
+                            }
+                        },
                         ["accept",_]=>manager.approve(parse_id()?,true)?,
                         ["reject",_]=>manager.approve(parse_id()?,false)?,
                         ["cancel",_]=>manager.cancel(parse_id()?)?,
@@ -332,7 +343,7 @@ fn manage(addr:&str,root:&Path,visible:bool)->io::Result<()>{
                             let paths:Vec<PathBuf>=serde_json::from_str(paths).map_err(io::Error::other)?;
                             println!("Outgoing job {}",manager.send_files(addr,peer.to_string(),paths)?);
                         }
-                        _=>println!("Unknown command; use list, verify, accept, reject, cancel, send-text, send-files or quit"),
+                        _=>println!("Unknown command; use list, review, verify, accept, reject, cancel, send-text, send-files or quit"),
                     }Ok(())
                 })();
                 if let Err(e)=result{eprintln!("Command failed: {e}");}
