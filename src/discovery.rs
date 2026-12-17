@@ -1,0 +1,172 @@
+//! IPv4 LAN discovery. Advertised identities are unverified until handshake.
+use crate::{Discovery, DeviceInfo, GROUP, PORT, platform, public_id};
+use k256::ecdsa::SigningKey;
+use socket2::{Domain, Protocol, Socket, Type};
+use std::{collections::{HashMap, HashSet}, io, net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket}, sync::{Arc, atomic::{AtomicBool, Ordering}}, thread, time::{Duration, Instant}};
+
+const MAX_PACKET: usize = 8192;
+const MAX_PEERS: usize = 256;
+const EXPIRY: Duration = Duration::from_secs(20);
+fn group() -> Ipv4Addr { GROUP.parse().expect("constant multicast address") }
+fn interfaces() -> io::Result<Vec<(Ipv4Addr, Ipv4Addr)>> {
+    let selected: Option<Ipv4Addr> = std::env::var("SHARECRAFT_INTERFACE").ok()
+        .map(|s| s.parse().map_err(|_| io::Error::other("SHARECRAFT_INTERFACE must be an IPv4 address"))).transpose()?;
+    let mut seen = HashSet::new();
+    let result: Vec<_> = if_addrs::get_if_addrs()?.into_iter().filter_map(|i| {
+        match i.addr {
+            if_addrs::IfAddr::V4(a) if !a.ip.is_unspecified() && !a.ip.is_loopback() &&
+                selected.is_none_or(|s| s == a.ip) && seen.insert(a.ip) =>
+                Some((a.ip, a.broadcast.unwrap_or(Ipv4Addr::BROADCAST))),
+            _ => None,
+        }
+    }).collect();
+    if result.is_empty() { return Err(io::Error::other("no eligible IPv4 LAN interface")); }
+    Ok(result)
+}
+#[derive(Debug)]
+pub struct Peer { pub packet: Discovery, pub address: SocketAddr, seen: Instant }
+#[derive(Default)]
+pub struct PeerCache { peers: HashMap<String, Peer> }
+impl PeerCache {
+    pub fn observe(&mut self, packet: Discovery, from: SocketAddr, self_id: &str, now: Instant) {
+        self.expire(now);
+        if packet.public_key == self_id { return; }
+        if !packet.discoverable { self.peers.remove(&packet.public_key); return; }
+        if !packet.valid_peer() { return; }
+        if self.peers.len() >= MAX_PEERS && !self.peers.contains_key(&packet.public_key) { return; }
+        let address = SocketAddr::new(from.ip(), packet.port);
+        self.peers.insert(packet.public_key.clone(), Peer { packet, address, seen: now });
+    }
+    pub fn expire(&mut self, now: Instant) { self.peers.retain(|_,p| now.saturating_duration_since(p.seen) < EXPIRY); }
+    pub fn into_peers(self) -> Vec<Peer> {
+        let mut out: Vec<_> = self.peers.into_values().collect();
+        out.sort_by(|a,b| a.packet.public_key.cmp(&b.packet.public_key)); out
+    }
+}
+fn packet(key: &SigningKey, name: &str, port: u16, visible: bool) -> Discovery {
+    let mut p = Discovery::probe(key);
+    p.request = false;
+    if visible {
+        p.discoverable = true; p.port = port;
+        p.device_info = DeviceInfo { name: name.into(), kind: platform().into() };
+    }
+    p
+}
+pub fn scan(key: &SigningKey, duration: Duration) -> io::Result<Vec<Peer>> {
+    let mut sockets = Vec::new();
+    for (ip,broadcast) in interfaces()? {
+        let attempt = (|| -> io::Result<UdpSocket> {
+            let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+            socket.bind(&SocketAddrV4::new(ip,0).into())?;
+            socket.set_multicast_if_v4(&ip)?;
+            socket.set_multicast_ttl_v4(32)?;
+            socket.set_broadcast(true)?;
+            socket.set_nonblocking(true)?;
+            Ok(socket.into())
+        })();
+        match attempt { Ok(s) => sockets.push((s,broadcast)), Err(e) => eprintln!("Discovery interface unavailable: {}",e.kind()) }
+    }
+    if sockets.is_empty() { return Err(io::Error::other("no usable discovery socket")); }
+    let id = public_id(key);
+    let payload = serde_json::to_vec(&Discovery::probe(key)).map_err(io::Error::other)?;
+    let mut cache = PeerCache::default();
+    let start = Instant::now();
+    let mut next = start;
+    let mut buf = [0; MAX_PACKET + 1];
+    while start.elapsed() < duration {
+        let now = Instant::now();
+        if now >= next {
+            let mut sent = false;
+            for (s,b) in &sockets {
+                sent |= s.send_to(&payload,(group(),PORT)).is_ok();
+                sent |= s.send_to(&payload,(*b,PORT)).is_ok();
+            }
+            if !sent { return Err(io::Error::other("all discovery probe sends failed")); }
+            next = now + Duration::from_secs(2);
+        }
+        for (s,_) in &sockets {
+            for _ in 0..64 {
+                match s.recv_from(&mut buf) {
+                    Ok((n,from)) if n <= MAX_PACKET => {
+                        if let Ok(p) = serde_json::from_slice::<Discovery>(&buf[..n]) { cache.observe(p,from,&id,now); }
+                    }
+                    Ok(_) => {},
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+        }
+        cache.expire(now);
+        thread::sleep(Duration::from_millis(25));
+    }
+    Ok(cache.into_peers())
+}
+pub struct Responder { stop: Arc<AtomicBool>, worker: Option<thread::JoinHandle<()>> }
+impl Drop for Responder {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(w) = self.worker.take() { let _ = w.join(); }
+    }
+}
+pub fn start_responder(key: &SigningKey, name: &str, port: u16) -> io::Result<Responder> {
+    if name.is_empty() || name.len() > 256 || name.chars().any(char::is_control) || port == 0 {
+        return Err(io::Error::other("invalid discovery name or port"));
+    }
+    let sock = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, PORT))?;
+    let mut joined = false;
+    for (ip,_) in interfaces()? {
+        joined |= sock.join_multicast_v4(&group(), &ip).is_ok();
+    }
+    if !joined { return Err(io::Error::other("could not join discovery multicast group")); }
+    sock.set_read_timeout(Some(Duration::from_millis(200)))?;
+    let reply = serde_json::to_vec(&packet(key,name,port,true)).map_err(io::Error::other)?;
+    let id = public_id(key);
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = stop.clone();
+    let worker = thread::spawn(move || {
+        let mut buf = [0; MAX_PACKET + 1];
+        let mut window = Instant::now();
+        let mut count = 0;
+        while !flag.load(Ordering::Relaxed) {
+            match sock.recv_from(&mut buf) {
+                Ok((n,from)) if n <= MAX_PACKET => {
+                    if window.elapsed() >= Duration::from_secs(1) { window = Instant::now(); count = 0; }
+                    if count >= 20 { continue; }
+                    if let Ok(p) = serde_json::from_slice::<Discovery>(&buf[..n]) {
+                        // A hidden probe has port 0; validate identity independently of visibility.
+                        let mut probe = p;
+                        let request = probe.request;
+                        probe.discoverable = true; probe.port = 1;
+                        if request && probe.public_key != id && probe.valid_peer() {
+                            count += 1; let _ = sock.send_to(&reply,from);
+                        }
+                    }
+                }
+                Ok(_) => {},
+                Err(e) if matches!(e.kind(),io::ErrorKind::WouldBlock|io::ErrorKind::TimedOut|io::ErrorKind::Interrupted) => {},
+                Err(_) => { eprintln!("Discovery responder stopped after socket error"); break; }
+            }
+        }
+    });
+    Ok(Responder { stop, worker: Some(worker) })
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn cache_updates_expiry_and_hidden() {
+        let own = crate::identity(); let other = crate::identity();
+        let now = Instant::now();
+        let addr = "127.0.0.1:12345".parse().unwrap();
+        let mut cache = PeerCache::default();
+        cache.observe(packet(&own,"self",42,true),addr,&public_id(&own),now);
+        assert!(cache.peers.is_empty());
+        cache.observe(packet(&other,"peer",42,true),addr,&public_id(&own),now);
+        assert_eq!(cache.peers[&public_id(&other)].address.port(),42);
+        cache.observe(packet(&other,"",0,false),addr,&public_id(&own),now);
+        assert!(cache.peers.is_empty());
+        cache.observe(packet(&other,"peer",42,true),addr,&public_id(&own),now);
+        cache.expire(now+EXPIRY);
+        assert!(cache.peers.is_empty());
+    }
+}

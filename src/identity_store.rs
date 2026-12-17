@@ -1,0 +1,99 @@
+//! Password-protected, explicitly initialized portable identity storage.
+use argon2::{Algorithm, Argon2, Params, Version};
+use chacha20poly1305::{aead::{Aead, KeyInit, Payload}, ChaCha20Poly1305, Nonce};
+use k256::ecdsa::SigningKey;
+use rand_core::{OsRng, RngCore};
+use std::{fs, io::{self, Read, Write}, path::{Path, PathBuf}};
+use zeroize::Zeroizing;
+
+const MAGIC: &[u8; 8] = b"SCIDv001";
+const HEADER: usize = 36;
+const LENGTH: usize = HEADER + 32 + 16;
+
+fn err(s: &str) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, s) }
+fn derive(password: &[u8], salt: &[u8]) -> io::Result<Zeroizing<[u8; 32]>> {
+    let params = Params::new(65536, 3, 1, Some(32)).map_err(|_| err("identity KDF configuration"))?;
+    let mut key = Zeroizing::new([0; 32]);
+    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+        .hash_password_into(password, salt, &mut *key).map_err(|_| err("identity KDF failed"))?;
+    Ok(key)
+}
+pub fn seal(key: &SigningKey, password: &[u8]) -> io::Result<Vec<u8>> {
+    if password.len() < 12 { return Err(err("use a passphrase of at least 12 bytes")); }
+    let mut out = Vec::with_capacity(LENGTH);
+    out.extend_from_slice(MAGIC);
+    let mut random = [0; 28];
+    OsRng.fill_bytes(&mut random);
+    out.extend_from_slice(&random);
+    let derived = derive(password, &out[8..24])?;
+    let cipher = ChaCha20Poly1305::new_from_slice(&*derived).map_err(|_| err("identity cipher"))?;
+    let raw = Zeroizing::new(<[u8;32]>::from(key.to_bytes()));
+    let encrypted = cipher.encrypt(Nonce::from_slice(&out[24..36]), Payload { msg: &*raw, aad: &out })
+        .map_err(|_| err("identity encryption failed"))?;
+    out.extend_from_slice(&encrypted);
+    Ok(out)
+}
+pub fn open(data: &[u8], password: &[u8]) -> io::Result<SigningKey> {
+    if data.len() != LENGTH || &data[..8] != MAGIC { return Err(err("unknown or damaged identity format")); }
+    let derived = derive(password, &data[8..24])?;
+    let cipher = ChaCha20Poly1305::new_from_slice(&*derived).map_err(|_| err("identity cipher"))?;
+    let raw = Zeroizing::new(cipher.decrypt(Nonce::from_slice(&data[24..36]), Payload { msg: &data[HEADER..], aad: &data[..HEADER] })
+        .map_err(|_| err("wrong passphrase or damaged identity"))?);
+    SigningKey::from_slice(raw.as_slice()).map_err(|_| err("invalid decrypted identity"))
+}
+pub fn default_path() -> io::Result<PathBuf> {
+    if let Some(p) = std::env::var_os("SHARECRAFT_IDENTITY") {
+        if !p.is_empty() { return Ok(PathBuf::from(p)); }
+    }
+    let home = || std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| err("HOME unavailable; set SHARECRAFT_IDENTITY"));
+    let root = if cfg!(windows) {
+        std::env::var_os("APPDATA").map(PathBuf::from).ok_or_else(|| err("APPDATA unavailable; set SHARECRAFT_IDENTITY"))?.join("ShareCraft")
+    } else if cfg!(target_os = "macos") {
+        home()?.join("Library/Application Support/ShareCraft")
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME").filter(|p| !p.is_empty()).map(PathBuf::from)
+            .map(Ok).unwrap_or_else(|| home().map(|p| p.join(".config")))?.join("sharecraft")
+    };
+    Ok(root.join("identity.scid"))
+}
+pub fn save_new(path: &Path, key: &SigningKey, password: &[u8]) -> io::Result<()> {
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    file.write_all(&seal(key, password)?)?;
+    file.as_file().sync_all()?;
+    file.persist_noclobber(path).map_err(|e| e.error)?;
+    Ok(())
+}
+pub fn load(path: &Path, password: &[u8]) -> io::Result<SigningKey> {
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() != LENGTH as u64 {
+        return Err(err("identity must be a regular encrypted file"));
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)?.take((LENGTH + 1) as u64).read_to_end(&mut bytes)?;
+    open(&bytes, password)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn encrypted_identity_roundtrip_and_tamper() {
+        let key = crate::identity();
+        let password = b"correct horse battery staple";
+        let mut bytes = seal(&key, password).unwrap();
+        assert_eq!(bytes.len(), LENGTH);
+        assert_eq!(crate::public_id(&open(&bytes, password).unwrap()), crate::public_id(&key));
+        assert!(open(&bytes, b"incorrect password").is_err());
+        bytes[HEADER] ^= 1;
+        assert!(open(&bytes, password).is_err());
+    }
+    #[test]
+    fn save_does_not_replace_existing_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("identity");
+        fs::write(&path, b"existing").unwrap();
+        assert!(save_new(&path, &crate::identity(), b"test passphrase long enough").is_err());
+        assert_eq!(fs::read(path).unwrap(), b"existing");
+    }
+}

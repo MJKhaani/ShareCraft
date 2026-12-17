@@ -1,0 +1,280 @@
+//! Bounded v2 file requests and private receive directories. No peer-controlled overwrite.
+use crate::{envelope, Session, MAX_MESSAGE};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{collections::{HashMap, HashSet}, fs::{self, File, OpenOptions}, io::{self, Read, Write}, path::{Path, PathBuf}, time::UNIX_EPOCH};
+
+pub const MAX_FILES: usize = 1024;
+pub const MAX_TOTAL: u64 = 10 * 1024 * 1024 * 1024;
+const MAX_DEPTH: usize = 32;
+const MAX_NODES: usize = 4096;
+const CHUNK: usize = 256 * 1024;
+fn invalid(s: &str) -> io::Error { io::Error::new(io::ErrorKind::InvalidData,s) }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FileInfo {
+    pub filename: String, pub size: u64,
+    pub last_modified: u64, pub permissions: String,
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Request {
+    pub files: Vec<FileInfo>,
+    pub supported_compressions: Vec<String>,
+    #[serde(default)] pub ios_live_photos: Vec<Value>,
+}
+fn validate_component(s: &str) -> io::Result<()> {
+    if s.is_empty() || s == "." || s == ".." || s.len() > 255 || s.encode_utf16().count() > 255 ||
+        s.ends_with('.') || s.ends_with(' ') || s.chars().any(|c| c.is_control() || "\\/:*?\"<>|".contains(c)) {
+        return Err(invalid("unsafe filename component"));
+    }
+    let stem = s.split('.').next().unwrap_or("").trim_end_matches(' ').to_ascii_uppercase();
+    if matches!(stem.as_str(),"CON"|"PRN"|"AUX"|"NUL"|"CONIN$"|"CONOUT$") ||
+        ["COM","LPT"].iter().any(|p| stem.strip_prefix(*p).is_some_and(|n| matches!(n,"1"|"2"|"3"|"4"|"5"|"6"|"7"|"8"|"9"|"¹"|"²"|"³"))) {
+        return Err(invalid("reserved Windows filename"));
+    }
+    Ok(())
+}
+pub fn validate_path(s: &str) -> io::Result<Vec<&str>> {
+    if s.len() > 1024 { return Err(invalid("filename too long")); }
+    let parts: Vec<_> = s.split('/').collect();
+    if parts.len() > MAX_DEPTH { return Err(invalid("directory nesting limit")); }
+    for p in &parts { validate_component(p)?; }
+    Ok(parts)
+}
+impl Request {
+    pub fn validate(&self) -> io::Result<u64> {
+        if self.files.is_empty() || self.files.len() > MAX_FILES { return Err(invalid("invalid file count")); }
+        if !self.supported_compressions.iter().any(|v| v == "none") { return Err(invalid("uncompressed transfer unavailable")); }
+        let mut total = 0u64;
+        let mut files = HashSet::new();
+        let mut dirs = HashMap::<String,String>::new();
+        for info in &self.files {
+            let parts = validate_path(&info.filename)?;
+            total = total.checked_add(info.size).filter(|n| *n <= MAX_TOTAL).ok_or_else(||invalid("transfer size limit"))?;
+            let folded = info.filename.to_lowercase();
+            if !files.insert(folded.clone()) || dirs.contains_key(&folded) { return Err(invalid("duplicate or conflicting file path")); }
+            for i in 1..parts.len() {
+                let dir = parts[..i].join("/");
+                let k = dir.to_lowercase();
+                if files.contains(&k) { return Err(invalid("file conflicts with directory")); }
+                if let Some(previous) = dirs.insert(k,dir.clone()) {
+                    if previous != dir { return Err(invalid("case-colliding directory names")); }
+                }
+            }
+        }
+        Ok(total)
+    }
+    pub fn parse(value: Value) -> io::Result<Self> {
+        let request: Self = serde_json::from_value(value).map_err(|_|invalid("invalid file request"))?;
+        request.validate()?; Ok(request)
+    }
+}
+pub struct SendPlan { pub request: Request, paths: Vec<PathBuf> }
+fn safe_local(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() { return false; }
+    #[cfg(windows)] {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 { return false; }
+    }
+    meta.is_file() || meta.is_dir()
+}
+impl SendPlan {
+    pub fn build(paths: &[PathBuf]) -> io::Result<Self> {
+        let mut plan = Self { request: Request { files: Vec::new(), supported_compressions: vec!["none".into()], ios_live_photos: Vec::new() }, paths: Vec::new() };
+        let mut nodes = 0;
+        for path in paths {
+            let name = path.file_name().and_then(|p| p.to_str()).ok_or_else(||invalid("provide a named UTF-8 file or directory"))?;
+            validate_component(name)?;
+            plan.walk(path,name.to_owned(),1,&mut nodes)?;
+        }
+        plan.request.validate()?;
+        Ok(plan)
+    }
+    fn walk(&mut self,path: &Path,name: String,depth: usize,nodes: &mut usize) -> io::Result<()> {
+        *nodes += 1;
+        if depth > MAX_DEPTH || *nodes > MAX_NODES { return Err(invalid("source tree exceeds traversal limit")); }
+        validate_path(&name)?;
+        let meta = fs::symlink_metadata(path)?;
+        if !safe_local(&meta) { return Err(invalid("symlinks, reparse points and special files are unsupported")); }
+        if meta.is_dir() {
+            let mut entries = Vec::new();
+            for entry in fs::read_dir(path)? {
+                if entries.len() >= MAX_NODES { return Err(invalid("directory entry limit")); }
+                entries.push(entry?);
+            }
+            entries.sort_by_key(|e|e.file_name());
+            for entry in entries {
+                let child = entry.file_name().into_string().map_err(|_|invalid("non-UTF-8 filename"))?;
+                validate_component(&child)?;
+                self.walk(&entry.path(),format!("{name}/{child}"),depth+1,nodes)?;
+            }
+        } else {
+            if self.paths.len() >= MAX_FILES { return Err(invalid("source file count exceeds limit")); }
+            let modified = meta.modified().ok().and_then(|t|t.duration_since(UNIX_EPOCH).ok()).map_or(0,|d|d.as_secs());
+            self.request.files.push(FileInfo { filename:name,size:meta.len(),last_modified:modified,permissions:"644".into() });
+            self.paths.push(path.to_owned());
+        }
+        Ok(())
+    }
+    pub fn offer(&self) -> Value { envelope("file_send_request",serde_json::to_value(&self.request).expect("serializable metadata")) }
+    pub fn stream<S:Read+Write>(&self, session: &mut Session<S>, mut progress: impl FnMut(u64,u64)) -> io::Result<()> {
+        let total = self.request.validate()?;
+        let mut done = 0;
+        let mut buffer = vec![0;CHUNK];
+        progress(0,total);
+        for (info,path) in self.request.files.iter().zip(&self.paths) {
+            let meta = fs::symlink_metadata(path)?;
+            if !safe_local(&meta) || !meta.is_file() || meta.len() != info.size { return Err(invalid("source changed after request")); }
+            let mut file = File::open(path)?;
+            if !file.metadata()?.is_file() || file.metadata()?.len()!=info.size { return Err(invalid("source changed during open")); }
+            let mut remaining = info.size;
+            while remaining > 0 {
+                let n = remaining.min(CHUNK as u64) as usize;
+                file.read_exact(&mut buffer[..n])?;
+                session.send(&buffer[..n])?;
+                remaining -= n as u64; done += n as u64; progress(done,total);
+            }
+            if file.read(&mut buffer[..1])? != 0 { return Err(invalid("source grew during transfer")); }
+        }
+        Ok(())
+    }
+}
+pub struct Staged { directory: tempfile::TempDir, request: Request }
+impl Staged {
+    /// Root must be a user-controlled local directory; do not choose a shared writable root.
+    pub fn prepare(root: &Path, request: Request) -> io::Result<Self> {
+        request.validate()?;
+        let meta = fs::symlink_metadata(root)?;
+        if !meta.is_dir() || !safe_local(&meta) { return Err(invalid("destination must be an existing trusted directory")); }
+        let directory = tempfile::Builder::new().prefix("ShareCraft-transfer-").tempdir_in(root)?;
+        #[cfg(unix)] {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(directory.path(),fs::Permissions::from_mode(0o700))?;
+        }
+        // Reserve every path before accepting. Exclusive file creation catches filesystem aliases.
+        let mut created_dirs = HashSet::new();
+        for info in &request.files {
+            let parts = validate_path(&info.filename)?;
+            let mut dest = directory.path().to_owned();
+            for part in &parts[..parts.len()-1] {
+                dest.push(part);
+                if created_dirs.insert(dest.clone()) { fs::create_dir(&dest)?; }
+            }
+            dest.push(parts[parts.len()-1]);
+            let mut options = OpenOptions::new(); options.write(true).create_new(true);
+            #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
+            options.open(dest)?;
+        }
+        Ok(Self { directory, request })
+    }
+    /// On any error the staging tree is deleted by TempDir. A successful batch keeps
+    /// its unique directory; v2 has no final delivery acknowledgement.
+    pub fn receive<S:Read+Write>(self, session: &mut Session<S>, mut progress: impl FnMut(u64,u64)) -> io::Result<PathBuf> {
+        let total = self.request.validate()?;
+        let mut done = 0;
+        progress(0,total);
+        for info in &self.request.files {
+            let mut dest = self.directory.path().to_owned();
+            for component in validate_path(&info.filename)? { dest.push(component); }
+            let meta = fs::symlink_metadata(&dest)?;
+            if !meta.is_file() || !safe_local(&meta) || meta.len() != 0 { return Err(invalid("staging path changed")); }
+            let mut file = OpenOptions::new().write(true).open(dest)?;
+            let mut remaining = info.size;
+            while remaining > 0 {
+                let bytes = session.receive()?;
+                if bytes.is_empty() || bytes.len() > MAX_MESSAGE || bytes.len() as u64 > remaining {
+                    return Err(invalid("empty or oversized file chunk"));
+                }
+                file.write_all(&bytes)?;
+                remaining -= bytes.len() as u64; done += bytes.len() as u64; progress(done,total);
+            }
+            file.sync_all()?;
+        }
+        // Only keep the unique batch directory after all expected bytes are written.
+        #[allow(deprecated)]
+        let path = self.directory.into_path();
+        Ok(path)
+    }
+}
+pub fn reply(accept: bool) -> Value {
+    envelope("file_send_request_reply",json!({"accept":accept,"compression":"none"}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{net::{TcpListener,TcpStream},time::Duration};
+    fn request(names: &[(&str,u64)]) -> Request {
+        Request { files:names.iter().map(|(n,s)|FileInfo{filename:n.to_string(),size:*s,last_modified:0,permissions:"777".into()}).collect(),supported_compressions:vec!["none".into()],ios_live_photos:vec![] }
+    }
+    #[test] fn unsafe_paths_and_collisions() {
+        for bad in ["../a","/etc/passwd","a//b","a/./b","C:/file","a\\b","NUL.txt","LPT².txt","a:stream","x. ","a/\u{0000}"] {
+            assert!(validate_path(bad).is_err(),"{bad:?}");
+        }
+        for names in [vec![("A",1),("a",1)],vec![("a",1),("a/b",1)],vec![("a/b",1),("a",1)],vec![("A/b",1),("a/c",1)]] {
+            assert!(request(&names).validate().is_err());
+        }
+        assert!(request(&[("a",MAX_TOTAL+1)]).validate().is_err());
+        assert!(validate_path("پوشه/فایل.txt").is_ok());
+    }
+    #[test] fn staging_is_unique_and_cleans_on_drop() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("same"),b"original").unwrap();
+        let staged = Staged::prepare(root.path(),request(&[("same",3),("dir/empty",0)])).unwrap();
+        let path = staged.directory.path().to_owned();
+        assert!(path.join("dir/empty").is_file());
+        drop(staged);
+        assert!(!path.exists());
+        assert_eq!(fs::read(root.path().join("same")).unwrap(),b"original");
+    }
+    #[test] fn encrypted_directory_roundtrip() {
+        let source = tempfile::tempdir().unwrap();
+        let folder = source.path().join("folder");
+        fs::create_dir(&folder).unwrap();
+        let content = vec![42;CHUNK+123];
+        fs::write(folder.join("data"),&content).unwrap();
+        fs::write(folder.join("empty"),[]).unwrap();
+        let plan = SendPlan::build(&[folder]).unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let root = dest.path().to_owned();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let key = crate::identity(); let id = crate::public_id(&key);
+        let worker = std::thread::spawn(move || {
+            let (s,_) = listener.accept().unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
+            let mut session = Session::handshake(s,&key,false,None).unwrap();
+            let offer = session.receive_json().unwrap();
+            let req = Request::parse(offer["data"].clone()).unwrap();
+            let stage = Staged::prepare(&root,req).unwrap();
+            session.send_json(&reply(true)).unwrap();
+            stage.receive(&mut session,|_,_|{}).unwrap()
+        });
+        let s = TcpStream::connect(addr).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
+        let mut session = Session::handshake(s,&crate::identity(),true,Some(&id)).unwrap();
+        session.send_json(&plan.offer()).unwrap();
+        assert_eq!(session.receive_json().unwrap()["data"]["accept"],true);
+        plan.stream(&mut session,|_,_|{}).unwrap();
+        let out = worker.join().unwrap();
+        assert_eq!(fs::read(out.join("folder/data")).unwrap(),content);
+        assert_eq!(fs::metadata(out.join("folder/empty")).unwrap().len(),0);
+    }
+    #[test] fn oversized_chunk_discards_batch() {
+        let root = tempfile::tempdir().unwrap();
+        let stage = Staged::prepare(root.path(),request(&[("x",1)])).unwrap();
+        let path = stage.directory.path().to_owned();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let worker = std::thread::spawn(move || {
+            let (s,_) = listener.accept().unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut session = Session::handshake(s,&crate::identity(),false,None).unwrap();
+            assert!(stage.receive(&mut session,|_,_|{}).is_err());
+        });
+        let s = TcpStream::connect(addr).unwrap();
+        let mut session = Session::handshake(s,&crate::identity(),true,None).unwrap();
+        session.send(&[1,2]).unwrap();
+        worker.join().unwrap();
+        assert!(!path.exists());
+    }
+}

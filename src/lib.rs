@@ -1,4 +1,7 @@
 //! UI-independent v2 protocol primitives. Discovery is untrusted.
+pub mod discovery;
+pub mod identity_store;
+pub mod transfer;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use blake2::{digest::consts::U16, Blake2b, Blake2b512, Digest};
 use chacha20poly1305::{aead::{Aead, KeyInit}, ChaCha20Poly1305, Nonce};
@@ -14,7 +17,7 @@ pub const GROUP: &str = "239.192.52.63";
 pub const PORT: u16 = 52637;
 pub const MAX_BLOCK: usize = 65518;
 pub const MAX_MESSAGE: usize = 1024 * 1024;
-pub const TYPES: [&str; 4] = ["ack", "supported_message_types", "device_info", "text_send"];
+pub const TYPES: [&str; 6] = ["ack", "supported_message_types", "device_info", "text_send", "file_send_request", "file_send_request_reply"];
 
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
@@ -49,7 +52,7 @@ impl Discovery {
             device_info: DeviceInfo { name: String::new(), kind: String::new() }, discoverable: false }
     }
     pub fn valid_peer(&self) -> bool {
-        self.discoverable && self.supported_versions.iter().any(|v| v == "v2")
+        self.discoverable && self.port != 0 && self.supported_versions.iter().any(|v| v == "v2")
             && self.device_info.name.len() <= 1024
             && decode::<33>(&self.public_key).ok().and_then(|p| VerifyingKey::from_sec1_bytes(&p).ok()).is_some()
     }
