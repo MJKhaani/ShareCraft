@@ -70,7 +70,7 @@ cd ShareCraft
 cargo run --manifest-path desktop/Cargo.toml
 ```
 
-Choose an existing private receive folder, configure visibility and history, and create or unlock the encrypted identity. Drop or choose files/folders, review every staged item across pages, remove individual items if needed, select the recipient, then send. Text composition and network fields support grapheme-aware keyboard editing, clipboard operations and bounded undo/redo. A persistent theme is also available. Launch with `sharecraft-desktop -- PATH ...` to stage files after unlocking; subsequent launches forward to the existing desktop instance for that configuration root. No automatic send. Optional keychain unlock depends on the OS credential service. See the [desktop build guide](docs/DESKTOP.md) for prerequisites and limitations.
+Choose an existing private receive folder, configure visibility and history, and create or unlock the encrypted identity. Drop or choose files/folders, review every staged item across pages, remove individual items if needed, optionally check the local file count and total size, select the recipient, then send. Transfers supports status filters and estimated live speed/remaining time. Text composition and network fields support grapheme-aware keyboard editing, clipboard operations and bounded undo/redo. A persistent theme is also available. Launch with `sharecraft-desktop -- PATH ...` to stage files after unlocking; subsequent launches forward to the existing desktop instance for that configuration root. No automatic send. Optional keychain unlock depends on the OS credential service. See the [desktop build guide](docs/DESKTOP.md) for prerequisites and limitations.
 
 ### Portable CLI
 

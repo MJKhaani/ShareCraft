@@ -64,3 +64,6 @@ Use Settings > System integration > Refresh registration status or `sharecraft-d
 
 ### Signed-app login integration
 On macOS 13+, use a code-signed ShareCraft.app, check System Settings > General > Login Items and refresh status in the app. Raw binaries and older systems report unavailable. On installed Windows MSIX, check Settings > Apps > Startup or Task Manager Startup apps; ShareCraftLogin starts disabled and user/policy decisions are respected. Do not use portable shortcuts to bypass a disabled packaged startup task. Native state queries can fail if OS services or signatures are unavailable; consult package signing and runtime prerequisites. No secrets are included in registration status.
+
+### Selection check and transfer speed
+Use Check selection size and files to inspect local metadata and identify source planning failures before sending. Check permissions, supported portable filenames, duplicate paths, symlinks/reparse points, file count (1024), depth and total size (10 GiB). A successful check is advisory: filesystem contents may change. A speed estimate appears only when a live transfer has measurable payload progress; stalled or short transfers may never show a usable estimate. Outgoing bytes sent do not establish receipt of a v2 file batch. No preflight paths, speed samples or ETA are written to diagnostic logs.

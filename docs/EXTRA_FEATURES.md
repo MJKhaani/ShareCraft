@@ -30,3 +30,5 @@ Milestone 16 adds macOS 13+ ServiceManagement login registration and packaged Wi
 Milestone 17 improves non-secret keyboard editing; complete IME, mouse caret/selection, undo/redo and accessibility remain open. The compact progress graphic is generated from resources/development-progress.json; update the estimates and regenerate the SVG in the same change, without adding a duplicate README text table.
 
 Milestone 18 adds grapheme-aware keyboard editing, logical multiline navigation, bounded undo/redo and paginated per-item file selection review. Full IME, mouse selection and accessibility remain open. Native runtime and compilation acceptance remain pending.
+
+Milestone 19 adds optional local source preflight, human-readable byte progress, live estimated payload speed/ETA, transfer filters and review-first ordering. No WebRTC, final delivery receipt, or pause/resume capability is implied. Native validation remains pending.

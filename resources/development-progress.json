@@ -24,12 +24,12 @@
     {
       "feature": "File and directory transfers",
       "label": "File & folder transfers",
-      "percent": 80
+      "percent": 83
     },
     {
       "feature": "Background transfer management",
       "label": "Background transfers",
-      "percent": 85
+      "percent": 88
     },
     {
       "feature": "Settings and configuration",
@@ -49,7 +49,7 @@
     {
       "feature": "Desktop GUI",
       "label": "Desktop GUI",
-      "percent": 78
+      "percent": 80
     },
     {
       "feature": "Graphical setup wizard",
@@ -74,7 +74,7 @@
     {
       "feature": "Drag-and-drop sharing",
       "label": "Drag-and-drop sharing",
-      "percent": 70
+      "percent": 73
     },
     {
       "feature": "Native share-menu integration",

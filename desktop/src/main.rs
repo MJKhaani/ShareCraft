@@ -9,6 +9,8 @@ mod integration;
 mod nautilus;
 mod text_edit;
 mod selection;
+mod rates;
+mod preflight;
 use text_edit::Editor;
 use selection::Selection;
 use std::{cell::Cell,rc::Rc};
@@ -27,6 +29,14 @@ use std::{net::SocketAddr,sync::mpsc,thread,time::Duration};
 enum Page{Devices,Transfers,History,Settings,Diagnostics}
 impl Page{
     fn label(self)->&'static str{match self{Self::Devices=>"Devices",Self::Transfers=>"Transfers",Self::History=>"History",Self::Settings=>"Settings",Self::Diagnostics=>"Diagnostics"}}
+}
+#[derive(Clone,Copy,PartialEq,Eq)]
+enum TransferFilter{All,Pending,Active,Finished}
+impl TransferFilter{
+    fn label(self)->&'static str{match self{Self::All=>"All",Self::Pending=>"Needs review",Self::Active=>"Active",Self::Finished=>"Finished"}}
+    fn matches(self,phase:Phase)->bool{
+        match self{Self::All=>true,Self::Pending=>matches!(phase,Phase::Verify|Phase::AwaitingApproval),Self::Active=>!phase.terminal(),Self::Finished=>phase.terminal()}
+    }
 }
 #[derive(Clone)]
 struct Peer{key:String,name:String,address:SocketAddr,kind:String,manual:bool}
@@ -60,6 +70,7 @@ struct Desktop{
     tray_ready:bool,close_policy:Rc<Cell<bool>>,
     notifier:notifications::Notifier,
     integration:integration::Controller,
+    rates:rates::Rates,preflight:preflight::Preflight,transfer_filter:TransferFilter,
 }
 impl Desktop{
     fn new(rt:Runtime,close_policy:Rc<Cell<bool>>,cx:&mut Context<Self>)->Self{
@@ -73,13 +84,15 @@ impl Desktop{
         let dark=rt.settings.dark_theme;
         let notifier=notifications::Notifier::new(rt.settings.native_notifications);
         let name_draft=Editor::new(rt.settings.device_name.clone());let listen_draft=Editor::new(rt.settings.listen.to_string());
-        Self{rt,page:Page::Devices,dark,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,integration:integration::Controller::new()}
+        Self{rt,page:Page::Devices,dark,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All}
     }
     fn tick(&mut self){
         self.integration.poll();
+        self.preflight.poll();
         self.poll_scan();
         if self.auto_scan&&self.page==Page::Devices&&self.scan.is_none()&&Instant::now()>=self.next_scan{self.refresh();}
         let snapshots=self.rt.manager.snapshots();
+        self.rates.update(&snapshots,Instant::now());
         self.seen.retain(|id,_|snapshots.iter().any(|s|s.id==*id));
         let has_pending=snapshots.iter().any(|s|matches!(s.phase,Phase::Verify|Phase::AwaitingApproval));
         for s in snapshots{
@@ -139,7 +152,7 @@ impl Desktop{
     fn stage_files(&mut self,paths:Vec<PathBuf>){
         if paths.is_empty(){return;}
         self.notice=match self.pending_files.add(paths){
-            Ok(())=>"Review the selected files and recipient, then Send files.".into(),
+            Ok(())=>{self.preflight.invalidate();"Review the selected files and recipient, then Send files.".into()},
             Err(message)=>message.into(),
         };
     }
@@ -147,14 +160,14 @@ impl Desktop{
         let Some(peer)=self.selected_peer()else{self.notice="Select a recipient first.".into();return;};
         if self.pending_files.is_empty(){return;}
         let result=self.rt.manager.send_files(peer.address,peer.key,self.pending_files.paths().to_vec());
-        if result.is_ok(){self.pending_files.clear();self.page=Page::Transfers;}
+        if result.is_ok(){self.pending_files.clear();self.preflight.invalidate();self.transfer_filter=TransferFilter::All;self.page=Page::Transfers;}
         self.report(result,"File job started. Compare codes with the recipient.");
     }
     fn send_draft(&mut self){
         let Some(peer)=self.selected_peer()else{self.notice="Select a recipient first.".into();return;};
         if self.draft.is_empty(){self.notice="Enter text before sending.".into();return;}
         let result=self.rt.manager.send_text(peer.address,peer.key,self.draft.text().to_owned());
-        if result.is_ok(){self.draft.clear();self.page=Page::Transfers;}
+        if result.is_ok(){self.draft.clear();self.transfer_filter=TransferFilter::All;self.page=Page::Transfers;}
         self.report(result,"Text job started. Compare codes with the recipient.");
     }
     fn save_network(&mut self){
@@ -304,7 +317,7 @@ impl Desktop{
                 review=review.child(div().flex().items_center().justify_between().gap_2()
                     .child(div().flex_1().min_w_0().flex().flex_col().gap_1().child(name).child(subtitle(full,c)))
                     .child(button(format!("remove-staged-{index}"),"Remove",c,false,cx.listener(move|this,_,_,cx|{
-                        this.pending_files.remove(&selected);this.notice="Selection updated; review before sending.".into();cx.notify();
+                        this.pending_files.remove(&selected);this.preflight.invalidate();this.notice="Selection updated; review before sending.".into();cx.notify();
                     }))));
             }
             if self.pending_files.page_count()>1{
@@ -313,9 +326,23 @@ impl Desktop{
                     .child(subtitle(format!("Page {} of {}",self.pending_files.page_index()+1,self.pending_files.page_count()),c))
                     .child(button("next-staged","Next",c,false,cx.listener(|this,_,_,cx|{this.pending_files.next();cx.notify();}))));
             }
+            if self.preflight.busy(){
+                review=review.child(subtitle("Checking local file metadata…",c));
+            }else{
+                if let Some(result)=self.preflight.result(){
+                    review=review.child(subtitle(match result{
+                        Ok(summary)=>format!("Checked: {} file(s) · {}. Source is revalidated when sending.",summary.files,rates::bytes(summary.bytes)),
+                        Err(kind)=>format!("Selection check failed ({kind}). Check file names, access, size and count limits."),
+                    },c));
+                }
+                review=review.child(button("check-staged","Check selection size and files",c,false,cx.listener(|this,_,_,cx|{
+                    let result=this.preflight.start(this.pending_files.paths().to_vec());
+                    this.report(result,"Checking selection locally; no connection started.");cx.notify();
+                })));
+            }
             list=list.child(review.child(div().flex().gap_2()
                 .child(button("send-staged","Send files",c,true,cx.listener(|this,_,_,cx|{this.send_pending();cx.notify();})))
-                .child(button("clear-staged","Clear selection",c,false,cx.listener(|this,_,_,cx|{this.pending_files.clear();this.notice="Selection cleared.".into();cx.notify();})))));
+                .child(button("clear-staged","Clear selection",c,false,cx.listener(|this,_,_,cx|{this.pending_files.clear();this.preflight.invalidate();this.notice="Selection cleared.".into();cx.notify();})))));
         }
         if self.selected_peer().is_some(){
             list=list.child(panel(c).child("Send text to selected device")
@@ -337,7 +364,11 @@ impl Desktop{
             let pct=(s.done as f64/s.total as f64).clamp(0.0,1.0);
             card=card.child(div().h(px(6.)).w_full().rounded_md().bg(rgb(c.raised))
                 .child(div().h_full().w(gpui::relative(pct as f32)).rounded_md().bg(rgb(c.accent))))
-                .child(subtitle(format!("{} / {} bytes · {:.0}%",s.done,s.total,pct*100.0),c));
+                .child(subtitle(format!("{} / {} · {:.0}%",rates::bytes(s.done),rates::bytes(s.total),pct*100.0),c));
+            if s.phase==Phase::Transferring{
+                let estimate=self.rates.estimate(id,Instant::now());
+                card=card.child(subtitle(match estimate{Some((rate,eta))=>format!("{}/s · about {} remaining",rates::bytes(rate as u64),rates::eta(eta)),None=>"Measuring transfer speed…".into()},c));
+            }
         }
         if s.phase==Phase::Verify{
             if let Some(code)=s.verification_code{
@@ -372,9 +403,18 @@ impl Desktop{
     }
     fn transfers(&self,c:Colors,cx:&mut Context<Self>)->Div{
         let mut body=div().flex().flex_col().gap_3().child(title("Transfers")).child(subtitle("Four concurrent jobs. Verification and consent are per job.",c));
-        let jobs=self.rt.manager.snapshots();
-        if jobs.is_empty(){body=body.child(panel(c).child("No transfers yet."));}
-        for s in jobs.into_iter().rev(){body=body.child(self.job_card(s,c,cx));}
+        let mut jobs=self.rt.manager.snapshots();
+        let mut filters=div().flex().flex_wrap().gap_2();
+        for filter in [TransferFilter::All,TransferFilter::Pending,TransferFilter::Active,TransferFilter::Finished]{
+            let count=jobs.iter().filter(|s|filter.matches(s.phase)).count();
+            filters=filters.child(button(format!("transfer-filter-{}",filter.label()),format!("{} ({count})",filter.label()),c,self.transfer_filter==filter,cx.listener(move|this,_,_,cx|{this.transfer_filter=filter;cx.notify();})));
+        }
+        body=body.child(filters);
+        jobs.retain(|s|self.transfer_filter.matches(s.phase));
+        // Review decisions first, then other live jobs, then terminal records.
+        jobs.sort_by_key(|s|(if matches!(s.phase,Phase::Verify|Phase::AwaitingApproval){0}else if !s.phase.terminal(){1}else{2},std::cmp::Reverse(s.id)));
+        if jobs.is_empty(){body=body.child(panel(c).child("No transfers in this view."));}
+        for s in jobs{body=body.child(self.job_card(s,c,cx));}
         body
     }
     fn history(&self,c:Colors,cx:&mut Context<Self>)->Div{

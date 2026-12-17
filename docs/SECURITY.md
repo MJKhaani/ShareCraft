@@ -45,3 +45,6 @@ Only explicit copy/cut/paste reads or writes the clipboard; text edits are bound
 
 ### Editing history and staged review
 Non-secret text editors keep bounded in-memory undo/redo snapshots only. The explicit Clear message action or a successful send submission discards draft history; network reset discards field history. This is not secure memory erasure, and no password history was added. Staged path removal never deletes source files. Review labels sanitize controls and may truncate long paths; actual native paths remain unchanged for the transfer worker. Selection changes do not contact peers or alter consent.
+
+### Preflight and transfer telemetry
+The optional preflight traverses bounded local metadata through the existing SendPlan validator; it does not connect to a peer, read payload bytes or grant approval. Only count/total or redacted error kind is exposed by the check. Reports are invalidated when selection changes, and send revalidates independently. Transfer rate sampling is bounded, in memory and derived solely from existing snapshots; not persisted or transmitted. No protocol, trust, approval or auto-send change.
