@@ -36,22 +36,22 @@ ShareCraft is an independent implementation targeting LANDrop v2 wire interopera
 
 ## Development progress
 
-The estimates below track the **active development branch**, including work awaiting merge into main. They are planning estimates, not test coverage or verified completion.
+The estimates below track development on **main**. They are planning estimates, not test coverage or verified completion.
 
 <p align="center">
   <img src="resources/development-progress-grid.svg" alt="ShareCraft development progress — compact three-column grid" width="768">
 </p>
 
-[Development log](PROGRESS.md) · [Active development branch](https://github.com/MJKhaani/ShareCraft/tree/milestone-3-persistent-state) · [Pull request #1](https://github.com/MJKhaani/ShareCraft/pull/1)
+[Development log](PROGRESS.md) · [Main branch](https://github.com/MJKhaani/ShareCraft/tree/main) · [CI results](https://github.com/MJKhaani/ShareCraft/actions)
 
 ## Platforms
 
 | Target | Core / CLI | Native desktop preview |
 | :--- | :--- | :--- |
-| Windows x86-64 | CI target | Development branch |
-| macOS ARM64 | CI target | Development branch |
-| macOS Intel | CI target | Development branch |
-| Linux x86-64 | CI target | Development branch |
+| Windows x86-64 | CI target | Desktop preview |
+| macOS ARM64 | CI target | Desktop preview |
+| macOS Intel | CI target | Desktop preview |
+| Linux x86-64 | CI target | Desktop preview |
 | FreeBSD x86-64 | CI target | Experimental |
 | OpenBSD | CI target | Backend pending |
 | NetBSD | CI target | Backend pending |
@@ -62,16 +62,15 @@ The seven core build targets are independent of the graphical crate. Consult [Ac
 
 ### Desktop preview
 
-The GUI and graphical identity setup are currently on the development branch. To try the latest source:
+The GUI and graphical identity setup are available on main. To try the latest source:
 
 ```sh
 git clone https://github.com/MJKhaani/ShareCraft.git
 cd ShareCraft
-git switch milestone-3-persistent-state
 cargo run --manifest-path desktop/Cargo.toml
 ```
 
-Choose an existing private receive folder, configure visibility and history, and create or unlock the encrypted identity. Drop or choose files/folders, review the staged selection and recipient, then send. Text composition, editable device/network settings and a persistent theme are also available in this preview. Launch with `sharecraft-desktop -- PATH ...` to stage files after unlocking; subsequent launches forward to the existing desktop instance for that configuration root. No automatic send. Optional keychain unlock depends on the OS credential service. See the [desktop build guide](https://github.com/MJKhaani/ShareCraft/blob/milestone-3-persistent-state/docs/DESKTOP.md) for prerequisites and limitations.
+Choose an existing private receive folder, configure visibility and history, and create or unlock the encrypted identity. Drop or choose files/folders, review the staged selection and recipient, then send. Text composition, editable device/network settings and a persistent theme are also available in this preview. Launch with `sharecraft-desktop -- PATH ...` to stage files after unlocking; subsequent launches forward to the existing desktop instance for that configuration root. No automatic send. Optional keychain unlock depends on the OS credential service. See the [desktop build guide](docs/DESKTOP.md) for prerequisites and limitations.
 
 ### Portable CLI
 
@@ -118,7 +117,7 @@ Completed batches are published in a unique `files` subdirectory; `.partial` mea
 
 ## Build and release
 
-The development branch now calls the reusable five-target GUI build and packaging workflow from seven-target core CI. Tags require all twelve target jobs and publish seven CLI binaries, five portable GUI archives and SHA256SUMS as a prerelease. Native app bundles/portable archives are implemented; signed installers and runtime validation are pending. No release tag has been created by this milestone.
+The main branch calls the reusable five-target GUI build and packaging workflow from seven-target core CI. Tags require all twelve target jobs and publish seven CLI binaries, five portable GUI archives and SHA256SUMS as a prerelease. Native app bundles/portable archives are implemented; signed installers and runtime validation are pending. No release tag has been created by this milestone.
 
 ## License and attribution
 

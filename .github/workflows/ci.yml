@@ -1,9 +1,10 @@
 name: CI and tagged release
 on:
   push:
-    branches: ['**']
+    branches: [main]
     tags: ['v*']
   pull_request:
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
