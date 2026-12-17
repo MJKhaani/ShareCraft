@@ -6,7 +6,7 @@
 - Added independent reference vectors, record boundary tests, signature tamper test and TCP roundtrip test.
 - Added push/PR/tag CI with native Linux, macOS, Windows and BSD VM jobs; tag release publishes only after successful jobs. Builds are CLI previews, not complete GUI installers.
 - No local Rust compiler or network available; initial CI passed Linux, Windows, macOS ARM64/x86-64, FreeBSD and OpenBSD; NetBSD failed before compilation because pkgin was absent. No runtime test against LANDrop. No claim of completed BSD support.
-- Preserved all seven supplied documents with audit amendments, plus evidence, REA progress and README under docs/detailed/. All ten uploaded blob hashes matched independently calculated local Git object hashes. Reference bundle excluded. The detailed historical import contains its pre-upload progress snapshot; this root file records current progress.
+- Imported the corrected project specifications and source evidence; reference bundle excluded. The current canonical documentation consolidates those specifications into docs/.
 - Next: confirm corrected NetBSD CI, commit Cargo.lock, persistent key storage, multi-interface discovery responder and peer cache, safe file staging and transfer tests, GPUI desktop and native adapters, avatars, optional WebRTC, release signing/packaging, real device differential tests. No mobile work.
 
 ## 2026-12-17 — CI repair
@@ -28,3 +28,6 @@
 - Receive payload staged as .partial in unique reserved wrapper and published as files by one same-directory rename after all bytes sync. No collision with earlier batches. Recovery inventory is read-only; never delete an active/possibly valid batch. Power-loss durability and hostile local filesystem races still not guaranteed.
 - Tests cover approval roundtrip, cancellation during blocked handshake, active-job limit, and staged publication. No local toolchain run; native CI pending for this commit. Updated README, security, and platform diagnostics.
 - Next: native credential integration and trusted-device settings, persistent redacted history, GPUI desktop shell and native packaging, automatic discovery refresh, interoperability tests, Cargo.lock and locked release builds.
+
+## Documentation consolidation
+- Kept one canonical specification per subject, with a single root progress record. Removed the obsolete analysis progress file and duplicate historical guide; retained reviewed protocol evidence, security requirements, desktop feature acceptance criteria and current diagnostic instructions. Source code and workflows unchanged.

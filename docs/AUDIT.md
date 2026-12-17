@@ -18,3 +18,8 @@ Reference: extracted LANDrop v2.7.2 Electron package, out/main/index.js (1895 li
 Reference package identifies SkyArc LLC and version 2.7.2, without license field. Public older source https://github.com/LANDrop/LANDrop lists BSD-3-Clause and temporary source closure; no basis to assert the extracted v2 bundle is MIT. No runtime proof of public server availability, interop, third-party license coverage or complete renderer behavior. GPUI and desktop adapters need native CI; BSD is a requirement, not a claim of support.
 
 Independent vectors: system libsodium crypto_kx client vector in src/lib.rs; Python hashlib BLAKE2b digest_size=16 on bytes 0..63 gives 59059895958b8a56277edb046df67166, SAS 395838. Rust tests remain unexecuted locally until CI.
+
+## Independent reference vectors and interoperability plan
+The system libsodium oracle used crypto_kx_seed_keypair with seeds bytes 0..31 and 32..63. Client receive key: 59f8af2a2061b2e35fd1cbfb708efd27a85c9924e6b83932e8a67c901a9998cb; client transmit key: 17821f6861b0f9ac897981c01cca46b711a0afd09010d3694895333903865af2. The independent BLAKE2b-128 vector and code are above. Vectors verify calculations, not original-client interoperability.
+
+Test two-way discovery, hidden mode, multiple interfaces, direct IP, pinned and unpinned keys, signed hellos, matching codes, text, zero-byte files, multiple files, Unicode names, malformed records, refusal, disconnect, exact sizes, collisions, traversal and symlink safety, and unsupported extensions against actual LANDrop v2.7.2 peers. Test WebRTC only when authorized. Native CLI, graphical runtime and installation tests are separate gates. Mobile is excluded.

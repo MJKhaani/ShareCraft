@@ -1,5 +1,0 @@
-# Reverse-engineering and implementation progress
-
-2026-12-17: main-process static audit completed for discovery, hello/crypto, framing, application messages, configuration, trust, signaling, REST client and IPC registration. Corrected seven supplied documents; reference bundle excluded. Independent hash and libsodium vectors generated. Detailed renderer behavior, service-side semantics, full differential testing, exact licensing and complete API coverage remain unverified. No percentage asserted.
-
-GitHub: https://github.com/MJKhaani/ShareCraft ; initial independent implementation commit 0486af7493a0c54abc36e03a23413349f8f715c3. CI and release workflows configured. CLI foundation only. Full GUI, persistent identity, complete discovery, file transfer, avatars, OS integration, WebRTC and mobile remain outstanding (mobile deferred). Rust toolchain and Git network unavailable locally. Detailed documents are delivered here; concise audited specs were committed via GitHub connector. Full detailed document upload is outstanding.

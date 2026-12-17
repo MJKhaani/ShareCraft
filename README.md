@@ -35,7 +35,7 @@ Compare the displayed verification codes over a separate trusted channel and typ
 
 Each accepted file batch is staged in a unique private directory inside the chosen existing download root. Completed content is published as the `files` subdirectory; `.partial` identifies an interrupted or active batch. No overwrites, no symlinks, no remote permissions restored. Directory trees supported for regular files; empty directories are not represented by v2. Up to 1024 files and 10 GiB per batch. Do not choose a shared writable destination. v2 has no final delivery receipt. Ctrl+C or a system crash can leave a partial batch; `recover-list DIR` lists candidates without deleting them. No native keychain, persistent trust, GUI, clipboard integration or WebRTC yet. No claim of interoperability until real LANDrop tests.
 
-See PROGRESS.md, PROJECT.md, docs/DIAGNOSTICS.md and [the corrected detailed specifications](docs/detailed/README.md). No original LANDrop executable, JavaScript, images or dependencies are distributed. LANDrop is a separate product by SkyArc LLC; no affiliation is implied.
+See PROGRESS.md, PROJECT.md, docs/DIAGNOSTICS.md and [the project documentation](docs/README.md). No original LANDrop executable, JavaScript, images or dependencies are distributed. LANDrop is a separate product by SkyArc LLC; no affiliation is implied.
 
 ## Managed background transfers
 
