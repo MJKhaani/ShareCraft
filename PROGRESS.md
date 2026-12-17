@@ -6,5 +6,5 @@
 - Added independent reference vectors, record boundary tests, signature tamper test and TCP roundtrip test.
 - Added push/PR/tag CI with native Linux, macOS, Windows and BSD VM jobs; tag release publishes only after successful jobs. Builds are CLI previews, not complete GUI installers.
 - No local Rust compiler or network available; CI status pending. No runtime test against LANDrop. No claim of completed BSD support.
-- Documentation here is a concise corrected specification; detailed original supplied documentation must be preserved/reconciled separately.
+- Preserved all seven supplied documents with audit amendments, plus evidence, REA progress and README under docs/detailed/. All ten uploaded blob hashes matched independently calculated local Git object hashes. Reference bundle excluded. The detailed historical import contains its pre-upload progress snapshot; this root file records current progress.
 - Next: resolve CI, commit Cargo.lock, persistent key storage, multi-interface discovery responder and peer cache, safe file staging and transfer tests, GPUI desktop and native adapters, avatars, optional WebRTC, release signing/packaging, real device differential tests. No mobile work.
