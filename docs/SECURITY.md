@@ -33,3 +33,6 @@ Notifications are opt-in, generic, rate-limited and coalesced. Only a closed rev
 
 ## Login and GNOME file-manager registration
 Login registration is explicit, per-user, removable, and only opens the normal setup/unlock flow. No credential storage changes or auto-approval. Nautilus uses separate selection arguments and a fixed shell-quoted executable, with local-folder and count checks; no eval or remote URI processing. Installers refuse unrelated entries and require user-controlled directories. No automatic persistence on ordinary installation.
+
+## Native registration manager
+Portable integrations are managed directly by Rust with bounded reads, ownership markers, refusal of symlinks/reparse points and atomic publication (no-clobber for new files). Windows uses native Shell Link COM and known-folder APIs; XDG uses explicit desktop entry escaping, and Nautilus uses only a fixed quoted executable with separate argv, resolved by Rust from the local folder URI. Existing managed entries from old scripts can be repaired or removed. No root/system registration, automatic login registration, default-association changes or transfer approval bypass. User-controlled integration directories are required; concurrent external modifications are outside the ownership check's guarantee. No Python/PowerShell subprocess for portable integration.

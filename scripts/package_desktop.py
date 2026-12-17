@@ -66,23 +66,19 @@ def package(target, binary, logo, output, version, icon=None, msix=None):
             shutil.copyfile(logo, folder / "sharecraft.png")
             scripts = Path(__file__).resolve().parent
             if target.startswith("windows-"):
-                shutil.copyfile(scripts / "sharecraft-sendto.ps1", folder / "sharecraft-sendto.ps1")
                 if msix is not None:
                     shutil.copyfile(msix, folder / "ShareCraft-x64.msix")
                     shutil.copyfile(scripts.parent / "windows/shell/install-msix.ps1", folder / "install-msix.ps1")
             else:
                 (folder / "sharecraft.desktop").write_text(DESKTOP_ENTRY, encoding="utf-8")
-                shutil.copyfile(scripts / "sharecraft-filemanager.py", folder / "sharecraft-filemanager.py")
             (folder / "README.txt").write_text(
                 "ShareCraft development preview\n"
                 "Run the included native executable. Choose a private receive directory and unlock or create an identity.\n"
                 "File paths passed to the executable are staged for explicit review; no automatic transfer.\n"
-                "Windows: legacy Explorer Send To via sharecraft-sendto.ps1 -Action Install.\n"
-                "Optional login launch: sharecraft-sendto.ps1 -Action Install -Destination Login; remove with -Action Remove -Destination Login.\n"
+                "Windows portable: use Settings > System integration for Send To, launcher and login registration.\n"
                 "The optional Windows 11 MSIX preview requires a trusted publisher signature before installation. See docs/DESKTOP.md.\n"
-                "Linux/BSD: run python3 sharecraft-filemanager.py install (optional --gnome or --kde) for desktop integration.\n"
-                "Optional login launch: python3 sharecraft-filemanager.py enable-login; remove with disable-login.\n"
-                "Use the corresponding Remove/uninstall action before moving the portable folder.\n"
+                "Linux/BSD: use Settings > System integration for launcher, GNOME, KDE and login registration.\n"
+                "Disable managed integrations before moving the portable folder. No Python or PowerShell required.\n"
                 "Native graphics and credential services may be required. No installer, signing or runtime certification.\n"
                 "Documentation: https://github.com/MJKhaani/ShareCraft/tree/main/docs\n",
                 encoding="utf-8",

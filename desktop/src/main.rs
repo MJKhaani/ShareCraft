@@ -5,6 +5,8 @@ mod instance;
 mod tray;
 mod notifications;
 mod native_open;
+mod integration;
+mod nautilus;
 use std::{cell::Cell,rc::Rc};
 use gpui::{App,Application,Bounds,ClickEvent,ClipboardItem,Context,Div,IntoElement,PathPromptOptions,Render,SharedString,Window,WindowBounds,WindowOptions,div,prelude::*,px,rgb,size};
 use runtime::Runtime;
@@ -53,6 +55,7 @@ struct Desktop{
     name_draft:String,listen_draft:String,name_focus:FocusHandle,listen_focus:FocusHandle,
     tray_ready:bool,close_policy:Rc<Cell<bool>>,
     notifier:notifications::Notifier,
+    integration:integration::Controller,
 }
 impl Desktop{
     fn new(rt:Runtime,close_policy:Rc<Cell<bool>>,cx:&mut Context<Self>)->Self{
@@ -66,9 +69,10 @@ impl Desktop{
         let dark=rt.settings.dark_theme;
         let notifier=notifications::Notifier::new(rt.settings.native_notifications);
         let name_draft=rt.settings.device_name.clone();let listen_draft=rt.settings.listen.to_string();
-        Self{rt,page:Page::Devices,dark,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Vec::new(),draft:String::new(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier}
+        Self{rt,page:Page::Devices,dark,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Vec::new(),draft:String::new(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,integration:integration::Controller::new()}
     }
     fn tick(&mut self){
+        self.integration.poll();
         self.poll_scan();
         if self.auto_scan&&self.page==Page::Devices&&self.scan.is_none()&&Instant::now()>=self.next_scan{self.refresh();}
         let snapshots=self.rt.manager.snapshots();
@@ -339,6 +343,29 @@ impl Desktop{
         }
         body
     }
+    fn system_integration(&self,c:Colors,cx:&mut Context<Self>)->Div{
+        let mut section=panel(c).child("System integration")
+            .child(subtitle(integration::platform_note(),c))
+            .child(subtitle(self.integration.message.clone(),c));
+        for row in &self.integration.rows{
+            let kind=row.kind;
+            let state=row.state;
+            let mut item=div().flex().flex_col().gap_2().child(kind.label()).child(subtitle(state.label(),c));
+            if !self.integration.busy(){
+                if matches!(state,integration::State::Disabled|integration::State::Repair){
+                    item=item.child(button(format!("integration-enable-{}",kind.id()),if state==integration::State::Repair{"Repair"}else{"Enable"},c,false,cx.listener(move|this,_,_,cx|{this.integration.request(Some((kind,integration::Change::Enable)));cx.notify();})));
+                }
+                if matches!(state,integration::State::Enabled|integration::State::Repair){
+                    item=item.child(button(format!("integration-disable-{}",kind.id()),"Disable",c,false,cx.listener(move|this,_,_,cx|{this.integration.request(Some((kind,integration::Change::Disable)));cx.notify();})));
+                }
+            }
+            section=section.child(item);
+        }
+        if !self.integration.busy(){
+            section=section.child(button("integration-refresh","Refresh registration status",c,false,cx.listener(|this,_,_,cx|{this.integration.request(None);cx.notify();})));
+        }
+        section.child(subtitle("Per-user registration only. Login opens the normal unlock screen; no transfer is sent automatically.",c))
+    }
     fn settings(&self,c:Colors,cx:&mut Context<Self>)->Div{
         let s=&self.rt.settings;
         let mut body=div().flex().flex_col().gap_3().child(title("Settings"))
@@ -354,6 +381,7 @@ impl Desktop{
                 .child(button("root","Choose receive directory",c,false,cx.listener(|this,_,_,cx|{this.choose_root(cx);cx.notify();}))))
             .child(panel(c).child("Privacy")
                 .child(button("history-setting",if s.retain_history{"Disable history on next launch"}else{"Enable history on next launch"},c,false,cx.listener(|this,_,_,cx|{let mut s=this.rt.settings.clone();s.retain_history=!s.retain_history;this.save(s);cx.notify();}))))
+            .child(self.system_integration(c,cx))
             .child(panel(c).child("Background and system tray")
                 .child(subtitle(if self.tray_ready{"Native tray registered. Closing can minimize the window while the unlocked receiver stays active."}else{"Tray unavailable; closing exits normally. Use the ordinary minimize control."},c))
                 .child(button("background-close",if s.background_on_close{"Keep running on close: On"}else{"Keep running on close: Off"},c,false,cx.listener(|this,_,_,cx|{
@@ -795,11 +823,24 @@ impl Render for Launch{
     }
 }
 fn main(){
-    let paths=match launch_args::parse(std::env::args_os().skip(1),std::env::current_dir()){
-        Ok(launch_args::Action::Help)=>{println!("ShareCraft Desktop\nUsage: sharecraft-desktop [--] [PATH ...]\nPaths are staged for review; never sent automatically.");return;}
-        Ok(launch_args::Action::Version)=>{println!("sharecraft-desktop {}",env!("CARGO_PKG_VERSION"));return;}
-        Ok(launch_args::Action::Open(paths))=>paths,
-        Err(e)=>{eprintln!("ShareCraft Desktop: {e}");std::process::exit(2);}
+    let args:Vec<_>=std::env::args_os().skip(1).collect();
+    if args.first().is_some_and(|arg|arg=="--integration"){
+        if let Err(e)=integration::cli(&args[1..]){eprintln!("ShareCraft integration: {e}");std::process::exit(2);}
+        return;
+    }
+    let paths=if args.first().is_some_and(|arg|arg=="--nautilus-selection"){
+        match std::env::var("NAUTILUS_SCRIPT_CURRENT_URI").map_err(std::io::Error::other)
+            .and_then(|uri|nautilus::resolve(&uri,args[1..].to_vec())){
+            Ok(paths)=>paths,
+            Err(e)=>{eprintln!("ShareCraft native selection: {e}");std::process::exit(2);}
+        }
+    }else{
+        match launch_args::parse(args,std::env::current_dir()){
+            Ok(launch_args::Action::Help)=>{println!("ShareCraft Desktop\nUsage: sharecraft-desktop [--] [PATH ...]\n  --integration status | enable KIND | disable KIND\nPaths are staged for review; never sent automatically.");return;}
+            Ok(launch_args::Action::Version)=>{println!("sharecraft-desktop {}",env!("CARGO_PKG_VERSION"));return;}
+            Ok(launch_args::Action::Open(paths))=>paths,
+            Err(e)=>{eprintln!("ShareCraft Desktop: {e}");std::process::exit(2);}
+        }
     };
     let primary=match sharecraft::state::config_root().and_then(|root|instance::start(&root,&paths)){
         Ok(instance::Start::Forwarded)=>{println!("Launch request queued in running ShareCraft instance; review before sending.");return;}

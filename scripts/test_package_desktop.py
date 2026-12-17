@@ -31,13 +31,13 @@ class PackageTests(unittest.TestCase):
                     elif target.startswith("windows"):
                         with zipfile.ZipFile(out) as archive:
                             self.assertEqual(archive.read("ShareCraft/sharecraft-desktop.exe"), binary.read_bytes())
-                            self.assertIn("ShareCraft/sharecraft-sendto.ps1", archive.namelist())
+                            self.assertNotIn("ShareCraft/sharecraft-sendto.ps1", archive.namelist())
                     else:
                         with tarfile.open(out) as archive:
                             self.assertIn(b"Exec=sharecraft-desktop -- %F", archive.extractfile("ShareCraft/sharecraft.desktop").read())
                             self.assertEqual(archive.getmember("ShareCraft/sharecraft-desktop").mode, 0o755)
                             self.assertEqual(archive.getmember("ShareCraft/sharecraft.desktop").mode, 0o644)
-                            self.assertTrue(archive.getmember("ShareCraft/sharecraft-filemanager.py").isfile())
+                            self.assertNotIn("ShareCraft/sharecraft-filemanager.py", archive.getnames())
     def test_windows_msix_included(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

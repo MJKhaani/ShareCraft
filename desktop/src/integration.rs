@@ -1,0 +1,140 @@
+//! Native per-user registration. Actual OS artifacts determine status.
+use std::{fs,io::{self,Read,Write},path::{Path,PathBuf},sync::mpsc,thread,ffi::OsString};
+#[cfg(any(target_os="linux",target_os="freebsd"))]
+mod unix;
+#[cfg(windows)]
+mod win;
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Kind{Launcher,Gnome,Kde,SendTo,Login}
+impl Kind{
+    pub fn id(self)->&'static str{match self{Self::Launcher=>"launcher",Self::Gnome=>"gnome",Self::Kde=>"kde",Self::SendTo=>"send-to",Self::Login=>"login"}}
+    pub fn label(self)->&'static str{match self{Self::Launcher=>"Application launcher",Self::Gnome=>"GNOME Files (Nautilus Scripts)",Self::Kde=>"KDE Dolphin (service menu)",Self::SendTo=>"Explorer Send To (legacy)",Self::Login=>"Launch at login"}}
+    pub fn parse(value:&str)->Option<Self>{[Self::Launcher,Self::Gnome,Self::Kde,Self::SendTo,Self::Login].into_iter().find(|k|k.id()==value)}
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum State{Disabled,Enabled,Repair,Conflict,Unavailable}
+impl State{
+    pub fn label(self)->&'static str{match self{Self::Disabled=>"Not registered",Self::Enabled=>"Registered",Self::Repair=>"Registered; repair recommended",Self::Conflict=>"Unmanaged entry; left untouched",Self::Unavailable=>"Unavailable or inaccessible"}}
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Change{Enable,Disable}
+#[derive(Clone,Copy,Debug)]
+pub struct Row{pub kind:Kind,pub state:State}
+pub fn kinds()->&'static [Kind]{
+    #[cfg(any(target_os="linux",target_os="freebsd"))]{&[Kind::Launcher,Kind::Gnome,Kind::Kde,Kind::Login]}
+    #[cfg(windows)]{if win::portable(){&[Kind::Launcher,Kind::SendTo,Kind::Login]}else{&[]}}
+    #[cfg(not(any(target_os="linux",target_os="freebsd",windows)))]{&[]}
+}
+pub fn platform_note()->&'static str{
+    #[cfg(any(target_os="linux",target_os="freebsd"))]{
+        let desktop=std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().to_ascii_lowercase();
+        if desktop.contains("gnome"){return "GNOME detected; Nautilus Scripts integration recommended.";}
+        if desktop.contains("kde")||desktop.contains("plasma"){return "KDE detected; Dolphin service menu recommended.";}
+        "Choose the integration for your file manager; availability depends on your desktop session."
+    }
+    #[cfg(windows)]{
+        if win::portable(){"Portable Windows: manage per-user shortcuts. Install the signed MSIX for the modern Windows 11 menu."}
+        else{"Packaged Windows: primary context-menu registration is managed by MSIX. Portable shortcuts are not created from this package."}
+    }
+    #[cfg(target_os="macos")]{"Finder document-open registration is supplied by ShareCraft.app. Share Extension and Login Items are pending."}
+    #[cfg(not(any(target_os="linux",target_os="freebsd",target_os="macos",windows)))]{"Native registration unavailable on this target."}
+}
+fn invalid(message:&str)->io::Error{io::Error::new(io::ErrorKind::InvalidData,message)}
+fn executable()->io::Result<PathBuf>{
+    let path=std::env::current_exe()?;
+    if !path.is_absolute()||!path.is_file(){return Err(invalid("current executable unavailable"));}
+    Ok(path)
+}
+#[cfg(any(target_os="linux",target_os="freebsd",windows))]
+fn read_entry(path:&Path)->io::Result<Option<Vec<u8>>>{
+    let m=match fs::symlink_metadata(path){
+        Ok(m)=>m,Err(e) if e.kind()==io::ErrorKind::NotFound=>return Ok(None),Err(e)=>return Err(e),
+    };
+    #[cfg(windows)]{
+        use std::os::windows::fs::MetadataExt;
+        if m.file_attributes()&0x400!=0{return Err(invalid("refusing reparse-point integration entry"));}
+    }
+    if !m.is_file()||m.file_type().is_symlink()||m.len()>65536{return Err(invalid("refusing unexpected integration entry"));}
+    let mut bytes=Vec::new();fs::File::open(path)?.take(65537).read_to_end(&mut bytes)?;
+    if bytes.len()>65536{return Err(invalid("integration entry too large"));}
+    Ok(Some(bytes))
+}
+#[cfg(any(target_os="linux",target_os="freebsd",windows))]
+fn publish(path:&Path,bytes:&[u8],mode:u32,replace:bool)->io::Result<()>{
+    let parent=path.parent().ok_or_else(||invalid("integration parent unavailable"))?;
+    fs::create_dir_all(parent)?;
+    let mut temp=tempfile::NamedTempFile::new_in(parent)?;
+    temp.write_all(bytes)?;
+    #[cfg(unix)]{
+        use std::os::unix::fs::PermissionsExt;
+        temp.as_file().set_permissions(fs::Permissions::from_mode(mode))?;
+    }
+    #[cfg(not(unix))]let _=mode;
+    temp.as_file().sync_all()?;
+    if replace{temp.persist(path).map_err(|e|e.error)?;}
+    else{temp.persist_noclobber(path).map_err(|e|e.error)?;}
+    Ok(())
+}
+fn inspect(kind:Kind,exe:&Path)->State{
+    #[cfg(any(target_os="linux",target_os="freebsd"))]{unix::inspect(kind,exe).unwrap_or(State::Unavailable)}
+    #[cfg(windows)]{win::inspect(kind,exe).unwrap_or(State::Unavailable)}
+    #[cfg(not(any(target_os="linux",target_os="freebsd",windows)))]{let _=(kind,exe);State::Unavailable}
+}
+fn apply(kind:Kind,change:Change,exe:&Path)->io::Result<()>{
+    if !kinds().contains(&kind){return Err(invalid("integration not available for this installation"));}
+    #[cfg(any(target_os="linux",target_os="freebsd"))]{unix::apply(kind,change,exe)}
+    #[cfg(windows)]{win::apply(kind,change,exe)}
+    #[cfg(not(any(target_os="linux",target_os="freebsd",windows)))]{let _=(change,exe);Err(invalid("integration unavailable"))}
+}
+fn status(exe:&Path)->Vec<Row>{kinds().iter().copied().map(|kind|Row{kind,state:inspect(kind,exe)}).collect()}
+struct Report{rows:Vec<Row>,message:Option<String>}
+pub struct Controller{pub rows:Vec<Row>,pending:Option<mpsc::Receiver<Report>>,pub message:String}
+impl Controller{
+    pub fn new()->Self{
+        let mut controller=Self{rows:Vec::new(),pending:None,message:String::new()};
+        controller.request(None);controller
+    }
+    pub fn busy(&self)->bool{self.pending.is_some()}
+    pub fn request(&mut self,change:Option<(Kind,Change)>){
+        if self.busy(){return;}
+        let (tx,rx)=mpsc::sync_channel(1);
+        match thread::Builder::new().name("system-integration".into()).spawn(move||{
+            let report=match executable(){
+                Ok(exe)=>{
+                    let message=change.map(|(kind,action)|match apply(kind,action,&exe){
+                        Ok(())=>format!("{}: registration updated.",kind.label()),
+                        Err(e)=>format!("{}: registration failed ({:?}). Check permissions or conflicting entries.",kind.label(),e.kind()),
+                    });
+                    Report{rows:status(&exe),message}
+                }
+                Err(_)=>Report{rows:Vec::new(),message:Some("Current executable unavailable.".into())},
+            };
+            let _=tx.send(report);
+        }){
+            Ok(_)=>{self.pending=Some(rx);self.message="Checking system registration…".into();}
+            Err(_)=>self.message="Integration worker could not start.".into(),
+        }
+    }
+    pub fn poll(&mut self){
+        let Some(rx)=self.pending.as_ref()else{return;};
+        match rx.try_recv(){
+            Ok(report)=>{self.rows=report.rows;self.message=report.message.unwrap_or_else(||"Registration status refreshed.".into());self.pending=None;}
+            Err(mpsc::TryRecvError::Disconnected)=>{self.pending=None;self.message="Integration worker stopped.".into();}
+            Err(mpsc::TryRecvError::Empty)=>{}
+        }
+    }
+}
+// Headless registration never starts the receiver or unlocks an identity.
+pub fn cli(args:&[OsString])->io::Result<()>{
+    let exe=executable()?;
+    if args.len()==1&&args[0]=="status"{
+        println!("{}",platform_note());
+        for row in status(&exe){println!("{}: {}",row.kind.id(),row.state.label());}
+        return Ok(());
+    }
+    if args.len()!=2{return Err(invalid("usage: --integration status | enable KIND | disable KIND"));}
+    let change=match args[0].to_str(){Some("enable")=>Change::Enable,Some("disable")=>Change::Disable,_=>return Err(invalid("unknown integration action"))};
+    let kind=args[1].to_str().and_then(Kind::parse).ok_or_else(||invalid("unknown integration kind"))?;
+    apply(kind,change,&exe)?;
+    println!("{}: {}",kind.id(),inspect(kind,&exe).label());Ok(())
+}

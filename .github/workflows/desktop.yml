@@ -33,8 +33,6 @@ jobs:
         if: runner.os != 'Windows'
       - run: python scripts/test_package_desktop.py
         if: runner.os == 'Windows'
-      - run: python3 scripts/test_filemanager.py
-        if: runner.os != 'Windows'
       - name: Build and validate Windows 11 Explorer MSIX
         if: runner.os == 'Windows'
         shell: pwsh
@@ -81,7 +79,6 @@ jobs:
             cargo test --release --manifest-path desktop/Cargo.toml --bin sharecraft-desktop
             cargo build --manifest-path desktop/Cargo.toml --release
             python3 scripts/test_package_desktop.py
-            python3 scripts/test_filemanager.py
             python3 scripts/package_desktop.py --target freebsd-x86_64 --binary desktop/target/release/sharecraft-desktop
       - uses: actions/upload-artifact@v4
         with:
