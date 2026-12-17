@@ -36,3 +36,5 @@ Milestone 19 adds optional local source preflight, human-readable byte progress,
 Milestone 20 adds an eight-job session-only FIFO outgoing queue with recipient pinning, pause/resume of dispatch, removal, cancel-all and generic tray counts. Four shared active slots remain. Persistent scheduling, byte-offset resume and automatic network-transfer retries remain outstanding.
 
 Milestone 21 adds complete paginated incoming file review, per-file size and receive-root display, live approval countdown and deadline enforcement in the core, plus managed CLI `review ID`. This does not introduce new wire capabilities, automatic acceptance, or final file-delivery receipts. WebRTC remains deferred pending authorized signaling and interoperability testing.
+
+Milestone 22 adds native reveal of completed receive directories, background-scanned and paginated read-only batch inventory, explicit truncation indication, and CLI `batch-list DIR`. Partial-file resume and automated cleanup are not implemented.

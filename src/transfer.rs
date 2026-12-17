@@ -306,3 +306,96 @@ pub fn incomplete_batches(root: &Path) -> io::Result<Vec<PathBuf>> {
     out.sort();
     Ok(out)
 }
+
+/// Read-only filesystem inventory. A partial batch can be active or abandoned;
+/// a published directory indicates the staging rename happened, not integrity
+/// verification of files currently on disk.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum BatchStatus { Published, IncompleteOrActive }
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct Batch { pub directory:PathBuf, pub status:BatchStatus }
+#[derive(Debug)]
+pub struct BatchInventory { pub batches:Vec<Batch>, pub scanned:usize, pub limited:bool }
+const INVENTORY_SCAN_LIMIT:usize=8192;
+const INVENTORY_BATCH_LIMIT:usize=256;
+fn real_directory(path:&Path)->io::Result<bool>{
+    match fs::symlink_metadata(path){
+        Ok(m)=>Ok(m.is_dir()&&safe_local(&m)),
+        Err(e) if e.kind()==io::ErrorKind::NotFound=>Ok(false),
+        Err(e)=>Err(e),
+    }
+}
+fn absent(path:&Path)->io::Result<bool>{
+    match fs::symlink_metadata(path){
+        Ok(_)=>Ok(false),
+        Err(e) if e.kind()==io::ErrorKind::NotFound=>Ok(true),
+        Err(e)=>Err(e),
+    }
+}
+fn batch_status(root:&Path,directory:&Path)->io::Result<Option<BatchStatus>>{
+    if directory.parent()!=Some(root)||!directory.file_name().and_then(|n|n.to_str()).is_some_and(|n|n.starts_with("ShareCraft-transfer-")&&n.len()>"ShareCraft-transfer-".len()){
+        return Ok(None);
+    }
+    if !real_directory(directory)?{return Ok(None);}
+    let files=directory.join("files");let partial=directory.join(".partial");
+    if real_directory(&files)?&&absent(&partial)?{Ok(Some(BatchStatus::Published))}
+    else if real_directory(&partial)?&&absent(&files)?{Ok(Some(BatchStatus::IncompleteOrActive))}
+    else{Ok(None)}
+}
+pub fn batch_inventory(root:&Path)->io::Result<BatchInventory>{
+    if !real_directory(root)?{return Err(invalid("invalid inventory root"));}
+    let root=fs::canonicalize(root)?;
+    let mut result=BatchInventory{batches:Vec::new(),scanned:0,limited:false};
+    for entry in fs::read_dir(&root)?{
+        if result.scanned>=INVENTORY_SCAN_LIMIT{result.limited=true;break;}
+        result.scanned+=1;
+        let directory=entry?.path();
+        if let Some(status)=batch_status(&root,&directory)?{
+            if result.batches.len()>=INVENTORY_BATCH_LIMIT{result.limited=true;break;}
+            result.batches.push(Batch{directory,status});
+        }
+    }
+    result.batches.sort_by(|a,b|a.directory.cmp(&b.directory));Ok(result)
+}
+/// Recheck a previously reported native directory before a user requests
+/// file-manager reveal. Never derive the target from a peer's display text.
+/// Assumes the receive root is user-controlled; not a filesystem race sandbox.
+pub fn checked_batch_directory(root:&Path,directory:&Path,expected:BatchStatus)->io::Result<PathBuf>{
+    if !root.is_absolute()||!real_directory(root)?{return Err(invalid("invalid receive root"));}
+    if batch_status(root,directory)?!=Some(expected){return Err(invalid("batch is no longer available in the expected state"));}
+    Ok(match expected{BatchStatus::Published=>directory.join("files"),BatchStatus::IncompleteOrActive=>directory.to_path_buf()})
+}
+#[cfg(test)]
+mod inventory_tests{
+    use super::*;
+    #[test]fn inventory_distinguishes_published_and_partial(){
+        let tmp=tempfile::tempdir().unwrap();let root=fs::canonicalize(tmp.path()).unwrap();
+        let done=root.join("ShareCraft-transfer-done");let pending=root.join("ShareCraft-transfer-pending");
+        fs::create_dir_all(done.join("files")).unwrap();fs::create_dir_all(pending.join(".partial")).unwrap();
+        let ambiguous=root.join("ShareCraft-transfer-ambiguous");
+        fs::create_dir_all(ambiguous.join("files")).unwrap();fs::create_dir_all(ambiguous.join(".partial")).unwrap();
+        fs::create_dir_all(root.join("other/files")).unwrap();
+        let inventory=batch_inventory(&root).unwrap();
+        assert_eq!(inventory.batches,vec![Batch{directory:done.clone(),status:BatchStatus::Published},Batch{directory:pending.clone(),status:BatchStatus::IncompleteOrActive}]);
+        assert!(!inventory.limited);
+        assert_eq!(checked_batch_directory(&root,&done,BatchStatus::Published).unwrap(),done.join("files"));
+        assert!(checked_batch_directory(&root,&pending,BatchStatus::Published).is_err());
+        assert!(checked_batch_directory(&root,&root.join("other"),BatchStatus::Published).is_err());
+        assert!(pending.join(".partial").exists());
+    }
+    #[cfg(unix)]
+    #[test]fn refuses_symlink_targets(){
+        let tmp=tempfile::tempdir().unwrap();let root=fs::canonicalize(tmp.path()).unwrap();
+        let outside=tempfile::tempdir().unwrap();
+        let batch=root.join("ShareCraft-transfer-link");fs::create_dir(&batch).unwrap();
+        std::os::unix::fs::symlink(outside.path(),batch.join("files")).unwrap();
+        assert!(batch_inventory(&root).unwrap().batches.is_empty());
+        assert!(checked_batch_directory(&root,&batch,BatchStatus::Published).is_err());
+    }
+    #[test]fn inventory_cap_is_explicit(){
+        let tmp=tempfile::tempdir().unwrap();
+        for i in 0..=INVENTORY_BATCH_LIMIT{fs::create_dir_all(tmp.path().join(format!("ShareCraft-transfer-{i}")).join("files")).unwrap();}
+        let result=batch_inventory(tmp.path()).unwrap();
+        assert_eq!(result.batches.len(),INVENTORY_BATCH_LIMIT);assert!(result.limited);
+    }
+}

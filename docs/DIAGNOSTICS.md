@@ -73,3 +73,6 @@ Check Transfers > Queued for pause state, recipient and removal controls. A queu
 
 ### Approval review
 Use Transfers > Needs review, or managed CLI `review ID`, before accepting. The countdown uses the core's existing 90-second approval timeout. An expired or already-submitted prompt is no longer actionable. Review pages do not renew the deadline. If a peer disconnects, the worker may leave the prompt and report a failed job; inspect the current transfer state. No offered filenames or key material are added to diagnostic logs.
+
+### Published and incomplete batch inventory
+Diagnostics > Received batches refreshes a read-only, bounded inventory off the GUI thread. Published indicates a recognized batch wrapper with `files` and no `.partial`; incomplete/active indicates `.partial` and no `files`. Both-present, symlink/reparse, unrelated and malformed entries are excluded. A published structure does not prove current integrity or historic transfer origin. A limited scan is not exhaustive and is not sorted by recency. Recheck state when revealing a directory; refresh if it changed. CLI `batch-list DIR` provides the same bounded inventory. Never automatically remove partial batches or treat an active partial as abandoned. No batch paths are added to persisted diagnostics.

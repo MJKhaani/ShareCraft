@@ -12,6 +12,7 @@ mod selection;
 mod rates;
 mod preflight;
 mod send_queue;
+mod recovery;
 use text_edit::Editor;
 use selection::Selection;
 use std::{cell::Cell,rc::Rc};
@@ -74,6 +75,7 @@ struct Desktop{
     rates:rates::Rates,preflight:preflight::Preflight,transfer_filter:TransferFilter,
     send_queue:send_queue::Queue,
     review_pages:HashMap<u64,usize>,
+    recovery:recovery::Recovery,
 }
 impl Desktop{
     fn new(rt:Runtime,close_policy:Rc<Cell<bool>>,cx:&mut Context<Self>)->Self{
@@ -87,11 +89,12 @@ impl Desktop{
         let dark=rt.settings.dark_theme;
         let notifier=notifications::Notifier::new(rt.settings.native_notifications);
         let name_draft=Editor::new(rt.settings.device_name.clone());let listen_draft=Editor::new(rt.settings.listen.to_string());
-        Self{rt,page:Page::Devices,dark,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default(),review_pages:HashMap::new()}
+        Self{rt,page:Page::Devices,dark,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default(),review_pages:HashMap::new(),recovery:recovery::Recovery::default()}
     }
     fn tick(&mut self){
         self.integration.poll();
         self.preflight.poll();
+        self.recovery.poll();
         self.dispatch_queue();
         self.poll_scan();
         if self.auto_scan&&self.page==Page::Devices&&self.scan.is_none()&&Instant::now()>=self.next_scan{self.refresh();}
@@ -475,6 +478,18 @@ impl Desktop{
                 card=card.child(subtitle(result,c)).child(button(format!("copy-{id}"),"Copy received text",c,false,cx.listener(move|this,_,_,cx|{cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));this.notice="Received text copied.".into();cx.notify();})));
             }else{card=card.child(subtitle(result,c));}
         }
+        if let Some(path)=self.rt.manager.received_directory(id){
+            card=card.child(button(format!("reveal-received-{id}"),"Show received folder in file manager",c,false,cx.listener(move|this,_,_,cx|{
+                use sharecraft::transfer::{checked_batch_directory,BatchStatus};
+                let result=path.parent().ok_or_else(||std::io::Error::other("received folder unavailable"))
+                    .and_then(|batch|checked_batch_directory(&this.rt.root,batch,BatchStatus::Published));
+                match result{
+                    Ok(target) if target==path=>{cx.reveal_path(&target);this.notice="File manager reveal requested.".into();}
+                    _=>this.notice="Received folder is no longer available or safe to reveal.".into(),
+                }
+                cx.notify();
+            })));
+        }
         if s.verified&&s.peer_id.as_ref().is_some_and(|k|!self.rt.settings.trusted_devices.contains_key(k)){
             card=card.child(button(format!("remember-{id}"),"Remember verified device",c,false,cx.listener(move|this,_,_,cx|{
                 let mut next=this.rt.settings.clone();
@@ -619,6 +634,47 @@ impl Desktop{
         }
         body
     }
+    fn recovery_panel(&self,c:Colors,cx:&mut Context<Self>)->Div{
+        use sharecraft::transfer::BatchStatus;
+        let mut section=panel(c).child("Received batches")
+            .child(subtitle("Read-only inventory of published and incomplete/active batches in the current receive root. Nothing is deleted.",c));
+        if self.recovery.busy(){return section.child(subtitle("Inspecting local directory…",c));}
+        section=section.child(button("recovery","Refresh received batches",c,false,cx.listener(|this,_,_,cx|{
+            let result=this.recovery.refresh(this.rt.root.clone());
+            this.report(result,"Inspecting local receive directory.");cx.notify();
+        })));
+        if let Some(result)=self.recovery.result.as_ref(){
+            match result{
+                Err(kind)=>section=section.child(subtitle(format!("Inventory failed ({kind})."),c)),
+                Ok(inventory)=>{
+                    let published=inventory.batches.iter().filter(|b|b.status==BatchStatus::Published).count();
+                    section=section.child(subtitle(format!("{published} published · {} incomplete or active · {} entries scanned",inventory.batches.len()-published,inventory.scanned),c));
+                    if inventory.limited{section=section.child(subtitle("Inventory limit reached; results are not exhaustive.",c));}
+                    if inventory.batches.is_empty(){section=section.child(subtitle("No recognized batches found.",c));}
+                    for (index,batch) in self.recovery.visible().iter().enumerate(){
+                        let directory=batch.directory.clone();let expected=batch.status;
+                        section=section.child(div().flex().items_center().justify_between().gap_2()
+                            .child(div().flex_1().min_w_0().flex().flex_col().gap_1()
+                                .child(format!("{:?}",directory.file_name().unwrap_or_default()))
+                                .child(subtitle(match expected{BatchStatus::Published=>"Published",BatchStatus::IncompleteOrActive=>"Incomplete or active — do not delete"},c)))
+                            .child(button(format!("reveal-batch-{index}"),"Show in file manager",c,false,cx.listener(move|this,_,_,cx|{
+                                match sharecraft::transfer::checked_batch_directory(&this.rt.root,&directory,expected){
+                                    Ok(target)=>{cx.reveal_path(&target);this.notice="File manager reveal requested.".into();}
+                                    Err(e)=>this.notice=format!("Batch changed or cannot be revealed ({}). Refresh inventory.",e.kind()),
+                                }cx.notify();
+                            }))));
+                    }
+                    if self.recovery.page_count()>1{
+                        section=section.child(div().flex().items_center().gap_2()
+                            .child(button("previous-batch","Previous",c,false,cx.listener(|this,_,_,cx|{this.recovery.previous();cx.notify();})))
+                            .child(subtitle(format!("Page {} of {}",self.recovery.page()+1,self.recovery.page_count()),c))
+                            .child(button("next-batch","Next",c,false,cx.listener(|this,_,_,cx|{this.recovery.next();cx.notify();}))));
+                    }
+                }
+            }
+        }
+        section
+    }
     fn diagnostics(&self,c:Colors,cx:&mut Context<Self>)->Div{
         div().flex().flex_col().gap_3().child(title("Diagnostics"))
             .child(panel(c).child(format!("ShareCraft Desktop {} · {} {}",env!("CARGO_PKG_VERSION"),std::env::consts::OS,std::env::consts::ARCH))
@@ -630,10 +686,8 @@ impl Desktop{
                 .child(button("copy-id","Copy own public key",c,false,cx.listener(|this,_,_,cx|{cx.write_to_clipboard(ClipboardItem::new_string(this.rt.manager.public_id()));this.notice="Public key copied.".into();cx.notify();}))))
             .child(panel(c).child("Local data")
                 .child(subtitle(format!("Current receive root: {}",self.rt.root.display()),c))
-                .child(subtitle(format!("Settings: {}",self.rt.settings_path.display()),c))
-                .child(button("recovery","Inspect incomplete batches",c,false,cx.listener(|this,_,_,cx|{
-                    this.notice=match sharecraft::transfer::incomplete_batches(&this.rt.root){Ok(p)=>format!("{} incomplete or active batch(es). No files deleted.",p.len()),Err(e)=>format!("Recovery inventory failed: {e}")};cx.notify();
-                }))))
+                .child(subtitle(format!("Settings: {}",self.rt.settings_path.display()),c)))
+            .child(self.recovery_panel(c,cx))
             .child(panel(c).child("Redacted diagnostic log")
                 .child(subtitle("Last 100 recognized event records; excludes file names, text, keys and verification codes.",c))
                 .child(button("copy-log","Copy diagnostic log",c,false,cx.listener(|this,_,_,cx|{match diagnostics::tail(){Ok(log)=>{cx.write_to_clipboard(ClipboardItem::new_string(log));this.notice="Redacted diagnostic log copied.".into();}Err(e)=>this.notice=format!("Could not read diagnostic log: {}",e.kind())}cx.notify();}))))

@@ -137,3 +137,6 @@ Explicitly queue file selections or text messages for the selected recipient. Up
 
 ### Incoming transfer review
 Inspect the complete offered file list, individual file sizes, destination and remaining decision time before accepting. The graphical review is paginated. Managed CLI users can use `review ID` during the live approval prompt. No files are staged before acceptance.
+
+### Received files and recovery
+Completed incoming file transfers have a native file-manager reveal action. Diagnostics > Received batches provides a bounded, read-only inventory of published and incomplete/active batches, including batches from previous sessions. The CLI also offers `batch-list DIR`. Nothing is automatically deleted, recovered, or opened.

@@ -227,6 +227,10 @@ fn main() {
         Some("history")=>history_command(&args[2..]),
         Some("start") if args.len()==2=>start_saved(),
         Some("manage") if args.len()==4=>manage(&args[2],Path::new(&args[3]),true),
+        Some("batch-list") if args.len()==3=>transfer::batch_inventory(Path::new(&args[2])).map(|inventory|{
+            for batch in inventory.batches{println!("{:?} · {:?}",batch.status,batch.directory);}
+            if inventory.limited{println!("Inventory limit reached; results are not exhaustive.");}
+        }),
         Some("recover-list") if args.len()==3=>transfer::incomplete_batches(Path::new(&args[2])).map(|paths|{for p in paths{println!("{}",p.display());}}),
         Some("identity-init")=>init_identity(),
         Some("identity-show")=>key().map(|k|println!("{}",public_id(&k))),
@@ -238,7 +242,7 @@ fn main() {
         Some("serve") if args.len()==4=>receive(&args[2],Some(Path::new(&args[3])),true,true),
         Some("serve-hidden") if args.len()==4=>receive(&args[2],Some(Path::new(&args[3])),true,false),
         Some("--version")=>{println!("{}",env!("CARGO_PKG_VERSION"));Ok(())},
-        _=>{eprintln!("Usage: sharecraft doctor | settings | history | start | manage IP:PORT DIR | recover-list DIR | identity-init | identity-show | probe | receive-text IP:PORT | receive IP:PORT DIR | serve IP:PORT DIR | serve-hidden IP:PORT DIR | send-text IP:PORT PEER_ID TEXT | send-files IP:PORT PEER_ID PATH... | --version"); Err(io::Error::other("invalid arguments"))}
+        _=>{eprintln!("Usage: sharecraft doctor | settings | history | start | manage IP:PORT DIR | recover-list DIR | batch-list DIR | identity-init | identity-show | probe | receive-text IP:PORT | receive IP:PORT DIR | serve IP:PORT DIR | serve-hidden IP:PORT DIR | send-text IP:PORT PEER_ID TEXT | send-files IP:PORT PEER_ID PATH... | --version"); Err(io::Error::other("invalid arguments"))}
     };
     if let Err(e)=result { log("operation failed; inspect console error"); eprintln!("ShareCraft: {e}"); std::process::exit(1); }
 }

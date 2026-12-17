@@ -43,7 +43,7 @@ pub struct ApprovalPrompt {
     pub files: Option<Arc<[transfer::FileInfo]>>,
 }
 struct Prompt { deadline: Instant, files: Option<Arc<[transfer::FileInfo]>> }
-struct State { snapshot: Snapshot, decision: Option<bool>, prompt: Option<Prompt> }
+struct State { snapshot: Snapshot, decision: Option<bool>, prompt: Option<Prompt>, received_directory: Option<PathBuf> }
 struct Job {
     state: Mutex<State>, changed: Condvar,
     cancelled: AtomicBool, socket: Mutex<Option<TcpStream>>,
@@ -73,6 +73,7 @@ impl Job {
             if history.record(&completed).is_err() { eprintln!("Warning: could not persist transfer history"); }
         }
         let mut s=self.state.lock().unwrap();
+        if completed.phase!=Phase::Completed{s.received_directory=None;}
         s.snapshot=completed;s.decision=None;s.prompt=None;
         drop(s);
         self.socket.lock().unwrap().take();
@@ -200,7 +201,7 @@ impl Manager {
         }
         let id=inner.next;
         inner.next=inner.next.checked_add(1).ok_or_else(||error("job identifier exhausted"))?;
-        let job=Arc::new(Job{state:Mutex::new(State{snapshot:Snapshot{id,outgoing,phase:Phase::Connecting,verified:false,verification_code:None,peer_id:None,description:String::new(),done:0,total:0,result:None},decision:None,prompt:None}),changed:Condvar::new(),cancelled:AtomicBool::new(false),socket:Mutex::new(None)});
+        let job=Arc::new(Job{state:Mutex::new(State{snapshot:Snapshot{id,outgoing,phase:Phase::Connecting,verified:false,verification_code:None,peer_id:None,description:String::new(),done:0,total:0,result:None},decision:None,prompt:None,received_directory:None}),changed:Condvar::new(),cancelled:AtomicBool::new(false),socket:Mutex::new(None)});
         inner.jobs.insert(id,job.clone());
         let k=self.key.clone();let name=self.name.clone();let j=job.clone();let history=self.history.clone();
         if let Err(e)=thread::Builder::new().name(format!("sharecraft-{id}")).spawn(move||{
@@ -209,6 +210,13 @@ impl Manager {
             j.finish(result,history.as_ref());
         }) {inner.jobs.remove(&id);return Err(if e.kind()==io::ErrorKind::WouldBlock{io::Error::other("transfer worker could not start")}else{e});}
         Ok(id)
+    }
+    /// Native directory returned by successful local publication, not parsed
+    /// from a result string. Session only; never stored in redacted history.
+    pub fn received_directory(&self,id:u64)->Option<PathBuf>{
+        let j=self.get(id).ok()?;let s=j.state.lock().unwrap();
+        if s.snapshot.phase!=Phase::Completed||s.snapshot.outgoing||!s.snapshot.verified{return None;}
+        s.received_directory.clone()
     }
     /// Read-only, process-local review data. Never added to snapshots or history.
     pub fn approval_prompt(&self,id:u64)->Option<ApprovalPrompt> {
@@ -324,6 +332,7 @@ fn incoming(stream:TcpStream,root:&Path,j:Arc<Job>,key:&SigningKey,name:&str)->i
                 j.check()?;
                 s.send_json(&transfer::reply(true))?;j.phase(Phase::Transferring);
                 let path=stage.receive(&mut s,|a,b|j.progress(a,b))?;
+                j.state.lock().unwrap().received_directory=Some(path.clone());
                 return Ok(format!("Saved to {}",path.display()));
             }
             _=>s.send_json(&envelope("ack",json!({"ack":false})))?,
@@ -361,6 +370,23 @@ mod tests {
         assert!(b.approval_prompt(bid).is_none());
         assert!(wait_for(&b,bid,Phase::Completed).result.unwrap().contains("hello"));
         wait_for(&a,aid,Phase::Completed);
+    }
+    #[test] fn successful_receive_exposes_native_directory_only_after_completion(){
+        let a=Manager::new(crate::identity(),"a".into()).unwrap();
+        let b=Manager::new(crate::identity(),"b".into()).unwrap();
+        let source=tempfile::tempdir().unwrap();let root=tempfile::tempdir().unwrap();
+        let file=source.path().join("hello.txt");std::fs::write(&file,b"hello").unwrap();
+        let l=TcpListener::bind("127.0.0.1:0").unwrap();
+        let aid=a.send_files(l.local_addr().unwrap(),b.public_id(),vec![file]).unwrap();
+        let bid=b.receive(l.accept().unwrap().0,root.path().to_owned()).unwrap();
+        let ac=wait_for(&a,aid,Phase::Verify).verification_code.unwrap();
+        let bc=wait_for(&b,bid,Phase::Verify).verification_code.unwrap();assert_eq!(ac,bc);
+        a.verify(aid,&ac).unwrap();b.verify(bid,&bc).unwrap();
+        wait_for(&b,bid,Phase::AwaitingApproval);assert!(b.received_directory(bid).is_none());
+        b.approve(bid,true).unwrap();wait_for(&b,bid,Phase::Completed);wait_for(&a,aid,Phase::Completed);
+        let directory=b.received_directory(bid).unwrap();
+        assert_eq!(std::fs::read(directory.join("hello.txt")).unwrap(),b"hello");
+        assert!(a.received_directory(aid).is_none());
     }
     #[test] fn full_file_review_is_available_only_until_decision(){
         let a=Manager::new(crate::identity(),"a".into()).unwrap();
