@@ -24,3 +24,6 @@ A private per-config-root instance directory, OS-held file lock, loopback-only e
 
 ## Windows Explorer extension
 The x64 COM surrogate handler accepts only selected filesystem paths, bounds path count and command length, uses explicit executable path and Windows argument quoting, and launches the desktop staging workflow without shell interpretation. Menu construction does not access the network or identity store. No IPC approval bypass, automatic file transmission or global Explorer modifications. MSIX requires a trusted publisher signature; unsigned CI build is not installation-ready, and no automatic certificate trust installation is performed. Native Explorer and package-isolation behavior remain to be reviewed on Windows 11.
+
+## Background mode privacy
+Opt-in background-on-close keeps the unlocked runtime and private key in memory and can continue accepting connection attempts; it is not an identity lock. The user still must verify and approve each transfer. Tray/menu and window-title status expose only generic job counts and listener state, never peer identity, file names, text or SAS. Tray registration failure does not silently keep a closed window running. Explicit quit requests cancellation; no automatic startup or auto-accept. Native event-loop and OS session behavior require runtime verification.

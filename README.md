@@ -57,7 +57,7 @@ The estimates below track the **active development branch**, including work awai
 | Desktop GUI | 70% |
 | Graphical setup wizard | 85% |
 | CI and release automation | 85% |
-| System tray integration | 0% |
+| System tray integration | 65% |
 | Drag-and-drop sharing | 60% |
 | Native share-menu integration | 80% |
 | WebRTC connectivity | 0% |
@@ -149,3 +149,6 @@ ShareCraft's license has not yet been finalized. The extracted LANDrop applicati
 
 ### File-manager integration
 Portable desktop packages include optional per-user Windows Explorer Send To and Linux/BSD XDG launcher/KDE service-menu registration scripts. See [desktop guide](docs/DESKTOP.md) for install/remove commands. Selected files are staged for review, never automatically sent. The native Windows 11 primary context-menu handler and MSIX build are implemented as an unsigned preview; signing and real Explorer acceptance remain required. Legacy Send To remains available.
+
+### Background operation
+The desktop preview includes a native tray/status item and an opt-in **Keep running on close** setting. This minimizes an unlocked application rather than hiding it entirely. The tray offers Open ShareCraft, View transfers and Quit and cancel transfers; no sensitive transfer content is displayed. Native tray availability varies with the OS/session and is awaiting runtime validation.
