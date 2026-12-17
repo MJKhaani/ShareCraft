@@ -1,6 +1,7 @@
 //! Native GPUI development preview; portable core remains separately buildable.
 mod runtime;
 mod launch_args;
+mod instance;
 use gpui::{App,Application,Bounds,ClickEvent,ClipboardItem,Context,Div,IntoElement,PathPromptOptions,Render,SharedString,Window,WindowBounds,WindowOptions,div,prelude::*,px,rgb,size};
 use runtime::Runtime;
 use zeroize::{Zeroize,Zeroizing};
@@ -428,9 +429,10 @@ struct Launch{
     desktop:Option<gpui::Entity<Desktop>>,
     notice:String,picking:bool,
     initial_paths:Vec<PathBuf>,
+    instance:instance::Primary,
 }
 impl Launch{
-    fn new(initial_paths:Vec<PathBuf>,cx:&mut Context<Self>)->Self{
+    fn new(initial_paths:Vec<PathBuf>,instance:instance::Primary,cx:&mut Context<Self>)->Self{
         let loaded=sharecraft::state::config_root().and_then(|p|{
             let path=p.join("settings.json");
             Settings::load(&path).map(|settings|(path,settings))
@@ -451,13 +453,34 @@ impl Launch{
         cx.spawn(async move|this,cx|{
             loop{
                 timer.timer(Duration::from_millis(100)).await;
-                match this.update(cx,|view,cx|{view.poll(cx);view.desktop.is_some()}){
-                    Ok(true)|Err(_)=>break,
-                    Ok(false)=>{},
-                }
+                if this.update(cx,|view,cx|{view.poll_forward(cx);view.poll(cx);}).is_err(){break;}
             }
         }).detach();
-        Self{settings,path,identity_path,mode,password:Zeroizing::new(Vec::new()),confirmation:Zeroizing::new(Vec::new()),password_focus:cx.focus_handle(),confirm_focus:cx.focus_handle(),remember:false,keychain_busy:false,starting:None,desktop:None,notice,picking:false,initial_paths}
+        Self{settings,path,identity_path,mode,password:Zeroizing::new(Vec::new()),confirmation:Zeroizing::new(Vec::new()),password_focus:cx.focus_handle(),confirm_focus:cx.focus_handle(),remember:false,keychain_busy:false,starting:None,desktop:None,notice,picking:false,initial_paths,instance}
+    }
+    fn poll_forward(&mut self,cx:&mut Context<Self>){
+        for _ in 0..4{
+            let Some(paths)=self.instance.try_recv()else{break;};
+            // Restore/activate the existing app where the window manager permits.
+            cx.activate(true);
+            if let Some(desktop)=&self.desktop{
+                desktop.update(cx,|view,cx|{
+                    view.page=Page::Devices;
+                    if paths.is_empty(){view.notice="ShareCraft is already running.".into();}
+                    else{view.stage_files(paths);}
+                    cx.notify();
+                });
+            }else{
+                let mut next=self.initial_paths.clone();
+                for path in paths{
+                    if !next.contains(&path){next.push(path);}
+                    if next.len()>1024{self.notice="Forwarded selection exceeds 1024 paths; previous selection preserved.".into();cx.notify();return;}
+                }
+                self.initial_paths=next;
+                self.notice=format!("{} launch item(s) staged for review after identity unlock.",self.initial_paths.len());
+            }
+            cx.notify();
+        }
     }
     fn busy(&self)->bool{self.starting.is_some()||self.keychain_busy}
     fn choose(&mut self,cx:&mut Context<Self>){
@@ -683,10 +706,15 @@ fn main(){
         Ok(launch_args::Action::Open(paths))=>paths,
         Err(e)=>{eprintln!("ShareCraft Desktop: {e}");std::process::exit(2);}
     };
+    let primary=match sharecraft::state::config_root().and_then(|root|instance::start(&root,&paths)){
+        Ok(instance::Start::Forwarded)=>{println!("Launch request queued in running ShareCraft instance; review before sending.");return;}
+        Ok(instance::Start::Primary(primary))=>primary,
+        Err(e)=>{eprintln!("ShareCraft Desktop instance: {e}");std::process::exit(1);}
+    };
     Application::new().run(move|cx:&mut App|{
         cx.on_window_closed(|cx|{if cx.windows().is_empty(){cx.quit();}}).detach();
         let bounds=Bounds::centered(None,size(px(1060.),px(720.)),cx);
-        cx.open_window(WindowOptions{window_bounds:Some(WindowBounds::Windowed(bounds)),..Default::default()},move|_,cx|cx.new(|cx|Launch::new(paths,cx))).expect("open ShareCraft window");
+        cx.open_window(WindowOptions{window_bounds:Some(WindowBounds::Windowed(bounds)),..Default::default()},move|_,cx|cx.new(|cx|Launch::new(paths,primary,cx))).expect("open ShareCraft window");
         cx.activate(true);
     });
 }

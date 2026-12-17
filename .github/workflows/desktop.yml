@@ -27,7 +27,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential clang libclang-dev pkg-config libfontconfig1-dev libfreetype6-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libx11-xcb-dev libvulkan-dev libssl-dev
-      - run: cargo test --manifest-path desktop/Cargo.toml --bin sharecraft-desktop
+      - run: cargo test --release --manifest-path desktop/Cargo.toml --bin sharecraft-desktop
       - run: cargo build --manifest-path desktop/Cargo.toml --release
       - run: python3 scripts/test_package_desktop.py
         if: runner.os != 'Windows'
@@ -71,7 +71,7 @@ jobs:
           prepare: pkg install -y rust python3 pkgconf llvm fontconfig freetype2 wayland libxkbcommon libxcb libX11 vulkan-loader openssl
           run: |
             set -eu
-            cargo test --manifest-path desktop/Cargo.toml --bin sharecraft-desktop
+            cargo test --release --manifest-path desktop/Cargo.toml --bin sharecraft-desktop
             cargo build --manifest-path desktop/Cargo.toml --release
             python3 scripts/test_package_desktop.py
             python3 scripts/package_desktop.py --target freebsd-x86_64 --binary desktop/target/release/sharecraft-desktop

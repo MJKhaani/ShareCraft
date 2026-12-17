@@ -59,7 +59,7 @@ The estimates below track the **active development branch**, including work awai
 | CI and release automation | 85% |
 | System tray integration | 0% |
 | Drag-and-drop sharing | 60% |
-| Native share-menu integration | 20% |
+| Native share-menu integration | 45% |
 | WebRTC connectivity | 0% |
 | Native installation packages | 40% |
 
@@ -94,7 +94,7 @@ git switch milestone-3-persistent-state
 cargo run --manifest-path desktop/Cargo.toml
 ```
 
-Choose an existing private receive folder, configure visibility and history, and create or unlock the encrypted identity. Drop or choose files/folders, review the staged selection and recipient, then send. Text composition, editable device/network settings and a persistent theme are also available in this preview. Launch with `sharecraft-desktop -- PATH ...` to stage files after unlocking; no automatic send. Optional keychain unlock depends on the OS credential service. See the [desktop build guide](https://github.com/MJKhaani/ShareCraft/blob/milestone-3-persistent-state/docs/DESKTOP.md) for prerequisites and limitations.
+Choose an existing private receive folder, configure visibility and history, and create or unlock the encrypted identity. Drop or choose files/folders, review the staged selection and recipient, then send. Text composition, editable device/network settings and a persistent theme are also available in this preview. Launch with `sharecraft-desktop -- PATH ...` to stage files after unlocking; subsequent launches forward to the existing desktop instance for that configuration root. No automatic send. Optional keychain unlock depends on the OS credential service. See the [desktop build guide](https://github.com/MJKhaani/ShareCraft/blob/milestone-3-persistent-state/docs/DESKTOP.md) for prerequisites and limitations.
 
 ### Portable CLI
 

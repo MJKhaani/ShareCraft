@@ -10,6 +10,10 @@ gpui = "=0.2.2"
 k256 = { version = "0.13", features = ["ecdsa"] }
 zeroize = "1"
 serde_json = "1"
+rand_core = { version = "0.6", features = ["getrandom"] }
+hmac = "0.12"
+sha2 = "0.10"
+tempfile = "3"
 
 # GPUI 0.2.2 -> zed-async-tar -> xattr 0.2; the old crate references
 # libc::ENOATTR on Linux, removed in libc 0.2.190. Use maintained implementation.
