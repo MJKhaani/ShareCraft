@@ -71,7 +71,7 @@ git switch milestone-3-persistent-state
 cargo run --manifest-path desktop/Cargo.toml
 ```
 
-Choose an existing private receive folder, configure visibility and history, and create or unlock the encrypted identity. Optional keychain unlock depends on the OS credential service. See the [desktop build guide](https://github.com/MJKhaani/ShareCraft/blob/milestone-3-persistent-state/docs/DESKTOP.md) for prerequisites and limitations.
+Choose an existing private receive folder, configure visibility and history, and create or unlock the encrypted identity. Drop or choose files/folders, review the staged selection and recipient, then send. Text composition, editable device/network settings and a persistent theme are also available in this preview. Launch with `sharecraft-desktop -- PATH ...` to stage files after unlocking; subsequent launches forward to the existing desktop instance for that configuration root. No automatic send. Optional keychain unlock depends on the OS credential service. See the [desktop build guide](https://github.com/MJKhaani/ShareCraft/blob/milestone-3-persistent-state/docs/DESKTOP.md) for prerequisites and limitations.
 
 ### Portable CLI
 
@@ -118,8 +118,17 @@ Completed batches are published in a unique `files` subdirectory; `.partial` mea
 
 ## Build and release
 
-Core CI runs on pushes and pull requests across seven targets. Tagged core releases are gated by required native jobs. GUI builds use a separate workflow on the development branch; GUI installers and signed release packages are pending.
+The development branch now calls the reusable five-target GUI build and packaging workflow from seven-target core CI. Tags require all twelve target jobs and publish seven CLI binaries, five portable GUI archives and SHA256SUMS as a prerelease. Native app bundles/portable archives are implemented; signed installers and runtime validation are pending. No release tag has been created by this milestone.
 
 ## License and attribution
 
 ShareCraft's license has not yet been finalized. The extracted LANDrop application and its assets are not redistributed. LANDrop is a separate product.
+
+### File-manager integration
+Use **Settings → System integration** to register or remove per-user Windows portable Explorer Send To, application launcher and login shortcuts, or Linux/BSD XDG launcher, KDE service menu, GNOME Files Scripts and login entries. Registration is implemented in Rust; no end-user Python or PowerShell dependency. See [desktop guide](docs/DESKTOP.md) for controls and optional native headless commands. Selected files are staged for review, never automatically sent. The native Windows 11 primary context-menu handler and MSIX build are implemented as an unsigned preview; signing and real Explorer acceptance remain required. Legacy Send To remains available.
+
+### Background operation
+The desktop preview includes a native tray/status item and an opt-in **Keep running on close** setting. This minimizes an unlocked application rather than hiding it entirely. The tray offers Open ShareCraft, View transfers and Quit and cancel transfers; no sensitive transfer content is displayed. Native tray availability varies with the OS/session and is awaiting runtime validation.
+
+### Notifications and macOS file opening
+Optional generic native transfer alerts are disabled by default, with a test action in Settings. Packaged Windows and bundled macOS applications use their own app identity; Linux/FreeBSD use the desktop notification service. macOS alternate document-open events stage local paths for review without changing default file associations. Native runtime verification and the full macOS Share Extension remain pending. Optional login launch is managed in Settings for portable Windows and Linux/BSD; normal identity unlock is still required.

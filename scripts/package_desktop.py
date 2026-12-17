@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""Build portable desktop distributions from the already-built native executable."""
+import argparse
+import stat
+import plistlib
+from pathlib import Path
+import shutil
+import tarfile
+import tempfile
+import zipfile
+
+TARGETS = ("windows-x86_64", "macos-aarch64", "macos-x86_64", "linux-x86_64", "freebsd-x86_64")
+DESKTOP_ENTRY = """[Desktop Entry]
+Type=Application
+Name=ShareCraft
+Comment=Private local file and text sharing
+Exec=sharecraft-desktop -- %F
+Icon=sharecraft
+Terminal=false
+Categories=Network;Utility;
+"""
+
+def archive_mode(path, executable):
+    return 0o755 if path == executable or path.is_dir() else 0o644
+
+def package(target, binary, logo, output, version, icon=None, msix=None):
+    if target not in TARGETS or not binary.is_file() or not logo.is_file():
+        raise ValueError("missing native binary/logo or unsupported target")
+    if not version or any(c not in "0123456789." for c in version):
+        raise ValueError("bundle version must be numeric")
+    output.mkdir(parents=True, exist_ok=True)
+    name = "sharecraft-desktop-" + target
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        if target.startswith("macos-"):
+            contents = root / "ShareCraft.app" / "Contents"
+            executable = contents / "MacOS" / "sharecraft-desktop"
+            resources = contents / "Resources"
+            resources.mkdir(parents=True)
+            info = {
+                "CFBundleIdentifier": "com.sharecraft.desktop",
+                "CFBundleName": "ShareCraft",
+                "CFBundleDisplayName": "ShareCraft",
+                "CFBundleExecutable": "sharecraft-desktop",
+                "CFBundlePackageType": "APPL",
+                "CFBundleVersion": version,
+                "CFBundleShortVersionString": version,
+                "NSHighResolutionCapable": True,
+                "CFBundleDocumentTypes": [{
+                    "CFBundleTypeName": "Files and folders for sharing",
+                    "CFBundleTypeRole": "Viewer",
+                    "LSHandlerRank": "Alternate",
+                    "LSItemContentTypes": ["public.data", "public.folder"],
+                }],
+                "NSLocalNetworkUsageDescription": "ShareCraft discovers nearby devices and transfers files on your local network.",
+            }
+            shutil.copyfile(logo, resources / "logo.png")
+            if icon is not None:
+                shutil.copyfile(icon, resources / "ShareCraft.icns")
+                info["CFBundleIconFile"] = "ShareCraft.icns"
+            (contents / "Info.plist").write_bytes(plistlib.dumps(info))
+        else:
+            folder = root / "ShareCraft"
+            folder.mkdir()
+            executable = folder / ("sharecraft-desktop.exe" if target.startswith("windows-") else "sharecraft-desktop")
+            shutil.copyfile(logo, folder / "sharecraft.png")
+            scripts = Path(__file__).resolve().parent
+            if target.startswith("windows-"):
+                if msix is not None:
+                    shutil.copyfile(msix, folder / "ShareCraft-x64.msix")
+                    shutil.copyfile(scripts.parent / "windows/shell/install-msix.ps1", folder / "install-msix.ps1")
+            else:
+                (folder / "sharecraft.desktop").write_text(DESKTOP_ENTRY, encoding="utf-8")
+            (folder / "README.txt").write_text(
+                "ShareCraft development preview\n"
+                "Run the included native executable. Choose a private receive directory and unlock or create an identity.\n"
+                "File paths passed to the executable are staged for explicit review; no automatic transfer.\n"
+                "Windows portable: use Settings > System integration for Send To, launcher and login registration.\n"
+                "The optional Windows 11 MSIX preview requires a trusted publisher signature before installation. See docs/DESKTOP.md.\n"
+                "Linux/BSD: use Settings > System integration for launcher, GNOME, KDE and login registration.\n"
+                "Disable managed integrations before moving the portable folder. No Python or PowerShell required.\n"
+                "Native graphics and credential services may be required. No installer, signing or runtime certification.\n"
+                "Documentation: https://github.com/MJKhaani/ShareCraft/tree/main/docs\n",
+                encoding="utf-8",
+            )
+        executable.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(binary, executable)
+        executable.chmod(0o755)
+        if target.startswith(("windows-", "macos-")):
+            result = output / (name + ".zip")
+            with zipfile.ZipFile(result, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+                for path in sorted(root.rglob("*")):
+                    if path.is_file():
+                        # Explicit Unix metadata even when testing on a Windows filesystem.
+                        # Stream large binaries rather than loading them into memory.
+                        info = zipfile.ZipInfo(path.relative_to(root).as_posix())
+                        info.create_system = 3
+                        info.external_attr = (stat.S_IFREG | archive_mode(path, executable)) << 16
+                        info.compress_type = zipfile.ZIP_DEFLATED
+                        with path.open("rb") as source, archive.open(info, "w", force_zip64=True) as dest:
+                            shutil.copyfileobj(source, dest)
+            with zipfile.ZipFile(result) as archive:
+                if archive.testzip() is not None or executable.relative_to(root).as_posix() not in archive.namelist():
+                    raise RuntimeError("invalid ZIP package")
+        else:
+            result = output / (name + ".tar.gz")
+            with tarfile.open(result, "w:gz") as archive:
+                def normalize_mode(info):
+                    info.mode = 0o755 if info.isdir() or info.name == "ShareCraft/sharecraft-desktop" else 0o644
+                    return info
+                archive.add(root / "ShareCraft", arcname="ShareCraft", filter=normalize_mode)
+            with tarfile.open(result) as archive:
+                member = archive.getmember("ShareCraft/sharecraft-desktop")
+                if not member.isfile() or not member.mode & 0o111:
+                    raise RuntimeError("native executable missing or not executable")
+        return result
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--target", choices=TARGETS, required=True)
+    p.add_argument("--binary", type=Path, required=True)
+    p.add_argument("--logo", type=Path, default=Path("resources/logo.png"))
+    p.add_argument("--output", type=Path, default=Path("desktop-dist"))
+    p.add_argument("--version", default="0.1.0")
+    p.add_argument("--icon", type=Path)
+    p.add_argument("--msix", type=Path, help="optional Windows 11 MSIX build")
+    a = p.parse_args()
+    print(package(a.target, a.binary, a.logo, a.output, a.version, a.icon, a.msix))
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,33 @@
+[package]
+name = "sharecraft-desktop"
+version = "0.1.0-alpha.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+sharecraft = { path = ".." }
+gpui = "=0.2.2"
+k256 = { version = "0.13", features = ["ecdsa"] }
+zeroize = "1"
+serde_json = "1"
+rand_core = { version = "0.6", features = ["getrandom"] }
+hmac = "0.12"
+sha2 = "0.10"
+tempfile = "3"
+notify-rust = "=4.19.0"
+url = "2"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_Storage_FileSystem"] }
+
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+tray-icon = { version = "=0.28.0", default-features = false }
+
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+tray-icon = { version = "=0.28.0", default-features = false, features = ["ksni"] }
+
+# GPUI 0.2.2 -> zed-async-tar -> xattr 0.2; the old crate references
+# libc::ENOATTR on Linux, removed in libc 0.2.190. Use maintained implementation.
+[patch.crates-io]
+xattr = { path = "compat/xattr" }

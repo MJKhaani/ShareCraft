@@ -65,14 +65,25 @@ pub fn save_new(path: &Path, key: &SigningKey, password: &[u8]) -> io::Result<()
     file.persist_noclobber(path).map_err(|e| e.error)?;
     Ok(())
 }
-pub fn load(path: &Path, password: &[u8]) -> io::Result<SigningKey> {
+fn read_identity(path: &Path) -> io::Result<Vec<u8>> {
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() != LENGTH as u64 {
         return Err(err("identity must be a regular encrypted file"));
     }
     let mut bytes = Vec::new();
     fs::File::open(path)?.take((LENGTH + 1) as u64).read_to_end(&mut bytes)?;
-    open(&bytes, password)
+    if bytes.len()!=LENGTH || &bytes[..8]!=MAGIC { return Err(err("unknown or damaged identity format")); }
+    Ok(bytes)
+}
+pub fn load(path: &Path, password: &[u8]) -> io::Result<SigningKey> {
+    open(&read_identity(path)?,password)
+}
+/// Nonsecret, unique keychain slot based on the random salt in this encrypted file.
+/// A different identity file cannot accidentally reuse an earlier credential.
+pub fn credential_slot(path:&Path)->io::Result<String>{
+    let bytes=read_identity(path)?;
+    let salt=bytes[8..24].iter().map(|b|format!("{b:02x}")).collect::<String>();
+    Ok(format!("https://sharecraft.local/identity/{salt}"))
 }
 #[cfg(test)]
 mod tests {
@@ -87,6 +98,16 @@ mod tests {
         assert!(open(&bytes, b"incorrect password").is_err());
         bytes[HEADER] ^= 1;
         assert!(open(&bytes, password).is_err());
+    }
+    #[test]
+    fn credential_slots_are_stable_and_distinct() {
+        let dir=tempfile::tempdir().unwrap();
+        let a=dir.path().join("a");let b=dir.path().join("b");
+        let key=crate::identity();let pass=b"test passphrase long enough";
+        save_new(&a,&key,pass).unwrap();save_new(&b,&key,pass).unwrap();
+        assert_eq!(credential_slot(&a).unwrap(),credential_slot(&a).unwrap());
+        assert_ne!(credential_slot(&a).unwrap(),credential_slot(&b).unwrap());
+        assert!(credential_slot(&dir.path().join("absent")).is_err());
     }
     #[test]
     fn save_does_not_replace_existing_identity() {

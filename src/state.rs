@@ -1,0 +1,145 @@
+//! Versioned, bounded local configuration and opt-in redacted transfer history.
+//! No key material or message content is persisted here.
+use crate::manager::{Phase,Snapshot};
+use base64::{engine::general_purpose::STANDARD,Engine};
+use serde::{Deserialize,Serialize};
+use std::{collections::BTreeMap,fs,io::{self,Read,Write},net::SocketAddr,path::{Path,PathBuf},sync::{Arc,Mutex},time::{SystemTime,UNIX_EPOCH}};
+
+const MAX_DOCUMENT: usize=1024*1024;
+const MAX_TRUST:usize=256;
+const MAX_HISTORY:usize=256;
+fn invalid(s:&str)->io::Error{io::Error::new(io::ErrorKind::InvalidData,s)}
+fn now()->u64{SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()}
+pub fn config_root()->io::Result<PathBuf>{
+    if let Some(p)=std::env::var_os("SHARECRAFT_CONFIG_DIR").filter(|p|!p.is_empty()){return Ok(p.into());}
+    let home=||std::env::var_os("HOME").map(PathBuf::from).ok_or_else(||invalid("HOME unavailable; set SHARECRAFT_CONFIG_DIR"));
+    if cfg!(windows){
+        Ok(std::env::var_os("APPDATA").map(PathBuf::from).ok_or_else(||invalid("APPDATA unavailable; set SHARECRAFT_CONFIG_DIR"))?.join("ShareCraft"))
+    }else if cfg!(target_os="macos"){
+        Ok(home()?.join("Library/Application Support/ShareCraft"))
+    }else{
+        Ok(std::env::var_os("XDG_CONFIG_HOME").filter(|p|!p.is_empty()).map(PathBuf::from).map(Ok).unwrap_or_else(||home().map(|p|p.join(".config")))?.join("sharecraft"))
+    }
+}
+fn read<T:for<'de> Deserialize<'de>>(path:&Path)->io::Result<Option<T>>{
+    let metadata=match fs::symlink_metadata(path){Ok(m)=>m,Err(e) if e.kind()==io::ErrorKind::NotFound=>return Ok(None),Err(e)=>return Err(e)};
+    if !metadata.is_file()||metadata.file_type().is_symlink()||metadata.len()>MAX_DOCUMENT as u64{return Err(invalid("invalid state file"));}
+    let mut bytes=Vec::new();fs::File::open(path)?.take((MAX_DOCUMENT+1) as u64).read_to_end(&mut bytes)?;
+    if bytes.len()>MAX_DOCUMENT{return Err(invalid("state file too large"));}
+    serde_json::from_slice(&bytes).map(Some).map_err(io::Error::other)
+}
+fn write<T:Serialize>(path:&Path,value:&T)->io::Result<()>{
+    let parent=path.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or_else(||Path::new("."));
+    fs::create_dir_all(parent)?;
+    if let Ok(m)=fs::symlink_metadata(path){if !m.is_file()||m.file_type().is_symlink(){return Err(invalid("state path is not a regular file"));}}
+    let bytes=serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
+    if bytes.len()>MAX_DOCUMENT{return Err(invalid("state document too large"));}
+    let mut file=tempfile::NamedTempFile::new_in(parent)?;
+    file.write_all(&bytes)?;file.as_file().sync_all()?;
+    file.persist(path).map_err(|e|e.error)?;
+    Ok(())
+}
+fn label_ok(s:&str)->bool{!s.trim().is_empty()&&s.len()<=256&&!s.chars().any(char::is_control)}
+fn key_ok(s:&str)->bool{
+    STANDARD.decode(s).ok().is_some_and(|bytes|bytes.len()==33&&STANDARD.encode(&bytes)==s&&k256::ecdsa::VerifyingKey::from_sec1_bytes(&bytes).is_ok())
+}
+fn default_dark_theme()->bool{true}
+#[derive(Clone,Debug,Serialize,Deserialize)]
+pub struct Settings{
+    pub version:u32,
+    pub device_name:String,
+    pub listen:SocketAddr,
+    pub discoverable:bool,
+    pub download_dir:Option<PathBuf>,
+    pub retain_history:bool,
+    #[serde(default="default_dark_theme")]
+    pub dark_theme:bool,
+    #[serde(default)]
+    pub background_on_close:bool,
+    #[serde(default)]
+    pub native_notifications:bool,
+    pub trusted_devices:BTreeMap<String,String>,
+}
+impl Default for Settings{
+    fn default()->Self{Self{version:1,device_name:"ShareCraft".into(),listen:"0.0.0.0:52638".parse().unwrap(),discoverable:false,download_dir:None,retain_history:false,dark_theme:true,background_on_close:false,native_notifications:false,trusted_devices:BTreeMap::new()}}
+}
+impl Settings{
+    pub fn validate(&self)->io::Result<()>{
+        if self.version!=1{return Err(invalid("unsupported settings schema; file left untouched"));}
+        if !label_ok(&self.device_name)||self.listen.port()==0{return Err(invalid("invalid device name or port"));}
+        if self.discoverable&&(!self.listen.is_ipv4()||!self.listen.ip().is_unspecified()){return Err(invalid("visible mode requires wildcard IPv4 bind"));}
+        if self.trusted_devices.len()>MAX_TRUST||self.trusted_devices.iter().any(|(k,v)|!key_ok(k)||!label_ok(v)){return Err(invalid("invalid trusted device list"));}
+        Ok(())
+    }
+    pub fn load(path:&Path)->io::Result<Self>{
+        let value:Self=read(path)?.unwrap_or_default();value.validate()?;Ok(value)
+    }
+    pub fn save(&self,path:&Path)->io::Result<()>{self.validate()?;write(path,self)}
+    /// Only add a peer whose key was manually verified in the current process.
+    pub fn remember_verified(&mut self,manager:&crate::manager::Manager,id:u64,label:String)->io::Result<()>{
+        let key=manager.verified_peer(id)?;
+        if !label_ok(&label){return Err(invalid("invalid trusted device label"));}
+        if self.trusted_devices.len()>=MAX_TRUST&&!self.trusted_devices.contains_key(&key){return Err(invalid("trusted device list full"));}
+        self.trusted_devices.insert(key,label);Ok(())
+    }
+    pub fn forget(&mut self,key:&str)->bool{self.trusted_devices.remove(key).is_some()}
+}
+#[derive(Clone,Debug,Serialize,Deserialize)]
+pub struct HistoryEntry{
+    pub timestamp:u64,pub outgoing:bool,pub outcome:String,pub done:u64,pub total:u64,
+}
+#[derive(Clone,Default,Serialize,Deserialize)]
+struct HistoryDocument{version:u32,entries:Vec<HistoryEntry>}
+#[derive(Clone)]
+pub struct History{path:PathBuf,doc:Arc<Mutex<HistoryDocument>>}
+impl History{
+    pub fn open(path:PathBuf)->io::Result<Self>{
+        let doc:HistoryDocument=read(&path)?.unwrap_or_else(||HistoryDocument{version:1,entries:Vec::new()});
+        if doc.version!=1||doc.entries.len()>MAX_HISTORY||doc.entries.iter().any(|e|e.done>e.total||!matches!(e.outcome.as_str(),"completed"|"failed"|"cancelled"|"declined")){
+            return Err(invalid("invalid or unsupported history"));
+        }
+        Ok(Self{path,doc:Arc::new(Mutex::new(doc))})
+    }
+    pub fn entries(&self)->Vec<HistoryEntry>{self.doc.lock().unwrap().entries.clone()}
+    pub fn record(&self,s:&Snapshot)->io::Result<()>{
+        let outcome=match s.phase{Phase::Completed=>"completed",Phase::Failed=>"failed",Phase::Cancelled=>"cancelled",Phase::Declined=>"declined",_=>return Err(invalid("job is not terminal"))};
+        let mut doc=self.doc.lock().unwrap();
+        let mut next=doc.clone();
+        next.entries.push(HistoryEntry{timestamp:now(),outgoing:s.outgoing,outcome:outcome.into(),done:s.done.min(s.total),total:s.total});
+        if next.entries.len()>MAX_HISTORY{let excess=next.entries.len()-MAX_HISTORY;next.entries.drain(..excess);}
+        write(&self.path,&next)?;*doc=next;Ok(())
+    }
+    pub fn clear(&self)->io::Result<()>{
+        let mut doc=self.doc.lock().unwrap();let next=HistoryDocument{version:1,entries:Vec::new()};
+        write(&self.path,&next)?;*doc=next;Ok(())
+    }
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn settings_roundtrip_and_invalid_version(){
+        let dir=tempfile::tempdir().unwrap();let path=dir.path().join("settings.json");
+        let mut s=Settings::load(&path).unwrap();assert!(!s.discoverable);assert!(!s.retain_history);
+        s.device_name="My Desktop".into();s.dark_theme=false;s.background_on_close=true;s.native_notifications=true;s.save(&path).unwrap();
+        assert!(Settings::load(&path).unwrap().native_notifications);
+        assert!(Settings::load(&path).unwrap().background_on_close);
+        assert!(!Settings::load(&path).unwrap().dark_theme);
+        assert_eq!(Settings::load(&path).unwrap().device_name,"My Desktop");
+        let mut raw:serde_json::Value=serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();raw.as_object_mut().unwrap().remove("dark_theme");raw.as_object_mut().unwrap().remove("background_on_close");raw.as_object_mut().unwrap().remove("native_notifications");
+        fs::write(&path,serde_json::to_vec(&raw).unwrap()).unwrap();assert!(Settings::load(&path).unwrap().dark_theme);assert!(!Settings::load(&path).unwrap().background_on_close);assert!(!Settings::load(&path).unwrap().native_notifications);
+        raw["version"]=9.into();
+        fs::write(&path,serde_json::to_vec(&raw).unwrap()).unwrap();assert!(Settings::load(&path).is_err());
+    }
+    #[test]fn history_redacts_and_caps(){
+        let dir=tempfile::tempdir().unwrap();let path=dir.path().join("history.json");let h=History::open(path.clone()).unwrap();
+        let s=Snapshot{id:7,outgoing:false,phase:Phase::Completed,verified:true,verification_code:Some("123456".into()),peer_id:Some("peer-secret".into()),description:"secret-filename".into(),done:2,total:2,result:Some("secret-text".into())};
+        for _ in 0..257{h.record(&s).unwrap();}
+        let raw=fs::read_to_string(&path).unwrap();
+        for sensitive in ["123456","peer-secret","secret-filename","secret-text"]{assert!(!raw.contains(sensitive));}
+        let loaded=History::open(path).unwrap();assert_eq!(loaded.entries().len(),256);loaded.clear().unwrap();assert!(loaded.entries().is_empty());
+    }
+    #[test]fn unverified_job_cannot_be_remembered(){
+        let manager=crate::manager::Manager::new(crate::identity(),"test".into()).unwrap();
+        assert!(Settings::default().remember_verified(&manager,99,"unknown".into()).is_err());
+    }
+}

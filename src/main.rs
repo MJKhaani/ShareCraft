@@ -1,5 +1,5 @@
 use sharecraft::{device, envelope, identity, public_id, supported, Session, GROUP};
-use sharecraft::{discovery, identity_store, transfer, manager::{Manager,Phase}};
+use sharecraft::{discovery, identity_store, transfer, manager::{Manager,Phase}, state::{self,Settings,History}};
 use k256::ecdsa::SigningKey;
 use zeroize::Zeroizing;
 use serde_json::json;
@@ -75,7 +75,7 @@ fn init_identity() -> io::Result<()> {
     log("identity initialized"); Ok(())
 }
 fn name() -> io::Result<String> {
-    let name = env::var("SHARECRAFT_DEVICE_NAME").unwrap_or_else(|_|"ShareCraft".into());
+    let name = match env::var("SHARECRAFT_DEVICE_NAME") { Ok(n)=>n, Err(_)=>Settings::load(&state::config_root()?.join("settings.json"))?.device_name };
     if name.is_empty() || name.len()>256 || name.chars().any(char::is_control) { return Err(io::Error::other("invalid device name")); }
     Ok(name)
 }
@@ -223,7 +223,10 @@ fn main() {
     log("application started");
     let result=match args.get(1).map(String::as_str) {
         Some("doctor")=>doctor(),
-        Some("manage") if args.len()==4=>manage(&args[2],Path::new(&args[3])),
+        Some("settings")=>settings_command(&args[2..]),
+        Some("history")=>history_command(&args[2..]),
+        Some("start") if args.len()==2=>start_saved(),
+        Some("manage") if args.len()==4=>manage(&args[2],Path::new(&args[3]),true),
         Some("recover-list") if args.len()==3=>transfer::incomplete_batches(Path::new(&args[2])).map(|paths|{for p in paths{println!("{}",p.display());}}),
         Some("identity-init")=>init_identity(),
         Some("identity-show")=>key().map(|k|println!("{}",public_id(&k))),
@@ -235,26 +238,30 @@ fn main() {
         Some("serve") if args.len()==4=>receive(&args[2],Some(Path::new(&args[3])),true,true),
         Some("serve-hidden") if args.len()==4=>receive(&args[2],Some(Path::new(&args[3])),true,false),
         Some("--version")=>{println!("{}",env!("CARGO_PKG_VERSION"));Ok(())},
-        _=>{eprintln!("Usage: sharecraft doctor | manage IP:PORT DIR | recover-list DIR | identity-init | identity-show | probe | receive-text IP:PORT | receive IP:PORT DIR | serve IP:PORT DIR | serve-hidden IP:PORT DIR | send-text IP:PORT PEER_ID TEXT | send-files IP:PORT PEER_ID PATH... | --version"); Err(io::Error::other("invalid arguments"))}
+        _=>{eprintln!("Usage: sharecraft doctor | settings | history | start | manage IP:PORT DIR | recover-list DIR | identity-init | identity-show | probe | receive-text IP:PORT | receive IP:PORT DIR | serve IP:PORT DIR | serve-hidden IP:PORT DIR | send-text IP:PORT PEER_ID TEXT | send-files IP:PORT PEER_ID PATH... | --version"); Err(io::Error::other("invalid arguments"))}
     };
     if let Err(e)=result { log("operation failed; inspect console error"); eprintln!("ShareCraft: {e}"); std::process::exit(1); }
 }
 
-fn manage(addr:&str,root:&Path)->io::Result<()>{
+fn manage(addr:&str,root:&Path,visible:bool)->io::Result<()>{
     use std::{collections::HashMap,sync::mpsc,thread};
     let root=fs::canonicalize(root)?;
     if !root.is_dir(){return Err(io::Error::other("destination must be an existing private directory"));}
     let key=key()?;let name=name()?;
     let listener=TcpListener::bind(addr)?;listener.set_nonblocking(true)?;
     let local=listener.local_addr()?;
-    let _responder=if local.is_ipv4()&&local.ip().is_unspecified(){
+    let _responder=if visible&&local.is_ipv4()&&local.ip().is_unspecified(){
         match discovery::start_responder(&key,&name,local.port()){
             Ok(r)=>Some(r),Err(e)=>{eprintln!("Discovery unavailable: {e}; direct IP still works.");None}
         }
     }else{None};
-    let manager=Manager::new(key,name)?;
+    let config=state::config_root()?;
+    let settings_path=config.join("settings.json");
+    let mut settings=Settings::load(&settings_path)?;
+    let mut manager=Manager::new(key,name)?;
+    if settings.retain_history{manager=manager.with_history(History::open(config.join("history.json"))?);}
     println!("Managed receiver at {local}; public key: {}",manager.public_id());
-    println!("Commands: list | verify ID CODE | accept ID | reject ID | cancel ID | send-text IP:PORT KEY TEXT | send-files IP:PORT KEY [\"file\",\"folder\"] | quit");
+    println!("Commands: list | verify ID CODE | accept ID | reject ID | cancel ID | send-text IP:PORT KEY TEXT | send-files IP:PORT KEY [\"file\",\"folder\"] | remember ID LABEL | trusted | forget KEY | quit");
     let (tx,rx)=mpsc::sync_channel::<String>(32);
     thread::spawn(move||{
         use std::io::BufRead;
@@ -300,6 +307,22 @@ fn manage(addr:&str,root:&Path)->io::Result<()>{
                         ["accept",_]=>manager.approve(parse_id()?,true)?,
                         ["reject",_]=>manager.approve(parse_id()?,false)?,
                         ["cancel",_]=>manager.cancel(parse_id()?)?,
+                        ["trusted"]=>for (key,label) in &settings.trusted_devices{println!("{key} {}",serde_json::to_string(label).unwrap());},
+                        ["forget",key]=>{
+                            let mut next=Settings::load(&settings_path)?;
+                            if !next.forget(key){return Err(io::Error::other("unknown saved peer"));}
+                            next.save(&settings_path)?;settings=next;
+                        }
+                        ["remember",id,label]=>{
+                            let mut next=Settings::load(&settings_path)?;
+                            next.remember_verified(&manager,id.parse().map_err(io::Error::other)?,label.to_string())?;
+                            next.save(&settings_path)?;settings=next;println!("Verified peer remembered; future sessions still require code comparison.");
+                        }
+                        ["remember",id,first,rest]=>{
+                            let mut next=Settings::load(&settings_path)?;
+                            next.remember_verified(&manager,id.parse().map_err(io::Error::other)?,format!("{first} {rest}"))?;
+                            next.save(&settings_path)?;settings=next;println!("Verified peer remembered; future sessions still require code comparison.");
+                        }
                         ["send-text",addr,peer,text]=>{
                             let addr=addr.parse().map_err(|_|io::Error::other("invalid numeric socket address"))?;
                             println!("Outgoing job {}",manager.send_text(addr,peer.to_string(),text.to_string())?);
@@ -327,4 +350,34 @@ fn manage(addr:&str,root:&Path)->io::Result<()>{
         eprintln!("Some workers did not stop; inspect incomplete batches before reuse.");
     }
     log("managed receiver stopped");Ok(())
+}
+
+fn settings_command(args:&[String])->io::Result<()>{
+    let path=state::config_root()?.join("settings.json");
+    let mut s=Settings::load(&path)?;
+    match args{
+        []=>{println!("{}",serde_json::to_string_pretty(&s).map_err(io::Error::other)?);return Ok(());}
+        [op,value]=>match op.as_str(){
+            "name"=>s.device_name=value.clone(),
+            "listen"=>s.listen=value.parse().map_err(io::Error::other)?,
+            "download"=>{let p=fs::canonicalize(value)?;if !p.is_dir(){return Err(io::Error::other("download directory must exist"));}s.download_dir=Some(p);}
+            "visible"=>s.discoverable=value.parse().map_err(io::Error::other)?,
+            "history"=>s.retain_history=value.parse().map_err(io::Error::other)?,
+            _=>return Err(io::Error::other("settings name|listen|download|visible|history VALUE")),
+        },
+        _=>return Err(io::Error::other("settings name|listen|download|visible|history VALUE")),
+    }
+    s.save(&path)?;println!("Settings saved; restart managed service to apply.");log("settings saved");Ok(())
+}
+fn history_command(args:&[String])->io::Result<()>{
+    let history=History::open(state::config_root()?.join("history.json"))?;
+    if args.is_empty(){println!("{}",serde_json::to_string_pretty(&history.entries()).map_err(io::Error::other)?);}
+    else if args.len()==1&&args[0]=="clear"{history.clear()?;println!("History cleared. Stop other managed instances before changing history.");}
+    else{return Err(io::Error::other("history [clear]"));}
+    Ok(())
+}
+fn start_saved()->io::Result<()>{
+    let settings=Settings::load(&state::config_root()?.join("settings.json"))?;
+    let root=settings.download_dir.ok_or_else(||io::Error::other("configure download directory with settings download DIR first"))?;
+    manage(&settings.listen.to_string(),&root,settings.discoverable)
 }

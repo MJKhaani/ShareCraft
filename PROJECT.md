@@ -8,3 +8,6 @@ The v2.7.2 bundle has no established MIT license. No upstream source redistribut
 
 ## Project requirements
 Deliver an independently implemented desktop file/text sharing application for macOS, Windows, Linux, FreeBSD, OpenBSD and NetBSD. Preserve the portable CLI on every tracked platform; graphical support must be tested separately. Maintain one progress record and one canonical specification per subject in docs/. Keep implementation and diagnostics current with every milestone. No mobile work. CI checks on pushes and pull requests; tagged release artifacts require successful mandatory native builds. No vendor source/assets, implicit vendor telemetry or unauthorized signaling integrations. Actual LANDrop interoperability requires differential tests.
+
+### Windows 11 shell integration (required)
+Modern Windows 11 File Explorer right-click integration is a release acceptance requirement, not an optional legacy shortcut. Implement the native IExplorerCommand interface with package identity and manifest registration for selected files and directories. Keep legacy Send To as a compatibility fallback. See docs/EXTRA_FEATURES.md and docs/DESKTOP.md for the implementation and validation requirements.

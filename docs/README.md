@@ -13,3 +13,4 @@ One canonical document per subject. Current implementation and verification stat
 - [Wire protocol](PROTOCOL.md)
 - [Security requirements](SECURITY.md)
 - [Diagnostics](DIAGNOSTICS.md)
+- [Desktop build and testing](DESKTOP.md)
