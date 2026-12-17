@@ -29,7 +29,7 @@
     {
       "feature": "Background transfer management",
       "label": "Background transfers",
-      "percent": 88
+      "percent": 92
     },
     {
       "feature": "Settings and configuration",
@@ -49,7 +49,7 @@
     {
       "feature": "Desktop GUI",
       "label": "Desktop GUI",
-      "percent": 80
+      "percent": 82
     },
     {
       "feature": "Graphical setup wizard",
@@ -64,7 +64,7 @@
     {
       "feature": "System tray integration",
       "label": "System tray integration",
-      "percent": 70
+      "percent": 72
     },
     {
       "feature": "Native notifications",

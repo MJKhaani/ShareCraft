@@ -48,3 +48,6 @@ Non-secret text editors keep bounded in-memory undo/redo snapshots only. The exp
 
 ### Preflight and transfer telemetry
 The optional preflight traverses bounded local metadata through the existing SendPlan validator; it does not connect to a peer, read payload bytes or grant approval. Only count/total or redacted error kind is exposed by the check. Reports are invalidated when selection changes, and send revalidates independently. Transfer rate sampling is bounded, in memory and derived solely from existing snapshots; not persisted or transmitted. No protocol, trust, approval or auto-send change.
+
+### Outgoing queue safety
+Only explicit Queue files/Queue message actions enqueue. Selection, clipboard and native file-open events do not automatically enqueue. Destination address and key are pinned; dispatch uses the authenticated core path and per-transfer consent. Bounded payloads remain in memory until dispatch, removal or quit; no persistent queue or secure erasure guarantee. Pause prevents queued dispatch only. Explicit quit clears the queue and requests active cancellation.

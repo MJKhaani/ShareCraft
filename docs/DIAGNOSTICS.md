@@ -67,3 +67,6 @@ On macOS 13+, use a code-signed ShareCraft.app, check System Settings > General 
 
 ### Selection check and transfer speed
 Use Check selection size and files to inspect local metadata and identify source planning failures before sending. Check permissions, supported portable filenames, duplicate paths, symlinks/reparse points, file count (1024), depth and total size (10 GiB). A successful check is advisory: filesystem contents may change. A speed estimate appears only when a live transfer has measurable payload progress; stalled or short transfers may never show a usable estimate. Outgoing bytes sent do not establish receipt of a v2 file batch. No preflight paths, speed samples or ETA are written to diagnostic logs.
+
+### Outgoing queue diagnosis
+Check Transfers > Queued for pause state, recipient and removal controls. A queued job waits for a free shared active slot. WouldBlock at manager spawn indicates slot exhaustion; other launch errors pause the queue. Review or remove the job before resuming. No queued paths, text or keys appear in diagnostic logs. Cancel all clears queued work and requests active cancellation; a blocking filesystem operation may delay active cancellation. No automatic failed-network-job retry or byte-offset resume.

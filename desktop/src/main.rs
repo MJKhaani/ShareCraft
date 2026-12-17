@@ -11,6 +11,7 @@ mod text_edit;
 mod selection;
 mod rates;
 mod preflight;
+mod send_queue;
 use text_edit::Editor;
 use selection::Selection;
 use std::{cell::Cell,rc::Rc};
@@ -31,11 +32,11 @@ impl Page{
     fn label(self)->&'static str{match self{Self::Devices=>"Devices",Self::Transfers=>"Transfers",Self::History=>"History",Self::Settings=>"Settings",Self::Diagnostics=>"Diagnostics"}}
 }
 #[derive(Clone,Copy,PartialEq,Eq)]
-enum TransferFilter{All,Pending,Active,Finished}
+enum TransferFilter{All,Pending,Active,Queued,Finished}
 impl TransferFilter{
-    fn label(self)->&'static str{match self{Self::All=>"All",Self::Pending=>"Needs review",Self::Active=>"Active",Self::Finished=>"Finished"}}
+    fn label(self)->&'static str{match self{Self::All=>"All",Self::Pending=>"Needs review",Self::Active=>"Active",Self::Queued=>"Queued",Self::Finished=>"Finished"}}
     fn matches(self,phase:Phase)->bool{
-        match self{Self::All=>true,Self::Pending=>matches!(phase,Phase::Verify|Phase::AwaitingApproval),Self::Active=>!phase.terminal(),Self::Finished=>phase.terminal()}
+        match self{Self::All=>true,Self::Pending=>matches!(phase,Phase::Verify|Phase::AwaitingApproval),Self::Active=>!phase.terminal(),Self::Queued=>false,Self::Finished=>phase.terminal()}
     }
 }
 #[derive(Clone)]
@@ -71,6 +72,7 @@ struct Desktop{
     notifier:notifications::Notifier,
     integration:integration::Controller,
     rates:rates::Rates,preflight:preflight::Preflight,transfer_filter:TransferFilter,
+    send_queue:send_queue::Queue,
 }
 impl Desktop{
     fn new(rt:Runtime,close_policy:Rc<Cell<bool>>,cx:&mut Context<Self>)->Self{
@@ -84,11 +86,12 @@ impl Desktop{
         let dark=rt.settings.dark_theme;
         let notifier=notifications::Notifier::new(rt.settings.native_notifications);
         let name_draft=Editor::new(rt.settings.device_name.clone());let listen_draft=Editor::new(rt.settings.listen.to_string());
-        Self{rt,page:Page::Devices,dark,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All}
+        Self{rt,page:Page::Devices,dark,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default()}
     }
     fn tick(&mut self){
         self.integration.poll();
         self.preflight.poll();
+        self.dispatch_queue();
         self.poll_scan();
         if self.auto_scan&&self.page==Page::Devices&&self.scan.is_none()&&Instant::now()>=self.next_scan{self.refresh();}
         let snapshots=self.rt.manager.snapshots();
@@ -155,6 +158,42 @@ impl Desktop{
             Ok(())=>{self.preflight.invalidate();"Review the selected files and recipient, then Send files.".into()},
             Err(message)=>message.into(),
         };
+    }
+    fn dispatch_queue(&mut self){
+        if self.send_queue.is_empty()||self.send_queue.paused(){return;}
+        let manager=&self.rt.manager;
+        match self.send_queue.dispatch(manager.available_slots()>0,|entry|{
+            let address=entry.recipient.address;
+            let key=entry.recipient.key.clone();
+            match &entry.payload{
+                send_queue::Payload::Files(paths)=>manager.send_files(address,key,paths.clone()),
+                send_queue::Payload::Text(text)=>manager.send_text(address,key,text.clone()),
+            }
+        }){
+            send_queue::Dispatch::Started(id)=>self.notice=format!("Queued job started as transfer #{id}. Compare verification codes."),
+            send_queue::Dispatch::Paused(kind)=>self.notice=format!("Queue paused: could not start job ({kind}). Review, remove or resume."),
+            _=>{}
+        }
+    }
+    fn enqueue_selected(&mut self,files:bool){
+        let Some(peer)=self.selected_peer()else{self.notice="Select a recipient first.".into();return;};
+        let recipient=send_queue::Recipient{address:peer.address,key:peer.key,label:peer.name};
+        let payload=if files{send_queue::Payload::Files(self.pending_files.paths().to_vec())}
+            else{send_queue::Payload::Text(self.draft.text().to_owned())};
+        match self.send_queue.enqueue(recipient,payload){
+            Ok(id)=>{
+                if files{self.pending_files.clear();self.preflight.invalidate();}else{self.draft.clear();}
+                self.transfer_filter=TransferFilter::All;self.page=Page::Transfers;
+                self.notice=if self.send_queue.paused(){format!("Queued job #{id}; resume the queue when ready.")}
+                    else{format!("Queued job #{id}; starts when a slot opens. Verification still required.")};
+            }
+            Err(e)=>self.notice=format!("Could not queue transfer: {e}"),
+        }
+    }
+    fn cancel_all_transfers(&mut self){
+        self.send_queue.cancel_all();
+        self.rt.manager.cancel_all();
+        self.notice="Queue cleared and paused; active cancellation requested.".into();
     }
     fn send_pending(&mut self){
         let Some(peer)=self.selected_peer()else{self.notice="Select a recipient first.".into();return;};
@@ -341,14 +380,16 @@ impl Desktop{
                 })));
             }
             list=list.child(review.child(div().flex().gap_2()
-                .child(button("send-staged","Send files",c,true,cx.listener(|this,_,_,cx|{this.send_pending();cx.notify();})))
+                .child(button("send-staged","Send files now",c,true,cx.listener(|this,_,_,cx|{this.send_pending();cx.notify();})))
+                .child(button("queue-staged","Queue files",c,false,cx.listener(|this,_,_,cx|{this.enqueue_selected(true);cx.notify();})))
                 .child(button("clear-staged","Clear selection",c,false,cx.listener(|this,_,_,cx|{this.pending_files.clear();this.preflight.invalidate();this.notice="Selection cleared.".into();cx.notify();})))));
         }
         if self.selected_peer().is_some(){
             list=list.child(panel(c).child("Send text to selected device")
                 .child(self.field(0,c,window,cx)).child(subtitle(format!("{} / 65536 bytes · Arrow keys, Shift to select, Ctrl/Cmd+A/C/X/V/Z",self.draft.len()),c))
                 .child(div().flex().flex_wrap().gap_2()
-                    .child(button("send-draft","Send message",c,true,cx.listener(|this,_,_,cx|{this.send_draft();cx.notify();})))
+                    .child(button("send-draft","Send message now",c,true,cx.listener(|this,_,_,cx|{this.send_draft();cx.notify();})))
+                    .child(button("queue-draft","Queue message",c,false,cx.listener(|this,_,_,cx|{this.enqueue_selected(false);cx.notify();})))
                     .child(button("clear-draft","Clear message",c,false,cx.listener(|this,_,_,cx|{this.draft.clear();cx.notify();})))
                     .child(button("clipboard","Send clipboard text",c,false,cx.listener(|this,_,_,cx|{this.send_clipboard(cx);cx.notify();})))));
         }
@@ -401,20 +442,53 @@ impl Desktop{
         }
         card
     }
+    fn queue_panel(&self,c:Colors,cx:&mut Context<Self>)->Div{
+        let mut section=panel(c).child(format!("Outgoing queue · {} / 8",self.send_queue.len()))
+            .child(subtitle(if self.send_queue.paused(){"Paused. No queued jobs will start."}else{"Starts when a transfer slot becomes available. Each job still requires verification."},c))
+            .child(button("queue-pause",if self.send_queue.paused(){"Resume queue"}else{"Pause queue"},c,false,cx.listener(|this,_,_,cx|{
+                this.send_queue.set_paused(!this.send_queue.paused());cx.notify();
+            })));
+        if !self.send_queue.is_empty(){
+            section=section.child(button("queue-clear","Remove all queued jobs and pause",c,false,cx.listener(|this,_,_,cx|{
+                this.send_queue.cancel_all();this.notice="Queued jobs removed.".into();cx.notify();
+            })));
+        }
+        for entry in self.send_queue.entries(){
+            let id=entry.id;
+            let label=if entry.recipient.label.is_empty(){"Selected peer"}else{entry.recipient.label.as_str()};
+            section=section.child(div().flex().items_center().justify_between().gap_2()
+                .child(div().flex_1().min_w_0().flex().flex_col().gap_1()
+                    .child(format!("#{id} · {}",entry.payload.summary()))
+                    .child(subtitle(format!("To {label} · {}",entry.recipient.address),c)))
+                .child(button(format!("queue-remove-{id}"),"Remove",c,false,cx.listener(move|this,_,_,cx|{
+                    if this.send_queue.cancel(id){this.notice="Queued job removed.".into();}
+                    cx.notify();
+                }))));
+        }
+        section.child(subtitle("Queue exists only in this session. Pause does not pause active transfers. Quit discards waiting jobs.",c))
+    }
     fn transfers(&self,c:Colors,cx:&mut Context<Self>)->Div{
-        let mut body=div().flex().flex_col().gap_3().child(title("Transfers")).child(subtitle("Four concurrent jobs. Verification and consent are per job.",c));
+        let mut body=div().flex().flex_col().gap_3().child(title("Transfers")).child(subtitle("Four concurrent jobs, eight waiting outgoing jobs. Verification and consent are per job.",c));
         let mut jobs=self.rt.manager.snapshots();
         let mut filters=div().flex().flex_wrap().gap_2();
-        for filter in [TransferFilter::All,TransferFilter::Pending,TransferFilter::Active,TransferFilter::Finished]{
-            let count=jobs.iter().filter(|s|filter.matches(s.phase)).count();
+        for filter in [TransferFilter::All,TransferFilter::Pending,TransferFilter::Active,TransferFilter::Queued,TransferFilter::Finished]{
+            let count=jobs.iter().filter(|s|filter.matches(s.phase)).count()+if matches!(filter,TransferFilter::All|TransferFilter::Queued){self.send_queue.len()}else{0};
             filters=filters.child(button(format!("transfer-filter-{}",filter.label()),format!("{} ({count})",filter.label()),c,self.transfer_filter==filter,cx.listener(move|this,_,_,cx|{this.transfer_filter=filter;cx.notify();})));
         }
         body=body.child(filters);
+        if !self.send_queue.is_empty()||jobs.iter().any(|s|!s.phase.terminal()){
+            body=body.child(button("cancel-all","Cancel all active and queued transfers",c,false,cx.listener(|this,_,_,cx|{this.cancel_all_transfers();cx.notify();})));
+        }
         jobs.retain(|s|self.transfer_filter.matches(s.phase));
-        // Review decisions first, then other live jobs, then terminal records.
         jobs.sort_by_key(|s|(if matches!(s.phase,Phase::Verify|Phase::AwaitingApproval){0}else if !s.phase.terminal(){1}else{2},std::cmp::Reverse(s.id)));
-        if jobs.is_empty(){body=body.child(panel(c).child("No transfers in this view."));}
-        for s in jobs{body=body.child(self.job_card(s,c,cx));}
+        let show_queue=matches!(self.transfer_filter,TransferFilter::All|TransferFilter::Queued);
+        if jobs.is_empty()&&!show_queue{body=body.child(panel(c).child("No transfers in this view."));}
+        let mut terminal=Vec::new();
+        for job in jobs{
+            if job.phase.terminal(){terminal.push(job);}else{body=body.child(self.job_card(job,c,cx));}
+        }
+        if show_queue{body=body.child(self.queue_panel(c,cx));}
+        for job in terminal{body=body.child(self.job_card(job,c,cx));}
         body
     }
     fn history(&self,c:Colors,cx:&mut Context<Self>)->Div{
@@ -480,7 +554,7 @@ impl Desktop{
                     this.report(result,"Background preference saved.");cx.notify();
                 })))
                 .child(subtitle("The receiver remains unlocked while minimized. Incoming transfers still require review and approval. Quit stops the receiver and cancels active transfers.",c))
-                .child(button("quit","Quit and cancel transfers",c,false,cx.listener(|this,_,_,cx|{this.close_policy.set(false);this.rt.manager.cancel_all();cx.quit();}))))
+                .child(button("quit","Quit and cancel transfers",c,false,cx.listener(|this,_,_,cx|{this.close_policy.set(false);this.cancel_all_transfers();cx.quit();}))))
             .child(panel(c).child("Native notifications")
                 .child(subtitle(self.notifier.label(),c))
                 .child(button("native-notifications",if s.native_notifications{"Native notifications: On"}else{"Native notifications: Off"},c,false,cx.listener(|this,_,_,cx|{
@@ -544,7 +618,7 @@ impl Render for Desktop{
         div().size_full().flex().bg(rgb(c.bg)).text_color(rgb(c.text)).child(nav)
             .child(div().flex_1().min_w_0().min_h_0().flex().flex_col()
                 .child(div().flex_none().p_4().border_b_1().border_color(rgb(c.border))
-                    .child(format!("{active} active · {pending} awaiting your decision")).child(subtitle(self.notice.clone(),c)))
+                    .child(format!("{active} active · {} queued · {pending} awaiting your decision",self.send_queue.len())).child(subtitle(self.notice.clone(),c)))
                 .child(div().id("content-scroll").flex_1().min_h_0().overflow_y_scroll().p_5().child(content)))
     }
 }
@@ -668,7 +742,7 @@ impl Launch{
             let jobs=view.rt.manager.snapshots();
             tray::Status{active:jobs.iter().filter(|s|!s.phase.terminal()).count(),
                 pending:jobs.iter().filter(|s|matches!(s.phase,Phase::Verify|Phase::AwaitingApproval)).count(),
-                listening:view.rt.receiver_running()}
+                queued:view.send_queue.len(),listening:view.rt.receiver_running()}
         });
         if self.last_status!=Some(status){
             let title=if status.pending>0{format!("ShareCraft — {} awaiting review",status.pending)}else{"ShareCraft".into()};
@@ -680,12 +754,12 @@ impl Launch{
                 match tray.next_action(){
                     Some(tray::Action::Open)=>{cx.activate(true);window.activate_window();}
                     Some(tray::Action::Transfers)=>{
-                        desktop.update(cx,|view,cx|{view.page=Page::Transfers;cx.notify();});
+                        desktop.update(cx,|view,cx|{view.page=Page::Transfers;view.transfer_filter=TransferFilter::All;cx.notify();});
                         cx.activate(true);window.activate_window();
                     }
                     Some(tray::Action::Quit)=>{
                         self.close_policy.set(false);
-                        desktop.update(cx,|view,_|view.rt.manager.cancel_all());
+                        desktop.update(cx,|view,_|view.cancel_all_transfers());
                         cx.quit();break;
                     }
                     None=>break,

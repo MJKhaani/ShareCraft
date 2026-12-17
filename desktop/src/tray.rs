@@ -7,10 +7,10 @@ use std::io;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Action{Open,Transfers,Quit}
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
-pub struct Status{pub active:usize,pub pending:usize,pub listening:bool}
+pub struct Status{pub active:usize,pub pending:usize,pub queued:usize,pub listening:bool}
 impl Status{
     pub fn label(self)->String{
-        format!("{} · {} active · {} awaiting review",if self.listening{"Receiver running"}else{"Receiver stopped"},self.active,self.pending)
+        format!("{} · {} active · {} queued · {} awaiting review",if self.listening{"Receiver running"}else{"Receiver stopped"},self.active,self.queued,self.pending)
     }
 }
 pub fn minimize_on_close(enabled:bool,tray_available:bool,unlocked:bool)->bool{
@@ -63,6 +63,6 @@ mod tests{
         }}}
     }
     #[test]fn status_contains_counts_only(){
-        assert_eq!(Status{active:2,pending:1,listening:true}.label(),"Receiver running · 2 active · 1 awaiting review");
+        assert_eq!(Status{active:2,pending:1,queued:3,listening:true}.label(),"Receiver running · 2 active · 3 queued · 1 awaiting review");
     }
 }

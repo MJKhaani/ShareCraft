@@ -167,13 +167,18 @@ impl Manager {
     pub fn snapshots(&self)->Vec<Snapshot> {
         self.inner.lock().unwrap().jobs.values().map(|j|j.state.lock().unwrap().snapshot.clone()).collect()
     }
+    /// Advisory capacity; spawn enforces the same limit atomically.
+    pub fn available_slots(&self)->usize {
+        let inner=self.inner.lock().unwrap();
+        MAX_ACTIVE.saturating_sub(inner.jobs.values().filter(|j|!j.state.lock().unwrap().snapshot.phase.terminal()).count())
+    }
     fn get(&self,id:u64)->io::Result<Arc<Job>> {
         self.inner.lock().unwrap().jobs.get(&id).cloned().ok_or_else(||error("unknown job"))
     }
     fn spawn(&self,outgoing:bool,work:impl FnOnce(Arc<Job>,Arc<SigningKey>,Arc<String>)->io::Result<String>+Send+'static)->io::Result<u64> {
         let mut inner=self.inner.lock().unwrap();
         if inner.jobs.values().filter(|j|!j.state.lock().unwrap().snapshot.phase.terminal()).count()>=MAX_ACTIVE {
-            return Err(error("all four transfer slots are occupied"));
+            return Err(io::Error::new(io::ErrorKind::WouldBlock,"all four transfer slots are occupied"));
         }
         while inner.jobs.len()>=MAX_RECORDS {
             let old=inner.jobs.iter().find(|(_,j)|j.state.lock().unwrap().snapshot.phase.terminal()).map(|(id,_)|*id);
@@ -188,7 +193,7 @@ impl Manager {
             let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||work(j.clone(),k,name)))
                 .unwrap_or_else(|_|Err(error("worker panicked")));
             j.finish(result,history.as_ref());
-        }) {inner.jobs.remove(&id);return Err(e);}
+        }) {inner.jobs.remove(&id);return Err(if e.kind()==io::ErrorKind::WouldBlock{io::Error::other("transfer worker could not start")}else{e});}
         Ok(id)
     }
     pub fn verify(&self,id:u64,code:&str)->io::Result<()> {
@@ -349,7 +354,9 @@ mod tests {
             ids.push(m.receive(l.accept().unwrap().0,root.path().to_owned()).unwrap());
         }
         clients.push(TcpStream::connect(l.local_addr().unwrap()).unwrap());
-        assert!(m.receive(l.accept().unwrap().0,root.path().to_owned()).is_err());
+        assert_eq!(m.available_slots(),0);
+        assert_eq!(m.receive(l.accept().unwrap().0,root.path().to_owned()).unwrap_err().kind(),io::ErrorKind::WouldBlock);
         m.cancel_all();for id in ids{wait_for(&m,id,Phase::Cancelled);}
+        assert_eq!(m.available_slots(),MAX_ACTIVE);
     }
 }

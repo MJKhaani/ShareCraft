@@ -131,3 +131,6 @@ The desktop preview includes a native tray/status item and an opt-in **Keep runn
 
 ### Notifications and macOS file opening
 Optional generic native transfer alerts are disabled by default, with a test action in Settings. Packaged Windows and bundled macOS applications use their own app identity; Linux/FreeBSD use the desktop notification service. macOS alternate document-open events stage local paths for review without changing default file associations. Native runtime verification and the full macOS Share Extension remain pending. Optional login launch is managed in Settings on portable Windows and Linux/BSD, with native MSIX StartupTask and macOS 13+ Login Items previews for signed applications. Normal identity unlock is still required; OS consent and policy apply.
+
+### Outgoing queue
+Explicitly queue file selections or text messages for the selected recipient. Up to eight waiting jobs and four shared active slots, pause/resume dispatch, individual removal and cancel all. Waiting jobs are session-only; each started transfer still requires verification and consent.

@@ -32,3 +32,5 @@ Milestone 17 improves non-secret keyboard editing; complete IME, mouse caret/sel
 Milestone 18 adds grapheme-aware keyboard editing, logical multiline navigation, bounded undo/redo and paginated per-item file selection review. Full IME, mouse selection and accessibility remain open. Native runtime and compilation acceptance remain pending.
 
 Milestone 19 adds optional local source preflight, human-readable byte progress, live estimated payload speed/ETA, transfer filters and review-first ordering. No WebRTC, final delivery receipt, or pause/resume capability is implied. Native validation remains pending.
+
+Milestone 20 adds an eight-job session-only FIFO outgoing queue with recipient pinning, pause/resume of dispatch, removal, cancel-all and generic tray counts. Four shared active slots remain. Persistent scheduling, byte-offset resume and automatic network-transfer retries remain outstanding.
