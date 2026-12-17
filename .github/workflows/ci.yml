@@ -1,0 +1,120 @@
+name: CI and tagged release
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            name: linux-x86_64
+          - os: macos-15
+            name: macos-aarch64
+          - os: macos-15-intel
+            name: macos-x86_64
+          - os: windows-latest
+            name: windows-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --all-targets
+      - run: cargo build --release
+      - shell: bash
+        run: |
+          mkdir -p dist
+          if [ -f target/release/sharecraft.exe ]; then
+            cp target/release/sharecraft.exe dist/sharecraft-${{ matrix.name }}.exe
+          else
+            cp target/release/sharecraft dist/sharecraft-${{ matrix.name }}
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+  freebsd:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: vmactions/freebsd-vm@v1
+        with:
+          usesh: true
+          prepare: pkg install -y rust
+          run: |
+            set -eu
+            cargo test --all-targets
+            cargo build --release
+            mkdir -p dist
+            cp target/release/sharecraft dist/sharecraft-freebsd-x86_64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: freebsd-x86_64
+          path: dist/*
+          if-no-files-found: error
+  openbsd:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: vmactions/openbsd-vm@v1
+        with:
+          usesh: true
+          prepare: pkg_add rust
+          run: |
+            set -eu
+            cargo test --all-targets
+            cargo build --release
+            mkdir -p dist
+            cp target/release/sharecraft dist/sharecraft-openbsd-x86_64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openbsd-x86_64
+          path: dist/*
+          if-no-files-found: error
+  netbsd:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: vmactions/netbsd-vm@v1
+        with:
+          usesh: true
+          prepare: pkgin -y install rust
+          run: |
+            set -eu
+            cargo test --all-targets
+            cargo build --release
+            mkdir -p dist
+            cp target/release/sharecraft dist/sharecraft-netbsd-x86_64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: netbsd-x86_64
+          path: dist/*
+          if-no-files-found: error
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [desktop, freebsd, openbsd, netbsd]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums and publish prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -eu
+          test "$(find dist -maxdepth 1 -type f | wc -l)" -eq 7
+          (cd dist && sha256sum sharecraft-* > SHA256SUMS)
+          gh release create "$TAG" dist/* --verify-tag --prerelease --generate-notes --title "ShareCraft $TAG"

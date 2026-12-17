@@ -1,0 +1,8 @@
+/target/
+/dist/
+/reference/
+/landrop-extracted/
+landrop-extracted.zip
+LanDrop.zip
+*.log
+.env
