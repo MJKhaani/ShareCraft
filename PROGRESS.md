@@ -192,3 +192,6 @@
 
 ## Milestone 33 — encrypted protocol data-channel bridge
 - Added transport-neutral ordered reliable binary channel trait and bounded Read/Write adapter, 16 KiB message segmentation, partial reads, EOF/failure handling and absolute/idle deadlines. Tests use bounded in-memory message channels and existing encrypted Session handshake, expected keys, SAS equality and 1 MiB logical message exchange; malformed packet and deadline tests. No actual WebRTC library, ICE, SCTP or remote transfer manager integration yet. Previous TLS CI 50285588600 running at inspection, no result claimed. WebRTC estimate 42%; SVG updated. New tests await CI.
+
+## Milestone 34 — portable TLS test repair and channel deadlines
+- CI 50285848984: nine targets passed; Windows TLS fixture generation failed due to MSYS rewriting OpenSSL subject argument, and both macOS TLS tests rejected generated certificate extensions. Replaced external fixture dependency with feature-gated rcgen 0.13.2 ephemeral in-memory CA and leaf generation; TLS trust/name validation unchanged. CI tests signaling-tls-tests and builds production signaling-tls separately. Channel adapter now rejects late backend returns and retains EOF. New CI pending. WebRTC estimate remains 42%; no actual WebRTC engine added in this repair milestone.

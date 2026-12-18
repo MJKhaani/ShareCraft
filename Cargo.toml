@@ -23,9 +23,16 @@ socket2 = "0.5"
 
 [features]
 signaling-tls = ["dep:rustls"]
+signaling-tls-tests = ["signaling-tls", "dep:rcgen"]
 
 [dependencies.rustls]
 version = "0.23"
 optional = true
 default-features = false
 features = ["std", "ring"]
+
+[dependencies.rcgen]
+version = "=0.13.2"
+optional = true
+default-features = false
+features = ["ring", "crypto"]

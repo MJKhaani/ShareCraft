@@ -35,15 +35,8 @@ jobs:
         run: python3 scripts/render_progress.py --check
       - run: cargo test --all-targets
       - name: TLS feature and certificate integration tests
-        shell: bash
-        run: |
-          set -eu
-          dir="$(mktemp -d)"
-          trap 'rm -rf "$dir"' EXIT
-          sh scripts/generate-tls-test-fixtures.sh "$dir"
-          export SHARECRAFT_TLS_TEST_DIR="$dir"
-          cargo test --all-targets --features signaling-tls
-          cargo build --release --features signaling-tls --bin sharecraft-signaling
+        run: cargo test --all-targets --features signaling-tls-tests
+      - run: cargo build --release --features signaling-tls --bin sharecraft-signaling
       - run: cargo build --release
       - shell: bash
         run: |

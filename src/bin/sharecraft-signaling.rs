@@ -150,17 +150,32 @@ mod tests{
         x.ping().unwrap();
         drop(x);drop(y);server.join().unwrap();
     }
-    #[cfg(feature="signaling-tls")]
+    #[cfg(feature="signaling-tls-tests")]
     #[test]fn tls_authenticated_route_and_certificate_rejection(){
         use sharecraft::signaling_tls::{client_config,server_config,accept};
-        use rustls::pki_types::{CertificateDer,PrivatePkcs8KeyDer,ServerName};
-        // Fixtures are generated at test time by the CI script. A missing
-        // fixture is a hard failure in the dedicated feature test.
-        let dir=std::path::PathBuf::from(std::env::var_os("SHARECRAFT_TLS_TEST_DIR").expect("generate TLS fixtures and set SHARECRAFT_TLS_TEST_DIR"));
-        let read=|name:&str|fs::read(dir.join(name)).unwrap();
-        let trusted=client_config(vec![CertificateDer::from(read("ca.der"))]).unwrap();
-        let unrelated=client_config(vec![CertificateDer::from(read("other.der"))]).unwrap();
-        let config=server_config(vec![CertificateDer::from(read("server.der"))],PrivatePkcs8KeyDer::from(read("server.pk8")).into()).unwrap();
+        use rustls::pki_types::{PrivatePkcs8KeyDer,ServerName};
+        use rcgen::{Certificate,CertificateParams,KeyPair,IsCa,BasicConstraints,KeyUsagePurpose,ExtendedKeyUsagePurpose,DnType};
+        // In-memory, ephemeral test keys avoid platform OpenSSL/LibreSSL
+        // extension encoders, shell path conversion, and fixture files.
+        fn ca(name:&str)->(Certificate,KeyPair){
+            let key=KeyPair::generate().unwrap();
+            let mut params=CertificateParams::new(Vec::<String>::new()).unwrap();
+            params.distinguished_name.push(DnType::CommonName,name);
+            params.is_ca=IsCa::Ca(BasicConstraints::Constrained(0));
+            params.key_usages=vec![KeyUsagePurpose::KeyCertSign,KeyUsagePurpose::CrlSign];
+            (params.self_signed(&key).unwrap(),key)
+        }
+        let (root,root_key)=ca("ShareCraft test root");
+        let (other,_)=ca("Unrelated test root");
+        let leaf_key=KeyPair::generate().unwrap();
+        let mut leaf=CertificateParams::new(vec!["localhost".to_string()]).unwrap();
+        leaf.distinguished_name.push(DnType::CommonName,"localhost");
+        leaf.key_usages=vec![KeyUsagePurpose::DigitalSignature];
+        leaf.extended_key_usages=vec![ExtendedKeyUsagePurpose::ServerAuth];
+        let cert=leaf.signed_by(&leaf_key,&root,&root_key).unwrap();
+        let trusted=client_config(vec![root.der().clone()]).unwrap();
+        let unrelated=client_config(vec![other.der().clone()]).unwrap();
+        let config=server_config(vec![cert.der().clone()],PrivatePkcs8KeyDer::from(leaf_key.serialize_der()).into()).unwrap();
         let a=identity();let b=identity();
         let shared=Arc::new(Mutex::new(Relay::new([public_id(&a),public_id(&b)].into_iter().collect()).unwrap()));
         let listener=bind_loopback("127.0.0.1:0".parse().unwrap()).unwrap();

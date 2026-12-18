@@ -38,10 +38,12 @@ impl<C:BinaryChannel> Stream<C>{
 impl<C:BinaryChannel> Read for Stream<C>{
     fn read(&mut self,out:&mut [u8])->io::Result<usize>{
         if out.is_empty(){return Ok(0);}
+        if self.eof{return Ok(0);}
         let deadline=self.deadline()?;
         if self.offset==self.buffer.len(){
-            if self.eof{return Ok(0);}
-            match self.channel.receive_binary(MAX_PACKET,deadline){
+            let result=self.channel.receive_binary(MAX_PACKET,deadline);
+            if Instant::now()>=deadline{self.failed=true;return Err(io::ErrorKind::TimedOut.into());}
+            match result{
                 Ok(Some(packet)) if !packet.is_empty()&&packet.len()<=MAX_PACKET=>{
                     self.buffer=packet;self.offset=0;
                 }
@@ -61,7 +63,9 @@ impl<C:BinaryChannel> Write for Stream<C>{
         let deadline=self.deadline()?;
         if self.eof{return Err(io::ErrorKind::BrokenPipe.into());}
         let count=data.len().min(MAX_PACKET);
-        match self.channel.send_binary(&data[..count],deadline){
+        let result=self.channel.send_binary(&data[..count],deadline);
+        if Instant::now()>=deadline{self.failed=true;return Err(io::ErrorKind::TimedOut.into());}
+        match result{
             Ok(())=>Ok(count),
             Err(e)=>{self.failed=true;Err(e)}
         }
@@ -112,7 +116,7 @@ mod tests{
         assert_eq!(s.receive().unwrap(),b"reply");assert_eq!(s.code,worker.join().unwrap());
     }
     #[test]fn split_reads_and_eof(){
-        let (mut a,b)=pair();a.tx.send(vec![1,2,3]).unwrap();drop(a);
+        let (a,b)=pair();a.tx.send(vec![1,2,3]).unwrap();drop(a);
         let mut s=stream(b);let mut out=[0;2];
         assert_eq!(s.read(&mut out).unwrap(),2);assert_eq!(out,[1,2]);
         assert_eq!(s.read(&mut out).unwrap(),1);assert_eq!(out[0],3);
