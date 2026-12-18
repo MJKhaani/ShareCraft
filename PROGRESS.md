@@ -174,3 +174,6 @@
 
 ## Milestone 27 — signaling relay core
 - Added transport-independent allowlisted challenge/response authentication, single-use 15-second challenges, per-connection handles, explicit receiver grants, signed ordered routing and bounded per-client queues. Queue backpressure preserves sequence for retry. Retired grants remain reserved for the relay lifetime; connection expiry/disconnect invalidates grants. Tests for authentication replay, unauthorized routing, reconnect and backpressure. Network listener/TLS adapter, admission-epoch binding across process restarts, rate limiting and actual WebRTC remain pending. Previous CI queued at inspection. WebRTC estimate 17%; SVG updated.
+
+## Milestone 28 — local signaling executable
+- Previous relay-core CI 50199155794 succeeded. Added separate experimental sharecraft-signaling executable with explicit --local-test, loopback-only binding, bounded length-prefixed JSON, connection-local challenge authentication, grant/route/poll requests, fixed deadlines, connection cap and per-connection request limit. No TLS, remote binding, request-invitation flow or real WebRTC engine. Local integration tests added; current CI pending. Existing release artifacts unchanged; default cargo run remains sharecraft. WebRTC estimate 22%, SVG updated.
