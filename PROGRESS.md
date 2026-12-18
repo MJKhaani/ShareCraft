@@ -183,3 +183,6 @@
 
 ## Milestone 30 — reusable signaling client
 - Milestone 29 CI 50203470924: all 12 targets passed. Extracted shared wire codec and added worker-oriented synchronous local-only client with authentication, invitation polling/decisions, accepted-session negotiation, signed message verification, exact-byte retry after queue backpressure and disconnect on ambiguous I/O. End-to-end executable test now uses client for signed offer and answer. No TLS or actual WebRTC engine, no automatic startup. WebRTC estimate 32%; SVG updated. Current tests await CI.
+
+## Milestone 31 — optional TLS signaling transport
+- Milestone 30 CI 50215485420 passed all 12 targets. Added feature-gated rustls TLS 1.3 transport with explicit CA trust and server-name validation, shared deadline-aware wire abstraction, and TLS local-test server mode accepting DER certificate and PKCS#8 key. Default build remains dependency-light; no insecure certificate bypass. Server remains loopback-only, not production ready. Added empty-trust test; full TLS integration and feature CI pending. WebRTC estimate 36%; SVG updated.

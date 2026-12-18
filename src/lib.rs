@@ -8,6 +8,8 @@ pub mod diagnostics;
 pub mod signaling;
 pub mod signaling_wire;
 pub mod signaling_client;
+#[cfg(feature="signaling-tls")]
+pub mod signaling_tls;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use blake2::{digest::consts::U16, Blake2b, Blake2b512, Digest};
 use chacha20poly1305::{aead::{Aead, KeyInit}, ChaCha20Poly1305, Nonce};

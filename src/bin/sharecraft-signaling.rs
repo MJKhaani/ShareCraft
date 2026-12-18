@@ -1,7 +1,7 @@
 //! Experimental loopback-only signaling server. Never expose via a proxy.
 use sharecraft::signaling::relay::{Relay,Handle};
 use std::{collections::BTreeSet,fs,io::{self,Read},net::{SocketAddr,TcpListener,TcpStream},sync::{Arc,Mutex,atomic::{AtomicUsize,Ordering}},thread,time::{Duration,Instant}};
-use sharecraft::signaling_wire::{Request,Reply,read_frame,write_frame};
+use sharecraft::signaling_wire::{Request,Reply,read_frame,write_frame,Wire};
 const MAX_CONNECTIONS:usize=64;
 const AUTH_TIME:Duration=Duration::from_secs(15);
 const IDLE_TIME:Duration=Duration::from_secs(60);
@@ -15,7 +15,7 @@ struct Login {relay:Shared,handle:Handle}
 impl Drop for Login{
     fn drop(&mut self){if let Ok(mut r)=self.relay.lock(){r.disconnect(&self.handle);}}
 }
-fn authenticate(stream:&mut TcpStream,relay:&Shared)->io::Result<Login>{
+fn authenticate(stream:&mut impl Wire,relay:&Shared)->io::Result<Login>{
     let until=Instant::now()+AUTH_TIME;
     let Request::Hello{peer}=read_frame(stream,until)? else{return Err(invalid());};
     let nonce=lock(relay)?.challenge(&peer)?;
@@ -46,8 +46,7 @@ fn dispatch(login:&Login,request:Request)->io::Result<Reply>{
         _=>Err(invalid()),
     }
 }
-fn serve(mut stream:TcpStream,relay:Shared)->io::Result<()>{
-    stream.set_nodelay(true)?;
+fn serve(mut stream:impl Wire,relay:Shared)->io::Result<()>{
     let login=authenticate(&mut stream,&relay)?;
     let until=Instant::now()+CONNECTION_TIME;
     let mut window=Instant::now();let mut requests=0;
@@ -72,24 +71,46 @@ fn bind_loopback(address:SocketAddr)->io::Result<TcpListener>{
 }
 fn run()->io::Result<()>{
     let args:Vec<_>=std::env::args().collect();
-    if args.len()!=4||args[1]!="--local-test"{
-        return Err(io::Error::other("Usage: sharecraft-signaling --local-test 127.0.0.1:52639 ALLOWLIST.json"));
+    let local=args.len()==4&&args[1]=="--local-test";
+    #[cfg(feature="signaling-tls")]
+    let tls=args.len()==6&&args[1]=="--tls-test";
+    #[cfg(not(feature="signaling-tls"))]
+    let tls=false;
+    if !local&&!tls{
+        return Err(io::Error::other("Usage: sharecraft-signaling --local-test 127.0.0.1:52639 ALLOWLIST.json (TLS feature: --tls-test ADDRESS ALLOWLIST.json CERT.der KEY.pk8)"));
     }
     let address:SocketAddr=args[2].parse().map_err(|_|invalid())?;
     let mut data=Vec::new();fs::File::open(&args[3])?.take(8193).read_to_end(&mut data)?;
     if data.len()>8192{return Err(invalid());}
     let allowed:BTreeSet<String>=serde_json::from_slice(&data).map_err(|_|invalid())?;
     let relay=Arc::new(Mutex::new(Relay::new(allowed)?));
+    #[cfg(feature="signaling-tls")]
+    let tls_config=if tls{
+        use rustls::pki_types::{CertificateDer,PrivatePkcs8KeyDer};
+        fn bounded(path:&str)->io::Result<Vec<u8>>{
+            let mut data=Vec::new();fs::File::open(path)?.take(65537).read_to_end(&mut data)?;
+            if data.is_empty()||data.len()>65536{return Err(invalid());}Ok(data)
+        }
+        Some(sharecraft::signaling_tls::server_config(vec![CertificateDer::from(bounded(&args[4])?)],PrivatePkcs8KeyDer::from(bounded(&args[5])?).into())?)
+    }else{None};
     let listener=bind_loopback(address)?;
     let active=Arc::new(AtomicUsize::new(0));
-    eprintln!("Experimental local-only signaling service listening on {}. No TLS. Do not proxy or expose.",listener.local_addr()?);
+    eprintln!("Experimental local-only signaling service listening on {} (TLS: {}). Do not proxy or expose.",listener.local_addr()?,tls);
     for incoming in listener.incoming(){
         let stream=incoming?;
         if active.load(Ordering::Acquire)>=MAX_CONNECTIONS{drop(stream);continue;}
         active.fetch_add(1,Ordering::AcqRel);
         let slot=Slot(active.clone());let shared=relay.clone();
+        #[cfg(feature="signaling-tls")]
+        let config=tls_config.clone();
         if thread::Builder::new().name("signaling-connection".into()).spawn(move||{
-            let _slot=slot;let _=serve(stream,shared);
+            let _slot=slot;
+            #[cfg(feature="signaling-tls")]
+            if let Some(config)=config{
+                if let Ok(wire)=sharecraft::signaling_tls::accept(stream,config){let _=serve(wire,shared);}
+                return;
+            }
+            let _=stream.set_nodelay(true);let _=serve(stream,shared);
         }).is_err(){eprintln!("Signaling connection worker unavailable.");}
     }
     Ok(())

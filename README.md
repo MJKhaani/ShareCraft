@@ -146,3 +146,5 @@ Enter or paste a numeric `IP:PORT PUBLIC_KEY` to select a direct peer. Remembere
 
 ### Experimental signaling service (development only)
 A separate local test executable is available from source with `cargo run --bin sharecraft-signaling -- --local-test 127.0.0.1:52639 allowlist.json`. It tests authenticated signaling routing only. The allowlist is a JSON array of device public keys. No TLS or actual remote transfer support yet; do not proxy or expose it. LAN sharing remains independent. See [protocol documentation](docs/PROTOCOL.md).
+
+Optional experimental TLS signaling transport: build with `cargo build --features signaling-tls --bin sharecraft-signaling`. See protocol documentation for loopback-only TLS test configuration. This is not a production remote-sharing service.

@@ -1,14 +1,14 @@
 //! Synchronous experimental client; call from a worker, never the GUI thread.
-//! Plaintext loopback only. No automatic connections or transfer authorization.
-use crate::{public_id,state::key_ok,signaling::{self,Kind,Negotiation,Signal,relay::{Invitation,InvitationStatus}},signaling_wire::{Request,Reply,read_frame,write_frame,REQUEST_TIME}};
+//! Plaintext loopback or explicit TLS feature. No automatic connections or transfer authorization.
+use crate::{public_id,state::key_ok,signaling::{self,Kind,Negotiation,Signal,relay::{Invitation,InvitationStatus}},signaling_wire::{Request,Reply,read_frame,write_frame,REQUEST_TIME,Wire}};
 use k256::ecdsa::SigningKey;
-use std::{collections::{BTreeMap,BTreeSet},io,net::{SocketAddr,TcpStream,Shutdown},time::Instant};
+use std::{collections::{BTreeMap,BTreeSet},io,net::{SocketAddr,TcpStream},time::Instant};
 const MAX_SESSIONS:usize=16;
 const MAX_IDS:usize=4096;
 fn invalid()->io::Error{io::Error::new(io::ErrorKind::InvalidData,"invalid signaling reply or state")}
 struct Active{negotiation:Negotiation,pending:Option<Vec<u8>>}
 pub struct Client{
-    stream:Option<TcpStream>,local:String,
+    stream:Option<Box<dyn Wire+Send>>,local:String,
     outgoing:BTreeMap<String,Invitation>,
     incoming:BTreeMap<String,Invitation>,
     active:BTreeMap<String,Active>,
@@ -17,8 +17,16 @@ pub struct Client{
 impl Client{
     pub fn connect_local(address:SocketAddr,identity:&SigningKey)->io::Result<Self>{
         if !address.ip().is_loopback()||address.port()==0{return Err(invalid());}
-        let mut stream=TcpStream::connect_timeout(&address,REQUEST_TIME)?;
+        let stream=TcpStream::connect_timeout(&address,REQUEST_TIME)?;
         stream.set_nodelay(true)?;
+        Self::authenticate(Box::new(stream),identity)
+    }
+    #[cfg(feature="signaling-tls")]
+    pub fn connect_tls(address:SocketAddr,name:rustls::pki_types::ServerName<'static>,config:std::sync::Arc<rustls::ClientConfig>,identity:&SigningKey)->io::Result<Self>{
+        let socket=TcpStream::connect_timeout(&address,REQUEST_TIME)?;
+        Self::authenticate(crate::signaling_tls::connect(socket,name,config)?,identity)
+    }
+    fn authenticate(mut stream:Box<dyn Wire+Send>,identity:&SigningKey)->io::Result<Self>{
         let local=public_id(identity);
         write_frame(&mut stream,&Request::Hello{peer:local.clone()})?;
         let Reply::Challenge{nonce}=read_frame(&mut stream,Instant::now()+REQUEST_TIME)? else{return Err(invalid());};
@@ -41,7 +49,7 @@ impl Client{
         }
     }
     pub fn disconnect(&mut self){
-        if let Some(s)=self.stream.take(){let _=s.shutdown(Shutdown::Both);}
+        self.stream.take();
         self.outgoing.clear();self.incoming.clear();self.active.clear();
     }
     fn unexpected<T>(&mut self)->io::Result<T>{self.disconnect();Err(invalid())}
