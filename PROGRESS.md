@@ -165,3 +165,6 @@
 
 ## Milestone 24 — experimental independent signaling envelope
 - Added signed, bounded offer/answer/ICE envelope primitives, random session identifiers, canonical identities, recipient/session/sequence binding and tamper tests. No networking or vendor service calls. Caller must implement atomic sequence tracking, session expiry and offer authorization. No actual WebRTC engine, signaling server, TURN or UI yet. Tests await CI. WebRTC estimate 5% for foundation only; main only.
+
+## Milestone 25 — signaling negotiation lifecycle
+- Added explicitly authorized per-session negotiation state with fixed 120-second lifetime, 256 messages per direction, ordered offer/answer/ICE transitions, atomic sequence consumption and explicit close. Duplicate/out-of-order messages rejected within the live state. Tests cover exchange, replay, expiry and bounds. Cross-session replay prevention requires a future admission registry; no networking or actual WebRTC yet. Previous milestone CI queued at inspection; new tests unverified. WebRTC estimate 8%; canonical SVG updated.

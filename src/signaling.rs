@@ -96,3 +96,91 @@ mod tests{
         assert!(Signal::sign(&a,public_id(&b),new_session(),0,Kind::Ice,"x".repeat(MAX_PAYLOAD+1)).is_err());
     }
 }
+
+
+/// One explicitly authorized negotiation. No implicit acceptance of offers.
+/// Keep this state under exclusive ownership (or a mutex) for each session.
+pub struct Negotiation {
+    local:String,
+    peer:String,
+    session:String,
+    initiator:bool,
+    deadline:std::time::Instant,
+    sent:u32,
+    received:u32,
+    offered:bool,
+    answered:bool,
+    closed:bool,
+}
+const SESSION_LIFETIME:std::time::Duration=std::time::Duration::from_secs(120);
+const MAX_SIGNALS:u32=256;
+impl Negotiation {
+    pub fn new(local:String,peer:String,session:String,initiator:bool)->io::Result<Self>{
+        key(&local)?;key(&peer)?;canonical::<32>(&session)?;
+        if local==peer{return Err(invalid("self negotiation"));}
+        Ok(Self{local,peer,session,initiator,deadline:std::time::Instant::now()+SESSION_LIFETIME,sent:0,received:0,offered:false,answered:false,closed:false})
+    }
+    pub fn expired(&self)->bool{self.closed||std::time::Instant::now()>=self.deadline}
+    pub fn close(&mut self){self.closed=true;}
+    pub fn answered(&self)->bool{self.answered&&!self.expired()}
+    fn check(&self,kind:Kind,outgoing:bool)->io::Result<()>{
+        if self.expired(){return Err(invalid("negotiation closed or expired"));}
+        if (if outgoing{self.sent}else{self.received})>=MAX_SIGNALS{return Err(invalid("signaling message limit"));}
+        let from_initiator=outgoing==self.initiator;
+        let allowed=match kind{
+            Kind::Offer=>from_initiator&&!self.offered,
+            Kind::Answer=>!from_initiator&&self.offered&&!self.answered,
+            Kind::Ice=>self.offered&&(from_initiator||self.answered),
+        };
+        if !allowed{return Err(invalid("unexpected signaling transition"));}
+        Ok(())
+    }
+    fn advance(&mut self,kind:Kind,outgoing:bool){
+        match kind{Kind::Offer=>self.offered=true,Kind::Answer=>self.answered=true,Kind::Ice=>{}}
+        if outgoing{self.sent+=1;}else{self.received+=1;}
+    }
+    /// Generate the next signed message. If delivery fails, retry the same bytes
+    /// or close the session; do not generate a replacement sequence.
+    pub fn send(&mut self,identity:&SigningKey,kind:Kind,payload:String)->io::Result<Vec<u8>>{
+        if public_id(identity)!=self.local{return Err(invalid("wrong local identity"));}
+        self.check(kind,true)?;
+        let bytes=Signal::sign(identity,self.peer.clone(),self.session.clone(),self.sent,kind,payload)?.encode()?;
+        self.advance(kind,true);Ok(bytes)
+    }
+    /// Verify and consume the next incoming sequence as one mutable operation.
+    pub fn receive(&mut self,bytes:&[u8])->io::Result<Signal>{
+        if self.expired(){return Err(invalid("negotiation closed or expired"));}
+        let signal=Signal::parse_verified(bytes,&self.local,&self.peer,&self.session,self.received)?;
+        self.check(signal.kind,false)?;
+        self.advance(signal.kind,false);Ok(signal)
+    }
+}
+#[cfg(test)]
+mod negotiation_tests{
+    use super::*;
+    #[test]fn ordered_exchange_and_replay(){
+        let a=crate::identity();let b=crate::identity();let ak=public_id(&a);let bk=public_id(&b);let id=new_session();
+        let mut x=Negotiation::new(ak.clone(),bk.clone(),id.clone(),true).unwrap();
+        let mut y=Negotiation::new(bk,ak,id,false).unwrap();
+        assert!(x.send(&a,Kind::Ice,"candidate".into()).is_err());
+        assert!(y.send(&b,Kind::Answer,"answer".into()).is_err());
+        let offer=x.send(&a,Kind::Offer,"offer".into()).unwrap();
+        y.receive(&offer).unwrap();assert!(y.receive(&offer).is_err());
+        assert!(x.send(&a,Kind::Offer,"duplicate".into()).is_err());
+        let answer=y.send(&b,Kind::Answer,"answer".into()).unwrap();
+        x.receive(&answer).unwrap();assert!(x.answered()&&y.answered());
+        let first=x.send(&a,Kind::Ice,"first".into()).unwrap();
+        let second=x.send(&a,Kind::Ice,"second".into()).unwrap();
+        assert!(y.receive(&second).is_err());y.receive(&first).unwrap();y.receive(&second).unwrap();
+        y.close();assert!(y.receive(&second).is_err());
+    }
+    #[test]fn expiry_and_limit(){
+        let a=crate::identity();let b=crate::identity();
+        let mut x=Negotiation::new(public_id(&a),public_id(&b),new_session(),true).unwrap();
+        x.deadline=std::time::Instant::now();
+        assert!(x.send(&a,Kind::Offer,"offer".into()).is_err());
+        let mut x=Negotiation::new(public_id(&a),public_id(&b),new_session(),true).unwrap();
+        x.sent=MAX_SIGNALS;
+        assert!(x.send(&a,Kind::Offer,"offer".into()).is_err());
+    }
+}
