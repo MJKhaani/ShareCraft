@@ -171,3 +171,6 @@
 
 ## Milestone 26 — bounded signaling admission registry
 - CI 50196179381: 11 build targets succeeded; macOS ARM64 core cancelled; aggregate failure, no failing job reported. Added process-local registry with 16 active negotiations, 4096 lifetime session IDs, fail-closed exhaustion, verified initial offer admission and expiry/retirement without ID reuse. External admission authorization and fresh authenticated epoch on restart remain required. Tests cover invalid offers, replay after retirement, expiry and capacity. No network server or WebRTC engine yet. WebRTC estimate 12%; SVG regenerated. New CI pending.
+
+## Milestone 27 — signaling relay core
+- Added transport-independent allowlisted challenge/response authentication, single-use 15-second challenges, per-connection handles, explicit receiver grants, signed ordered routing and bounded per-client queues. Queue backpressure preserves sequence for retry. Retired grants remain reserved for the relay lifetime; connection expiry/disconnect invalidates grants. Tests for authentication replay, unauthorized routing, reconnect and backpressure. Network listener/TLS adapter, admission-epoch binding across process restarts, rate limiting and actual WebRTC remain pending. Previous CI queued at inspection. WebRTC estimate 17%; SVG updated.

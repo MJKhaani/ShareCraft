@@ -273,3 +273,162 @@ mod registry_tests{
         assert!(r.initiate(public_id(&b)).is_err());
     }
 }
+
+
+/// Transport-independent routing state for an opt-in signaling service.
+/// The network adapter must bind each challenge and authenticated handle
+/// to exactly one TLS connection and enforce connection/IP rate limits.
+pub mod relay {
+    use super::*;
+    use std::{collections::{BTreeMap,BTreeSet,VecDeque},time::{Duration,Instant}};
+    const MAX_CLIENTS:usize=64;
+    const MAX_QUEUE:usize=8;
+    const MAX_CHALLENGES:usize=64;
+    const CHALLENGE_TTL:Duration=Duration::from_secs(15);
+    const CONNECTION_TTL:Duration=Duration::from_secs(3600);
+    const MAX_GRANTS:usize=256;
+    pub struct Challenge {nonce:String,peer:String,until:Instant}
+    #[derive(Clone,Debug,PartialEq,Eq)]
+    pub struct Handle {peer:String,epoch:String}
+    struct Client {epoch:String,until:Instant,queue:VecDeque<Vec<u8>>}
+    struct Grant {initiator:String,responder:String,until:Instant,next_offer:u32,next_answer:u32,offered:bool,answered:bool}
+    pub struct Relay {
+        allowed:BTreeSet<String>,
+        pending:BTreeMap<String,Challenge>,
+        clients:BTreeMap<String,Client>,
+        grants:BTreeMap<String,Grant>,
+        used:BTreeSet<String>,
+    }
+    fn auth_digest(peer:&str,nonce:&str)->io::Result<[u8;32]>{
+        key(peer)?;
+        let mut data=b"ShareCraft relay authentication v1\0".to_vec();
+        data.extend_from_slice(&canonical::<33>(peer)?);
+        data.extend_from_slice(&canonical::<32>(nonce)?);
+        Ok(hash256(&data))
+    }
+    pub fn prove(identity:&SigningKey,nonce:&str)->io::Result<String>{
+        let sig:Signature=identity.sign_prehash(&auth_digest(&public_id(identity),nonce)?)
+            .map_err(|_|invalid("authentication signing failed"))?;
+        Ok(STANDARD.encode(sig.to_bytes()))
+    }
+    impl Relay {
+        pub fn new(allowed:BTreeSet<String>)->io::Result<Self>{
+            if allowed.len()>MAX_CLIENTS{return Err(invalid("relay allowlist too large"));}
+            for peer in &allowed{key(peer)?;}
+            Ok(Self{allowed,pending:Default::default(),clients:Default::default(),grants:Default::default(),used:Default::default()})
+        }
+        pub fn sweep(&mut self){
+            let now=Instant::now();
+            self.pending.retain(|_,c|c.until>now);
+            self.clients.retain(|_,c|c.until>now);
+            let clients=&self.clients;
+            self.grants.retain(|_,g|g.until>now&&clients.contains_key(&g.initiator)&&clients.contains_key(&g.responder));
+        }
+        pub fn challenge(&mut self,peer:&str)->io::Result<String>{
+            self.sweep();
+            if !self.allowed.contains(peer)||self.clients.contains_key(peer)||self.pending.len()>=MAX_CHALLENGES||
+                self.pending.values().any(|c|c.peer==peer){
+                return Err(invalid("relay admission unavailable"));
+            }
+            let nonce=new_session();
+            self.pending.insert(nonce.clone(),Challenge{nonce:nonce.clone(),peer:peer.into(),until:Instant::now()+CHALLENGE_TTL});
+            Ok(nonce)
+        }
+        /// Consumes challenge even when the proof is invalid.
+        pub fn authenticate(&mut self,nonce:&str,proof:&str)->io::Result<Handle>{
+            self.sweep();
+            let c=self.pending.remove(nonce).ok_or_else(||invalid("unknown or expired challenge"))?;
+            let sig=Signature::from_slice(&canonical::<64>(proof)?).map_err(|_|invalid("invalid authentication proof"))?;
+            key(&c.peer)?.verify_prehash(&auth_digest(&c.peer,&c.nonce)?,&sig).map_err(|_|invalid("authentication failed"))?;
+            if self.clients.contains_key(&c.peer)||self.clients.len()>=MAX_CLIENTS{return Err(invalid("relay admission unavailable"));}
+            let epoch=new_session();
+            self.clients.insert(c.peer.clone(),Client{epoch:epoch.clone(),until:Instant::now()+CONNECTION_TTL,queue:VecDeque::new()});
+            Ok(Handle{peer:c.peer,epoch})
+        }
+        fn authorized(&self,h:&Handle)->bool{
+            self.clients.get(&h.peer).is_some_and(|c|c.epoch==h.epoch&&c.until>Instant::now())
+        }
+        pub fn disconnect(&mut self,h:&Handle){
+            if self.authorized(h){self.clients.remove(&h.peer);self.sweep();}
+        }
+        /// Receiver explicitly grants a fresh session ID to an online initiator.
+        /// The adapter must obtain this grant from the authenticated receiver,
+        /// not infer consent from presence or allowlist membership.
+        pub fn grant(&mut self,receiver:&Handle,initiator:&str,id:&str)->io::Result<()>{
+            self.sweep();canonical::<32>(id)?;
+            if !self.authorized(receiver)||receiver.peer==initiator||!self.clients.contains_key(initiator)||
+                self.used.contains(id)||self.used.len()>=MAX_SESSION_IDS||self.grants.len()>=MAX_GRANTS{
+                return Err(invalid("relay grant unavailable"));
+            }
+            self.used.insert(id.into());
+            self.grants.insert(id.into(),Grant{initiator:initiator.into(),responder:receiver.peer.clone(),until:Instant::now()+SESSION_LIFETIME,next_offer:0,next_answer:0,offered:false,answered:false});
+            Ok(())
+        }
+        /// Verify the authenticated sender, exact granted pair and next sequence
+        /// before enqueuing. Queue-full never consumes sequence state.
+        pub fn route(&mut self,sender:&Handle,bytes:&[u8])->io::Result<()>{
+            self.sweep();
+            if !self.authorized(sender)||bytes.len()>MAX_SIGNAL{return Err(invalid("relay route unavailable"));}
+            let raw:Signal=serde_json::from_slice(bytes).map_err(|_|invalid("invalid signaling JSON"))?;
+            let grant=self.grants.get_mut(&raw.session).ok_or_else(||invalid("no active relay grant"))?;
+            let initiating=sender.peer==grant.initiator;
+            let (target,next)=if initiating{(&grant.responder,grant.next_offer)}else if sender.peer==grant.responder{(&grant.initiator,grant.next_answer)}else{return Err(invalid("wrong relay sender"));};
+            if next>=MAX_SIGNALS{return Err(invalid("relay message limit"));}
+            let s=Signal::parse_verified(bytes,target,&sender.peer,&raw.session,next)?;
+            let ok=match s.kind{Kind::Offer=>initiating&&!grant.offered,Kind::Answer=>!initiating&&grant.offered&&!grant.answered,Kind::Ice=>grant.offered&&(initiating||grant.answered)};
+            if !ok{return Err(invalid("invalid relay transition"));}
+            let client=self.clients.get_mut(target).ok_or_else(||invalid("recipient unavailable"))?;
+            if client.queue.len()>=MAX_QUEUE{return Err(io::Error::new(io::ErrorKind::WouldBlock,"recipient queue full"));}
+            client.queue.push_back(bytes.to_vec());
+            match s.kind{Kind::Offer=>grant.offered=true,Kind::Answer=>grant.answered=true,Kind::Ice=>{}}
+            if initiating{grant.next_offer+=1;}else{grant.next_answer+=1;}
+            Ok(())
+        }
+        pub fn receive(&mut self,h:&Handle)->io::Result<Option<Vec<u8>>>{
+            self.sweep();
+            if !self.authorized(h){return Err(invalid("relay connection unavailable"));}
+            Ok(self.clients.get_mut(&h.peer).unwrap().queue.pop_front())
+        }
+    }
+    #[cfg(test)]
+    mod tests{
+        use super::*;
+        fn login(relay:&mut Relay,k:&SigningKey)->Handle{
+            let n=relay.challenge(&public_id(k)).unwrap();
+            let proof=prove(k,&n).unwrap();
+            let h=relay.authenticate(&n,&proof).unwrap();
+            assert!(relay.authenticate(&n,&proof).is_err());h
+        }
+        #[test]fn authorization_and_routing(){
+            let a=crate::identity();let b=crate::identity();let c=crate::identity();
+            let mut r=Relay::new([public_id(&a),public_id(&b)].into_iter().collect()).unwrap();
+            assert!(r.challenge(&public_id(&c)).is_err());
+            let x=login(&mut r,&a);let y=login(&mut r,&b);
+            let id=new_session();
+            let offer=Signal::sign(&a,public_id(&b),id.clone(),0,Kind::Offer,"offer".into()).unwrap().encode().unwrap();
+            assert!(r.route(&x,&offer).is_err());
+            r.grant(&y,&public_id(&a),&id).unwrap();
+            assert!(r.route(&y,&offer).is_err());
+            r.route(&x,&offer).unwrap();assert!(r.route(&x,&offer).is_err());
+            assert_eq!(r.receive(&y).unwrap(),Some(offer));
+            assert!(r.receive(&x).unwrap().is_none());
+            r.disconnect(&x);let replacement=login(&mut r,&a);
+            assert!(r.receive(&x).is_err());
+            assert!(r.grant(&y,&public_id(&a),&id).is_err());
+            assert!(r.receive(&replacement).unwrap().is_none());
+        }
+        #[test]fn queue_backpressure_does_not_consume_sequence(){
+            let a=crate::identity();let b=crate::identity();
+            let mut r=Relay::new([public_id(&a),public_id(&b)].into_iter().collect()).unwrap();
+            let x=login(&mut r,&a);let y=login(&mut r,&b);let id=new_session();
+            r.grant(&y,&public_id(&a),&id).unwrap();
+            for i in 0..MAX_QUEUE{
+                let s=Signal::sign(&a,public_id(&b),id.clone(),i as u32,if i==0{Kind::Offer}else{Kind::Ice},"payload".into()).unwrap().encode().unwrap();
+                r.route(&x,&s).unwrap();
+            }
+            let s=Signal::sign(&a,public_id(&b),id,MAX_QUEUE as u32,Kind::Ice,"next".into()).unwrap().encode().unwrap();
+            assert_eq!(r.route(&x,&s).unwrap_err().kind(),io::ErrorKind::WouldBlock);
+            r.receive(&y).unwrap();r.route(&x,&s).unwrap();
+        }
+    }
+}
