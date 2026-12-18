@@ -177,3 +177,6 @@
 
 ## Milestone 28 — local signaling executable
 - Previous relay-core CI 50199155794 succeeded. Added separate experimental sharecraft-signaling executable with explicit --local-test, loopback-only binding, bounded length-prefixed JSON, connection-local challenge authentication, grant/route/poll requests, fixed deadlines, connection cap and per-connection request limit. No TLS, remote binding, request-invitation flow or real WebRTC engine. Local integration tests added; current CI pending. Existing release artifacts unchanged; default cargo run remains sharecraft. WebRTC estimate 22%, SVG updated.
+
+## Milestone 29 — authenticated signaling invitations
+- Milestone 28: all seven core CI jobs passed at inspection (graphical jobs pending). Implemented server-generated session invitations, receiver-only listing/decisions, initiator-only status, bounded invitations and expiry. Accepted invitations create the exact grant; decline/expiry/disconnect cannot be revived within relay lifetime. Added loopback end-to-end invitation and routing test plus authorization, capacity and expiration tests. Existing manual grant remains a local-test path. TLS and actual WebRTC remain pending. WebRTC estimate 27%; canonical JSON and SVG synchronized. New CI pending.

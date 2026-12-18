@@ -1,5 +1,5 @@
 //! Experimental loopback-only signaling server. Never expose via a proxy.
-use sharecraft::signaling::{relay::{Relay,Handle},MAX_SIGNAL};
+use sharecraft::signaling::{relay::{Relay,Handle,Invitation,InvitationStatus},MAX_SIGNAL};
 use serde::{Deserialize,Serialize};
 use std::{collections::BTreeSet,fs,io::{self,Read,Write},net::{SocketAddr,TcpListener,TcpStream},sync::{Arc,Mutex,atomic::{AtomicUsize,Ordering}},thread,time::{Duration,Instant}};
 const FRAME_LIMIT:usize=MAX_SIGNAL*2+4096;
@@ -15,6 +15,10 @@ enum Request{
     Hello{peer:String},
     Authenticate{proof:String},
     Grant{initiator:String,session:String},
+    Invite{receiver:String},
+    Invitations,
+    Decide{session:String,accept:bool},
+    InvitationStatus{session:String},
     Route{signal:serde_json::Value},
     Receive,
     Ping,
@@ -26,6 +30,9 @@ enum Reply{
     Ok,
     Message{signal:serde_json::Value},
     Empty,
+    Invitation{invitation:Invitation},
+    Invitations{invitations:Vec<Invitation>},
+    InvitationStatus{status:InvitationStatus},
     Error{code:String},
 }
 fn read_exact_until(stream:&mut TcpStream,mut output:&mut [u8],until:Instant)->io::Result<()>{
@@ -91,6 +98,10 @@ fn authenticate(stream:&mut TcpStream,relay:&Shared)->io::Result<Login>{
 fn dispatch(login:&Login,request:Request)->io::Result<Reply>{
     let mut r=lock(&login.relay)?;
     match request{
+        Request::Invite{receiver}=>Ok(Reply::Invitation{invitation:r.invite(&login.handle,&receiver)?}),
+        Request::Invitations=>Ok(Reply::Invitations{invitations:r.invitations(&login.handle)?}),
+        Request::Decide{session,accept}=>{r.decide(&login.handle,&session,accept)?;Ok(Reply::Ok)}
+        Request::InvitationStatus{session}=>Ok(Reply::InvitationStatus{status:r.invitation_status(&login.handle,&session)?}),
         Request::Grant{initiator,session}=>{r.grant(&login.handle,&initiator,&session)?;Ok(Reply::Ok)}
         Request::Route{signal}=>{
             let data=serde_json::to_vec(&signal).map_err(|_|invalid())?;
@@ -156,7 +167,7 @@ fn main(){if let Err(e)=run(){eprintln!("ShareCraft signaling: {e}");std::proces
 #[cfg(test)]
 mod tests{
     use super::*;
-    use sharecraft::{identity,public_id,signaling::{new_session,Kind,Signal,relay::prove}};
+    use sharecraft::{identity,public_id,signaling::{Kind,Signal,relay::prove}};
     use k256::ecdsa::SigningKey;
     fn connect(address:SocketAddr,key:&SigningKey)->TcpStream{
         let mut s=TcpStream::connect(address).unwrap();
@@ -181,8 +192,13 @@ mod tests{
             }
             for t in threads{t.join().unwrap();}
         });
-        let mut x=connect(addr,&a);let mut y=connect(addr,&b);let id=new_session();
-        assert!(matches!(request(&mut y,Request::Grant{initiator:public_id(&a),session:id.clone()}),Reply::Ok));
+        let mut x=connect(addr,&a);let mut y=connect(addr,&b);
+        let Reply::Invitation{invitation}=request(&mut x,Request::Invite{receiver:public_id(&b)}) else{panic!("invitation expected")};
+        let id=invitation.session.clone();
+        assert!(matches!(request(&mut y,Request::Invitations),Reply::Invitations{invitations} if invitations==vec![invitation]));
+        assert!(matches!(request(&mut x,Request::InvitationStatus{session:id.clone()}),Reply::InvitationStatus{status:InvitationStatus::Pending}));
+        assert!(matches!(request(&mut y,Request::Decide{session:id.clone(),accept:true}),Reply::Ok));
+        assert!(matches!(request(&mut x,Request::InvitationStatus{session:id.clone()}),Reply::InvitationStatus{status:InvitationStatus::Accepted}));
         let signal=Signal::sign(&a,public_id(&b),id.clone(),0,Kind::Offer,"test offer".into()).unwrap();
         assert!(matches!(request(&mut x,Request::Route{signal:serde_json::to_value(signal).unwrap()}),Reply::Ok));
         let Reply::Message{signal}=request(&mut y,Request::Receive) else{panic!("message expected")};

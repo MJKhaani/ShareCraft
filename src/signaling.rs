@@ -287,16 +287,26 @@ pub mod relay {
     const CHALLENGE_TTL:Duration=Duration::from_secs(15);
     const CONNECTION_TTL:Duration=Duration::from_secs(3600);
     const MAX_GRANTS:usize=256;
+    const MAX_INVITATIONS:usize=64;
+    const MAX_PENDING_PER_PEER:usize=4;
+    const INVITATION_TTL:Duration=Duration::from_secs(60);
     pub struct Challenge {nonce:String,peer:String,until:Instant}
     #[derive(Clone,Debug,PartialEq,Eq)]
     pub struct Handle {peer:String,epoch:String}
     struct Client {epoch:String,until:Instant,queue:VecDeque<Vec<u8>>}
+    #[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
+    pub struct Invitation {pub session:String,pub initiator:String,pub responder:String}
+    #[derive(Clone,Copy,Debug,Serialize,Deserialize,PartialEq,Eq)]
+    #[serde(rename_all="snake_case")]
+    pub enum InvitationStatus {Pending,Accepted,Declined,Unavailable}
+    struct PendingInvitation {details:Invitation,until:Instant,status:InvitationStatus}
     struct Grant {initiator:String,responder:String,until:Instant,next_offer:u32,next_answer:u32,offered:bool,answered:bool}
     pub struct Relay {
         allowed:BTreeSet<String>,
         pending:BTreeMap<String,Challenge>,
         clients:BTreeMap<String,Client>,
         grants:BTreeMap<String,Grant>,
+        invitations:BTreeMap<String,PendingInvitation>,
         used:BTreeSet<String>,
     }
     fn auth_digest(peer:&str,nonce:&str)->io::Result<[u8;32]>{
@@ -315,7 +325,7 @@ pub mod relay {
         pub fn new(allowed:BTreeSet<String>)->io::Result<Self>{
             if allowed.len()>MAX_CLIENTS{return Err(invalid("relay allowlist too large"));}
             for peer in &allowed{key(peer)?;}
-            Ok(Self{allowed,pending:Default::default(),clients:Default::default(),grants:Default::default(),used:Default::default()})
+            Ok(Self{allowed,pending:Default::default(),clients:Default::default(),grants:Default::default(),invitations:Default::default(),used:Default::default()})
         }
         pub fn sweep(&mut self){
             let now=Instant::now();
@@ -323,6 +333,7 @@ pub mod relay {
             self.clients.retain(|_,c|c.until>now);
             let clients=&self.clients;
             self.grants.retain(|_,g|g.until>now&&clients.contains_key(&g.initiator)&&clients.contains_key(&g.responder));
+            self.invitations.retain(|_,i|i.until>now&&clients.contains_key(&i.details.initiator)&&clients.contains_key(&i.details.responder));
         }
         pub fn challenge(&mut self,peer:&str)->io::Result<String>{
             self.sweep();
@@ -350,6 +361,48 @@ pub mod relay {
         }
         pub fn disconnect(&mut self,h:&Handle){
             if self.authorized(h){self.clients.remove(&h.peer);self.sweep();}
+        }
+        /// Authenticated initiator requests a fresh server-generated session.
+        /// No grant is created until the intended receiver explicitly accepts.
+        pub fn invite(&mut self,sender:&Handle,receiver:&str)->io::Result<Invitation>{
+            self.sweep();
+            if !self.authorized(sender)||sender.peer==receiver||!self.clients.contains_key(receiver)||
+                self.invitations.len()>=MAX_INVITATIONS||self.used.len()>=MAX_SESSION_IDS||
+                self.invitations.values().filter(|i|i.details.initiator==sender.peer).count()>=MAX_PENDING_PER_PEER||
+                self.invitations.values().filter(|i|i.details.responder==receiver).count()>=MAX_PENDING_PER_PEER{
+                return Err(invalid("invitation unavailable"));
+            }
+            let session=new_session();
+            if !self.used.insert(session.clone()){return Err(invalid("session collision"));}
+            let details=Invitation{session:session.clone(),initiator:sender.peer.clone(),responder:receiver.into()};
+            self.invitations.insert(session,PendingInvitation{details:details.clone(),until:Instant::now()+INVITATION_TTL,status:InvitationStatus::Pending});
+            Ok(details)
+        }
+        pub fn invitations(&mut self,receiver:&Handle)->io::Result<Vec<Invitation>>{
+            self.sweep();
+            if !self.authorized(receiver){return Err(invalid("relay connection unavailable"));}
+            Ok(self.invitations.values().filter(|i|i.details.responder==receiver.peer&&i.status==InvitationStatus::Pending).map(|i|i.details.clone()).collect())
+        }
+        /// Only the exact authenticated recipient can decide. A decision is final.
+        pub fn decide(&mut self,receiver:&Handle,id:&str,accept:bool)->io::Result<()>{
+            self.sweep();
+            if !self.authorized(receiver){return Err(invalid("relay connection unavailable"));}
+            let invitation=self.invitations.get_mut(id).ok_or_else(||invalid("invitation unavailable"))?;
+            if invitation.details.responder!=receiver.peer||invitation.status!=InvitationStatus::Pending{
+                return Err(invalid("invitation unavailable"));
+            }
+            if accept{
+                if self.grants.len()>=MAX_GRANTS{return Err(invalid("relay grant unavailable"));}
+                self.grants.insert(id.into(),Grant{initiator:invitation.details.initiator.clone(),responder:receiver.peer.clone(),until:Instant::now()+SESSION_LIFETIME,next_offer:0,next_answer:0,offered:false,answered:false});
+                invitation.status=InvitationStatus::Accepted;
+                invitation.until=Instant::now()+SESSION_LIFETIME;
+            }else{invitation.status=InvitationStatus::Declined;}
+            Ok(())
+        }
+        pub fn invitation_status(&mut self,sender:&Handle,id:&str)->io::Result<InvitationStatus>{
+            self.sweep();
+            if !self.authorized(sender){return Err(invalid("relay connection unavailable"));}
+            Ok(self.invitations.get(id).filter(|i|i.details.initiator==sender.peer).map_or(InvitationStatus::Unavailable,|i|i.status))
         }
         /// Receiver explicitly grants a fresh session ID to an online initiator.
         /// The adapter must obtain this grant from the authenticated receiver,
@@ -416,6 +469,45 @@ pub mod relay {
             assert!(r.receive(&x).is_err());
             assert!(r.grant(&y,&public_id(&a),&id).is_err());
             assert!(r.receive(&replacement).unwrap().is_none());
+        }
+        #[test]fn invitation_requires_receiver_decision(){
+            let a=crate::identity();let b=crate::identity();let c=crate::identity();
+            let mut r=Relay::new([public_id(&a),public_id(&b),public_id(&c)].into_iter().collect()).unwrap();
+            let x=login(&mut r,&a);let y=login(&mut r,&b);let z=login(&mut r,&c);
+            let invitation=r.invite(&x,&public_id(&b)).unwrap();
+            let id=invitation.session.clone();
+            assert_eq!(r.invitations(&y).unwrap(),vec![invitation]);
+            assert!(r.invitations(&z).unwrap().is_empty());
+            assert_eq!(r.invitation_status(&z,&id).unwrap(),InvitationStatus::Unavailable);
+            assert!(r.decide(&x,&id,true).is_err());assert!(r.decide(&z,&id,true).is_err());
+            let offer=Signal::sign(&a,public_id(&b),id.clone(),0,Kind::Offer,"offer".into()).unwrap().encode().unwrap();
+            assert!(r.route(&x,&offer).is_err());
+            r.decide(&y,&id,true).unwrap();
+            assert_eq!(r.invitation_status(&x,&id).unwrap(),InvitationStatus::Accepted);
+            assert!(r.decide(&y,&id,false).is_err());
+            r.route(&x,&offer).unwrap();
+            assert_eq!(r.receive(&y).unwrap(),Some(offer));
+            let rejected=r.invite(&x,&public_id(&b)).unwrap().session;
+            r.decide(&y,&rejected,false).unwrap();
+            assert_eq!(r.invitation_status(&x,&rejected).unwrap(),InvitationStatus::Declined);
+            assert!(r.decide(&y,&rejected,true).is_err());
+            let expired=r.invite(&x,&public_id(&b)).unwrap().session;
+            r.invitations.get_mut(&expired).unwrap().until=Instant::now();
+            assert_eq!(r.invitation_status(&x,&expired).unwrap(),InvitationStatus::Unavailable);
+            assert!(r.decide(&y,&expired,true).is_err());
+            assert!(r.grant(&y,&public_id(&a),&expired).is_err());
+        }
+        #[test]fn invitation_capacity_and_disconnect(){
+            let a=crate::identity();let b=crate::identity();
+            let mut r=Relay::new([public_id(&a),public_id(&b)].into_iter().collect()).unwrap();
+            let x=login(&mut r,&a);let y=login(&mut r,&b);
+            let mut ids=Vec::new();
+            for _ in 0..MAX_PENDING_PER_PEER{ids.push(r.invite(&x,&public_id(&b)).unwrap().session);}
+            assert!(r.invite(&x,&public_id(&b)).is_err());
+            r.disconnect(&y);
+            assert_eq!(r.invitation_status(&x,&ids[0]).unwrap(),InvitationStatus::Unavailable);
+            let new_y=login(&mut r,&b);
+            assert!(r.decide(&new_y,&ids[0],true).is_err());
         }
         #[test]fn queue_backpressure_does_not_consume_sequence(){
             let a=crate::identity();let b=crate::identity();
