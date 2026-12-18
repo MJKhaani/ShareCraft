@@ -84,7 +84,7 @@
     {
       "feature": "WebRTC connectivity",
       "label": "WebRTC connectivity",
-      "percent": 38
+      "percent": 42
     },
     {
       "feature": "Native installation packages",

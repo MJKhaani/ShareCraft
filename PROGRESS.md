@@ -189,3 +189,6 @@
 
 ## Milestone 32 — TLS integration test coverage
 - Milestone 31 standard CI 50219990201 passed all 12 targets (TLS feature not enabled). Added ephemeral CA/leaf/unrelated CA generation, TLS client/server invitation and signed offer/answer integration test, wrong hostname and unrelated trust root rejection, dedicated TLS feature test/build step in Windows, Linux and both macOS core jobs. No private keys committed; BSD baseline unchanged. New feature jobs await validation; OpenSSL CLI availability on CI runners must be confirmed. WebRTC estimate 38%; SVG updated. No public deployment or WebRTC data engine yet.
+
+## Milestone 33 — encrypted protocol data-channel bridge
+- Added transport-neutral ordered reliable binary channel trait and bounded Read/Write adapter, 16 KiB message segmentation, partial reads, EOF/failure handling and absolute/idle deadlines. Tests use bounded in-memory message channels and existing encrypted Session handshake, expected keys, SAS equality and 1 MiB logical message exchange; malformed packet and deadline tests. No actual WebRTC library, ICE, SCTP or remote transfer manager integration yet. Previous TLS CI 50285588600 running at inspection, no result claimed. WebRTC estimate 42%; SVG updated. New tests await CI.

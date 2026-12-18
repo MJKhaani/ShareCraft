@@ -8,6 +8,7 @@ pub mod diagnostics;
 pub mod signaling;
 pub mod signaling_wire;
 pub mod signaling_client;
+pub mod data_channel;
 #[cfg(feature="signaling-tls")]
 pub mod signaling_tls;
 use base64::{engine::general_purpose::STANDARD, Engine};
