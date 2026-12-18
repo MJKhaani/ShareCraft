@@ -186,3 +186,6 @@
 
 ## Milestone 31 — optional TLS signaling transport
 - Milestone 30 CI 50215485420 passed all 12 targets. Added feature-gated rustls TLS 1.3 transport with explicit CA trust and server-name validation, shared deadline-aware wire abstraction, and TLS local-test server mode accepting DER certificate and PKCS#8 key. Default build remains dependency-light; no insecure certificate bypass. Server remains loopback-only, not production ready. Added empty-trust test; full TLS integration and feature CI pending. WebRTC estimate 36%; SVG updated.
+
+## Milestone 32 — TLS integration test coverage
+- Milestone 31 standard CI 50219990201 passed all 12 targets (TLS feature not enabled). Added ephemeral CA/leaf/unrelated CA generation, TLS client/server invitation and signed offer/answer integration test, wrong hostname and unrelated trust root rejection, dedicated TLS feature test/build step in Windows, Linux and both macOS core jobs. No private keys committed; BSD baseline unchanged. New feature jobs await validation; OpenSSL CLI availability on CI runners must be confirmed. WebRTC estimate 38%; SVG updated. No public deployment or WebRTC data engine yet.

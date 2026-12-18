@@ -150,6 +150,43 @@ mod tests{
         x.ping().unwrap();
         drop(x);drop(y);server.join().unwrap();
     }
+    #[cfg(feature="signaling-tls")]
+    #[test]fn tls_authenticated_route_and_certificate_rejection(){
+        use sharecraft::signaling_tls::{client_config,server_config,accept};
+        use rustls::pki_types::{CertificateDer,PrivatePkcs8KeyDer,ServerName};
+        // Fixtures are generated at test time by the CI script. A missing
+        // fixture is a hard failure in the dedicated feature test.
+        let dir=std::path::PathBuf::from(std::env::var_os("SHARECRAFT_TLS_TEST_DIR").expect("generate TLS fixtures and set SHARECRAFT_TLS_TEST_DIR"));
+        let read=|name:&str|fs::read(dir.join(name)).unwrap();
+        let trusted=client_config(vec![CertificateDer::from(read("ca.der"))]).unwrap();
+        let unrelated=client_config(vec![CertificateDer::from(read("other.der"))]).unwrap();
+        let config=server_config(vec![CertificateDer::from(read("server.der"))],PrivatePkcs8KeyDer::from(read("server.pk8")).into()).unwrap();
+        let a=identity();let b=identity();
+        let shared=Arc::new(Mutex::new(Relay::new([public_id(&a),public_id(&b)].into_iter().collect()).unwrap()));
+        let listener=bind_loopback("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr=listener.local_addr().unwrap();
+        let server=thread::spawn(move||{
+            let mut workers=Vec::new();
+            for _ in 0..4{
+                let (socket,_)=listener.accept().unwrap();let c=config.clone();let r=shared.clone();
+                workers.push(thread::spawn(move||{if let Ok(wire)=accept(socket,c){let _=serve(wire,r);}}));
+            }
+            for w in workers{w.join().unwrap();}
+        });
+        let name=||ServerName::try_from("localhost").unwrap();
+        assert!(Client::connect_tls(addr,name(),unrelated,&a).is_err());
+        assert!(Client::connect_tls(addr,ServerName::try_from("wrong.example").unwrap(),trusted.clone(),&a).is_err());
+        let mut x=Client::connect_tls(addr,name(),trusted.clone(),&a).unwrap();
+        let mut y=Client::connect_tls(addr,name(),trusted,&b).unwrap();
+        let invitation=x.invite(&public_id(&b)).unwrap();let id=invitation.session.clone();
+        assert_eq!(y.invitations().unwrap(),vec![invitation.clone()]);
+        y.decide(&invitation,true).unwrap();x.start_accepted(&id).unwrap();
+        x.send(&id,&a,Kind::Offer,"encrypted offer".into()).unwrap();
+        assert_eq!(y.receive().unwrap().unwrap().payload,"encrypted offer");
+        y.send(&id,&b,Kind::Answer,"encrypted answer".into()).unwrap();
+        assert_eq!(x.receive().unwrap().unwrap().payload,"encrypted answer");
+        drop(x);drop(y);server.join().unwrap();
+    }
     #[test]fn rejects_public_bind(){
         assert!(bind_loopback("0.0.0.0:0".parse().unwrap()).is_err());
         assert!(bind_loopback("[::]:0".parse().unwrap()).is_err());
