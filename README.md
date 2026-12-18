@@ -140,3 +140,6 @@ Inspect the complete offered file list, individual file sizes, destination and r
 
 ### Received files and recovery
 Completed incoming file transfers have a native file-manager reveal action. Diagnostics > Received batches provides a bounded, read-only inventory of published and incomplete/active batches, including batches from previous sessions. The CLI also offers `batch-list DIR`. Nothing is automatically deleted, recovered, or opened.
+
+### Direct and remembered devices
+Enter or paste a numeric `IP:PORT PUBLIC_KEY` to select a direct peer. Remembered devices can have local labels and explicitly saved endpoints for future sessions. Addresses are routing hints, not online status or authentication; every transfer still requires identity verification and consent.

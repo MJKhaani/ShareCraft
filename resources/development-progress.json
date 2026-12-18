@@ -9,12 +9,12 @@
     {
       "feature": "Device discovery",
       "label": "Device discovery",
-      "percent": 85
+      "percent": 88
     },
     {
       "feature": "Identity management",
       "label": "Identity management",
-      "percent": 90
+      "percent": 92
     },
     {
       "feature": "Native credential integration",
@@ -34,7 +34,7 @@
     {
       "feature": "Settings and configuration",
       "label": "Settings & configuration",
-      "percent": 85
+      "percent": 89
     },
     {
       "feature": "Transfer history",
@@ -49,7 +49,7 @@
     {
       "feature": "Desktop GUI",
       "label": "Desktop GUI",
-      "percent": 86
+      "percent": 88
     },
     {
       "feature": "Graphical setup wizard",

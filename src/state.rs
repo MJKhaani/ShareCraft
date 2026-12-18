@@ -40,8 +40,14 @@ fn write<T:Serialize>(path:&Path,value:&T)->io::Result<()>{
     Ok(())
 }
 fn label_ok(s:&str)->bool{!s.trim().is_empty()&&s.len()<=256&&!s.chars().any(char::is_control)}
-fn key_ok(s:&str)->bool{
+pub fn key_ok(s:&str)->bool{
     STANDARD.decode(s).ok().is_some_and(|bytes|bytes.len()==33&&STANDARD.encode(&bytes)==s&&k256::ecdsa::VerifyingKey::from_sec1_bytes(&bytes).is_ok())
+}
+/// Numeric unicast endpoint, not a wildcard, multicast or broadcast.
+pub fn endpoint_ok(a:SocketAddr)->bool{
+    if a.port()==0||a.ip().is_unspecified()||a.ip().is_multicast(){return false;}
+    if let std::net::IpAddr::V4(ip)=a.ip(){if ip.is_broadcast(){return false;}}
+    true
 }
 fn default_dark_theme()->bool{true}
 #[derive(Clone,Debug,Serialize,Deserialize)]
@@ -59,9 +65,11 @@ pub struct Settings{
     #[serde(default)]
     pub native_notifications:bool,
     pub trusted_devices:BTreeMap<String,String>,
+    #[serde(default)]
+    pub saved_endpoints:BTreeMap<String,SocketAddr>,
 }
 impl Default for Settings{
-    fn default()->Self{Self{version:1,device_name:"ShareCraft".into(),listen:"0.0.0.0:52638".parse().unwrap(),discoverable:false,download_dir:None,retain_history:false,dark_theme:true,background_on_close:false,native_notifications:false,trusted_devices:BTreeMap::new()}}
+    fn default()->Self{Self{version:1,device_name:"ShareCraft".into(),listen:"0.0.0.0:52638".parse().unwrap(),discoverable:false,download_dir:None,retain_history:false,dark_theme:true,background_on_close:false,native_notifications:false,trusted_devices:BTreeMap::new(),saved_endpoints:BTreeMap::new()}}
 }
 impl Settings{
     pub fn validate(&self)->io::Result<()>{
@@ -69,6 +77,7 @@ impl Settings{
         if !label_ok(&self.device_name)||self.listen.port()==0{return Err(invalid("invalid device name or port"));}
         if self.discoverable&&(!self.listen.is_ipv4()||!self.listen.ip().is_unspecified()){return Err(invalid("visible mode requires wildcard IPv4 bind"));}
         if self.trusted_devices.len()>MAX_TRUST||self.trusted_devices.iter().any(|(k,v)|!key_ok(k)||!label_ok(v)){return Err(invalid("invalid trusted device list"));}
+        if self.saved_endpoints.len()>MAX_TRUST||self.saved_endpoints.iter().any(|(k,a)|!self.trusted_devices.contains_key(k)||!endpoint_ok(*a)){return Err(invalid("invalid saved endpoint list"));}
         Ok(())
     }
     pub fn load(path:&Path)->io::Result<Self>{
@@ -82,7 +91,21 @@ impl Settings{
         if self.trusted_devices.len()>=MAX_TRUST&&!self.trusted_devices.contains_key(&key){return Err(invalid("trusted device list full"));}
         self.trusted_devices.insert(key,label);Ok(())
     }
-    pub fn forget(&mut self,key:&str)->bool{self.trusted_devices.remove(key).is_some()}
+    pub fn rename_remembered(&mut self,key:&str,label:String)->io::Result<()>{
+        if !label_ok(&label){return Err(invalid("invalid remembered device label"));}
+        let existing=self.trusted_devices.get_mut(key).ok_or_else(||invalid("remembered device not found"))?;
+        *existing=label;Ok(())
+    }
+    /// Store an explicitly selected endpoint for an already verified/remembered key.
+    /// This is a routing hint, not authorization or proof of reachability.
+    pub fn save_endpoint(&mut self,key:&str,address:SocketAddr)->io::Result<()>{
+        if !self.trusted_devices.contains_key(key)||!endpoint_ok(address){return Err(invalid("remembered key and valid numeric endpoint required"));}
+        self.saved_endpoints.insert(key.into(),address);Ok(())
+    }
+    pub fn remove_endpoint(&mut self,key:&str)->bool{self.saved_endpoints.remove(key).is_some()}
+    pub fn forget(&mut self,key:&str)->bool{
+        self.saved_endpoints.remove(key);self.trusted_devices.remove(key).is_some()
+    }
 }
 #[derive(Clone,Debug,Serialize,Deserialize)]
 pub struct HistoryEntry{
@@ -137,6 +160,33 @@ mod tests{
         let raw=fs::read_to_string(&path).unwrap();
         for sensitive in ["123456","peer-secret","secret-filename","secret-text"]{assert!(!raw.contains(sensitive));}
         let loaded=History::open(path).unwrap();assert_eq!(loaded.entries().len(),256);loaded.clear().unwrap();assert!(loaded.entries().is_empty());
+    }
+    #[test]fn endpoint_roundtrip_and_forget(){
+        let dir=tempfile::tempdir().unwrap();let path=dir.path().join("settings.json");
+        let mut s=Settings::default();let key=crate::public_id(&crate::identity());
+        let address="192.0.2.4:52638".parse().unwrap();
+        assert!(s.save_endpoint(&key,address).is_err());
+        s.trusted_devices.insert(key.clone(),"Old label".into());
+        s.rename_remembered(&key,"New label".into()).unwrap();
+        assert!(s.rename_remembered(&key,"\n".into()).is_err());
+        s.save_endpoint(&key,address).unwrap();s.save(&path).unwrap();
+        let mut loaded=Settings::load(&path).unwrap();
+        assert_eq!(loaded.saved_endpoints.get(&key),Some(&address));
+        assert_eq!(loaded.trusted_devices.get(&key).unwrap(),"New label");
+        assert!(loaded.forget(&key));assert!(loaded.saved_endpoints.is_empty());
+        let mut orphan=s.clone();orphan.trusted_devices.clear();assert!(orphan.validate().is_err());
+        let mut old:serde_json::Value=serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        old.as_object_mut().unwrap().remove("saved_endpoints");
+        fs::write(&path,serde_json::to_vec(&old).unwrap()).unwrap();
+        assert!(Settings::load(&path).unwrap().saved_endpoints.is_empty());
+    }
+    #[test]fn invalid_endpoints_and_keys(){
+        for bad in ["0.0.0.0:1","127.0.0.1:0","224.0.0.1:123","255.255.255.255:12","[::]:42","[ff02::1]:42"]{
+            assert!(!endpoint_ok(bad.parse().unwrap()));
+        }
+        assert!(endpoint_ok("[::1]:52638".parse().unwrap()));
+        assert!(!key_ok(&"A".repeat(44)));
+        assert!(key_ok(&crate::public_id(&crate::identity())));
     }
     #[test]fn unverified_job_cannot_be_remembered(){
         let manager=crate::manager::Manager::new(crate::identity(),"test".into()).unwrap();

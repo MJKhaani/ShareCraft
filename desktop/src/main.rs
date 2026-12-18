@@ -13,6 +13,7 @@ mod rates;
 mod preflight;
 mod send_queue;
 mod recovery;
+mod direct_peer;
 use text_edit::Editor;
 use selection::Selection;
 use std::{cell::Cell,rc::Rc};
@@ -76,6 +77,7 @@ struct Desktop{
     send_queue:send_queue::Queue,
     review_pages:HashMap<u64,usize>,
     recovery:recovery::Recovery,
+    direct_draft:Editor,direct_focus:FocusHandle,label_draft:Editor,label_focus:FocusHandle,
 }
 impl Desktop{
     fn new(rt:Runtime,close_policy:Rc<Cell<bool>>,cx:&mut Context<Self>)->Self{
@@ -89,7 +91,7 @@ impl Desktop{
         let dark=rt.settings.dark_theme;
         let notifier=notifications::Notifier::new(rt.settings.native_notifications);
         let name_draft=Editor::new(rt.settings.device_name.clone());let listen_draft=Editor::new(rt.settings.listen.to_string());
-        Self{rt,page:Page::Devices,dark,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default(),review_pages:HashMap::new(),recovery:recovery::Recovery::default()}
+        Self{rt,page:Page::Devices,dark,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
     }
     fn tick(&mut self){
         self.integration.poll();
@@ -138,18 +140,43 @@ impl Desktop{
     }
     fn selected_peer(&self)->Option<Peer>{self.peers.iter().find(|p|Some(&p.key)==self.selected.as_ref()).cloned()}
     fn report<T>(&mut self,r:std::io::Result<T>,success:&str){self.notice=match r{Ok(_)=>success.into(),Err(e)=>format!("Operation failed: {e}")};}
-    fn paste_peer(&mut self,cx:&mut Context<Self>){
-        let Some(text)=cx.read_from_clipboard().and_then(|item|item.text())else{self.notice="Clipboard has no text.".into();return;};
-        let parts:Vec<_>=text.split_whitespace().collect();
-        if parts.len()!=2||parts[1].len()!=44{self.notice="Copy IP:PORT PUBLIC_KEY into the clipboard first.".into();return;}
-        let Ok(address)=parts[0].parse::<SocketAddr>()else{self.notice="Invalid numeric peer address.".into();return;};
-        if address.port()==0{self.notice="Peer port must be nonzero.".into();return;}
-        let key=parts[1].to_owned();
-        if key==self.rt.manager.public_id(){self.notice="Cannot add this device as its own peer.".into();return;}
+    fn select_peer_key(&mut self,key:String){
+        self.label_draft=Editor::new(self.rt.settings.trusted_devices.get(&key).cloned().unwrap_or_default());
+        self.selected=Some(key);
+    }
+    fn add_direct_peer(&mut self,text:&str){
+        let result=direct_peer::parse(text,&self.rt.manager.public_id());
+        let (address,key)=match result{Ok(pair)=>pair,Err(e)=>{self.notice=e.to_string();return;}};
+        if self.peers.iter().filter(|p|p.manual&&p.key!=key).count()>=256{
+            self.notice="Manual peer limit reached (256). Remove a manual peer first.".into();return;
+        }
         self.peers.retain(|p|p.key!=key);
         self.peers.push(Peer{key:key.clone(),name:"Manual peer".into(),address,kind:"Direct IP".into(),manual:true});
-        self.selected=Some(key);self.notice="Manual peer added; handshake still verifies its key.".into();
+        self.select_peer_key(key);
+        self.notice="Manual endpoint selected; no connection made. Verification is still required.".into();
     }
+    fn paste_peer(&mut self,cx:&mut Context<Self>){
+        let Some(text)=cx.read_from_clipboard().and_then(|item|item.text())else{self.notice="Clipboard has no text.".into();return;};
+        self.add_direct_peer(&text);
+    }
+    fn select_saved_peer(&mut self,key:&str){
+        let Some(address)=self.rt.settings.saved_endpoints.get(key).copied()else{self.notice="Saved endpoint unavailable.".into();return;};
+        self.add_direct_peer(&format!("{address} {key}"));
+        self.page=Page::Devices;
+    }
+    fn update_selected_label(&mut self){
+        let Some(peer)=self.selected_peer()else{return;};
+        let mut next=self.rt.settings.clone();
+        let result=next.rename_remembered(&peer.key,self.label_draft.text().trim().to_owned()).and_then(|_|self.rt.save_settings(next));
+        self.report(result,"Remembered device label saved.");
+    }
+    fn save_selected_endpoint(&mut self){
+        let Some(peer)=self.selected_peer()else{return;};
+        let mut next=self.rt.settings.clone();
+        let result=next.save_endpoint(&peer.key,peer.address).and_then(|_|self.rt.save_settings(next));
+        self.report(result,"Endpoint saved. Future sessions still require verification.");
+    }
+
     fn send_clipboard(&mut self,cx:&mut Context<Self>){
         let Some(peer)=self.selected_peer()else{self.notice="Select a device first.".into();return;};
         let Some(text)=cx.read_from_clipboard().and_then(|v|v.text())else{self.notice="Clipboard contains no text.".into();return;};
@@ -227,7 +254,9 @@ impl Desktop{
         let (focus,editor,hint,limit)=match which{
             0=>(self.draft_focus.clone(),&self.draft,"Click and type a message",65536),
             1=>(self.name_focus.clone(),&self.name_draft,"Device name",256),
-            _=>(self.listen_focus.clone(),&self.listen_draft,"0.0.0.0:52638",128),
+            2=>(self.listen_focus.clone(),&self.listen_draft,"0.0.0.0:52638",128),
+            3=>(self.direct_focus.clone(),&self.direct_draft,"IP:PORT PUBLIC_KEY",512),
+            _=>(self.label_focus.clone(),&self.label_draft,"Remembered device label",256),
         };
         let focused=focus.is_focused(window);
         let displayed=editor.display(focused,hint);
@@ -235,7 +264,7 @@ impl Desktop{
             .p_3().rounded_md().border_1().border_color(rgb(if focused{c.accent}else{c.border})).bg(rgb(c.raised))
             .child(displayed).on_click(move|_,window,_|window.focus(&focus))
             .on_key_down(cx.listener(move|this,event:&KeyDownEvent,_,cx|{
-                let target=match which{0=>&mut this.draft,1=>&mut this.name_draft,_=>&mut this.listen_draft};
+                let target=match which{0=>&mut this.draft,1=>&mut this.name_draft,2=>&mut this.listen_draft,3=>&mut this.direct_draft,_=>&mut this.label_draft};
                 let k=&event.keystroke;
                 let shortcut=(k.modifiers.control||k.modifiers.platform)&&!k.modifiers.alt;
                 let shift=k.modifiers.shift;
@@ -333,6 +362,23 @@ impl Desktop{
                 .child(button("scan",if self.scan.is_some(){"Scanning…"}else{"Refresh devices"},c,true,cx.listener(|this,_,_,cx|{this.refresh();cx.notify();})))
                 .child(button("manual","Paste peer address + key",c,false,cx.listener(|this,_,_,cx|{this.paste_peer(cx);cx.notify();})))
                 .child(button("auto-scan",if self.auto_scan{"Stop auto-refresh"}else{"Auto-refresh"},c,false,cx.listener(|this,_,_,cx|{this.auto_scan=!this.auto_scan;if this.auto_scan{this.refresh();}cx.notify();}))));
+        list=list.child(panel(c).child("Direct connection")
+            .child(subtitle("Enter a numeric IP:PORT and public key, including brackets for IPv6. Adding an endpoint does not connect.",c))
+            .child(self.field(3,c,window,cx))
+            .child(button("add-direct","Add direct peer",c,false,cx.listener(|this,_,_,cx|{
+                let text=this.direct_draft.text().to_owned();this.add_direct_peer(&text);cx.notify();
+            }))));
+        if !self.rt.settings.saved_endpoints.is_empty(){
+            let mut saved=panel(c).child("Saved endpoints")
+                .child(subtitle("Saved addresses are routing hints, not online status or identity verification.",c));
+            for (key,address) in &self.rt.settings.saved_endpoints{
+                let k=key.clone();let label=self.rt.settings.trusted_devices.get(key).map(String::as_str).unwrap_or("Remembered peer");
+                saved=saved.child(div().flex().items_center().justify_between().gap_2()
+                    .child(div().flex().flex_col().gap_1().child(label.to_owned()).child(subtitle(address.to_string(),c)))
+                    .child(button(format!("saved-select-{key}"),"Use saved endpoint",c,false,cx.listener(move|this,_,_,cx|{this.select_saved_peer(&k);cx.notify();}))));
+            }
+            list=list.child(saved);
+        }
         if self.peers.is_empty(){list=list.child(panel(c).child("No devices to display").child(subtitle("Check LAN connectivity, or paste a known numeric address and public key.",c)));}
         for p in &self.peers{
             let key=p.key.clone();let selected=self.selected.as_ref()==Some(&p.key);
@@ -340,7 +386,25 @@ impl Desktop{
             let label=if let Some(label)=trusted{format!("{label} · remembered key")}else{p.name.chars().filter(|ch|!ch.is_control()).take(80).collect::<String>()};
             list=list.child(panel(c).child(div().flex().items_center().justify_between().gap_2()
                 .child(div().flex().flex_col().gap_1().child(label).child(subtitle(format!("{} · {}",p.address,p.kind.chars().filter(|ch|!ch.is_control()).take(30).collect::<String>()),c)))
-                .child(button(format!("select-{}",p.key),if selected{"Selected"}else{"Select"},c,selected,cx.listener(move|this,_,_,cx|{this.selected=Some(key.clone());cx.notify();})))));
+                .child(button(format!("select-{}",p.key),if selected{"Selected"}else{"Select"},c,selected,cx.listener(move|this,_,_,cx|{this.select_peer_key(key.clone());cx.notify();})))));
+        }
+        if let Some(peer)=self.selected_peer(){
+            let key=peer.key.clone();
+            let mut selected=panel(c).child("Selected device")
+                .child(subtitle(format!("{} · {}",peer.address,peer.key),c))
+                .child(subtitle("Always compare codes before sending. Discovery and saved addresses are not proof of identity.",c));
+            if self.rt.settings.trusted_devices.contains_key(&peer.key){
+                selected=selected.child(self.field(4,c,window,cx))
+                    .child(button("rename-remembered","Save remembered label",c,false,cx.listener(|this,_,_,cx|{this.update_selected_label();cx.notify();})))
+                    .child(button("save-endpoint","Save this endpoint",c,false,cx.listener(|this,_,_,cx|{this.save_selected_endpoint();cx.notify();})));
+            }
+            if peer.manual{
+                selected=selected.child(button("remove-manual","Remove session peer",c,false,cx.listener(move|this,_,_,cx|{
+                    this.peers.retain(|p|p.key!=key);if this.selected.as_ref()==Some(&key){this.selected=None;this.label_draft.clear();}
+                    this.notice="Session peer removed. Saved endpoints are unchanged.".into();cx.notify();
+                })));
+            }
+            list=list.child(selected);
         }
         list=list.child(panel(c).child("Prepare files and folders")
             .child(div().id("external-file-drop").p_5().rounded_lg().border_1().border_color(rgb(c.accent))
@@ -629,8 +693,20 @@ impl Desktop{
         if s.trusted_devices.is_empty(){body=body.child(panel(c).child("No remembered devices."));}
         for (k,label) in &s.trusted_devices{
             let key=k.clone();
-            body=body.child(panel(c).child(label.clone()).child(subtitle(k.clone(),c))
-                .child(button(format!("forget-{k}"),"Forget device",c,false,cx.listener(move|this,_,_,cx|{let mut s=this.rt.settings.clone();s.forget(&key);this.save(s);cx.notify();}))));
+            let mut remembered=panel(c).child(label.clone()).child(subtitle(k.clone(),c));
+            if let Some(address)=s.saved_endpoints.get(k){
+                let remove=k.clone();let use_key=k.clone();
+                remembered=remembered.child(subtitle(format!("Saved endpoint: {address}"),c))
+                    .child(button(format!("use-endpoint-{k}"),"Use saved endpoint",c,false,cx.listener(move|this,_,_,cx|{this.select_saved_peer(&use_key);cx.notify();})))
+                    .child(button(format!("remove-endpoint-{k}"),"Remove saved endpoint",c,false,cx.listener(move|this,_,_,cx|{
+                        let mut next=this.rt.settings.clone();next.remove_endpoint(&remove);
+                        let result=this.rt.save_settings(next);this.report(result,"Saved endpoint removed; current session peer unchanged.");cx.notify();
+                    })));
+            }
+            body=body.child(remembered.child(button(format!("forget-{k}"),"Forget device and saved endpoint",c,false,cx.listener(move|this,_,_,cx|{
+                let mut next=this.rt.settings.clone();next.forget(&key);
+                let result=this.rt.save_settings(next);this.report(result,"Remembered device and endpoint removed.");cx.notify();
+            }))));
         }
         body
     }
