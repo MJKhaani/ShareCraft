@@ -184,3 +184,92 @@ mod negotiation_tests{
         assert!(x.send(&a,Kind::Offer,"offer".into()).is_err());
     }
 }
+
+
+/// Process-local admission registry. Retired IDs are never evicted during
+/// its lifetime. Exhaustion fails closed rather than silently allowing replay.
+/// A fresh registry requires a fresh authenticated admission epoch.
+pub struct Registry{
+    local:String,
+    active:std::collections::BTreeMap<String,Negotiation>,
+    used:std::collections::BTreeSet<String>,
+}
+pub const MAX_NEGOTIATIONS:usize=16;
+pub const MAX_SESSION_IDS:usize=4096;
+impl Registry{
+    pub fn new(local:String)->io::Result<Self>{
+        key(&local)?;
+        Ok(Self{local,active:Default::default(),used:Default::default()})
+    }
+    pub fn sweep(&mut self){self.active.retain(|_,n|!n.expired());}
+    pub fn active_count(&mut self)->usize{self.sweep();self.active.len()}
+    fn capacity(&mut self,id:&str)->io::Result<()>{
+        self.sweep();
+        canonical::<32>(id)?;
+        if self.used.contains(id){return Err(invalid("session ID already used"));}
+        if self.active.len()>=MAX_NEGOTIATIONS||self.used.len()>=MAX_SESSION_IDS{
+            return Err(invalid("signaling registry capacity reached"));
+        }
+        Ok(())
+    }
+    /// Locally initiated, explicitly selected peer.
+    pub fn initiate(&mut self,peer:String)->io::Result<String>{
+        let id=new_session();self.capacity(&id)?;
+        let n=Negotiation::new(self.local.clone(),peer,id.clone(),true)?;
+        self.used.insert(id.clone());self.active.insert(id.clone(),n);Ok(id)
+    }
+    /// Admit only after external authorization of the exact peer and ID.
+    /// The first offer must verify before either capacity or replay state is consumed.
+    pub fn admit_offer(&mut self,peer:&str,id:&str,bytes:&[u8])->io::Result<Signal>{
+        self.capacity(id)?;
+        let mut n=Negotiation::new(self.local.clone(),peer.into(),id.into(),false)?;
+        let signal=n.receive(bytes)?;
+        if signal.kind!=Kind::Offer{return Err(invalid("initial offer required"));}
+        self.used.insert(id.into());self.active.insert(id.into(),n);Ok(signal)
+    }
+    pub fn send(&mut self,id:&str,identity:&SigningKey,kind:Kind,payload:String)->io::Result<Vec<u8>>{
+        self.sweep();
+        self.active.get_mut(id).ok_or_else(||invalid("unknown or retired negotiation"))?.send(identity,kind,payload)
+    }
+    pub fn receive(&mut self,id:&str,bytes:&[u8])->io::Result<Signal>{
+        self.sweep();
+        self.active.get_mut(id).ok_or_else(||invalid("unknown or retired negotiation"))?.receive(bytes)
+    }
+    pub fn close(&mut self,id:&str)->bool{self.active.remove(id).is_some()}
+}
+#[cfg(test)]
+mod registry_tests{
+    use super::*;
+    #[test]fn verified_admission_and_retirement(){
+        let a=crate::identity();let b=crate::identity();
+        let mut x=Registry::new(public_id(&a)).unwrap();let mut y=Registry::new(public_id(&b)).unwrap();
+        let id=x.initiate(public_id(&b)).unwrap();
+        let offer=x.send(&id,&a,Kind::Offer,"offer".into()).unwrap();
+        assert!(y.admit_offer(&public_id(&a),&id,b"invalid").is_err());
+        assert_eq!(y.active_count(),0);
+        y.admit_offer(&public_id(&a),&id,&offer).unwrap();
+        assert!(y.admit_offer(&public_id(&a),&id,&offer).is_err());
+        let answer=y.send(&id,&b,Kind::Answer,"answer".into()).unwrap();
+        x.receive(&id,&answer).unwrap();
+        assert!(y.close(&id));
+        assert!(y.admit_offer(&public_id(&a),&id,&offer).is_err());
+        assert!(y.receive(&id,&offer).is_err());
+    }
+    #[test]fn expiration_releases_only_active_slot(){
+        let a=crate::identity();let b=crate::identity();
+        let mut r=Registry::new(public_id(&a)).unwrap();
+        let id=r.initiate(public_id(&b)).unwrap();
+        r.active.get_mut(&id).unwrap().deadline=std::time::Instant::now();
+        assert_eq!(r.active_count(),0);
+        assert!(r.capacity(&id).is_err());
+    }
+    #[test]fn bounded_registry_fails_closed(){
+        let a=crate::identity();let b=crate::identity();
+        let mut r=Registry::new(public_id(&a)).unwrap();
+        for _ in 0..MAX_NEGOTIATIONS{r.initiate(public_id(&b)).unwrap();}
+        assert!(r.initiate(public_id(&b)).is_err());
+        r.active.clear();
+        while r.used.len()<MAX_SESSION_IDS{r.used.insert(new_session());}
+        assert!(r.initiate(public_id(&b)).is_err());
+    }
+}

@@ -168,3 +168,6 @@
 
 ## Milestone 25 — signaling negotiation lifecycle
 - Added explicitly authorized per-session negotiation state with fixed 120-second lifetime, 256 messages per direction, ordered offer/answer/ICE transitions, atomic sequence consumption and explicit close. Duplicate/out-of-order messages rejected within the live state. Tests cover exchange, replay, expiry and bounds. Cross-session replay prevention requires a future admission registry; no networking or actual WebRTC yet. Previous milestone CI queued at inspection; new tests unverified. WebRTC estimate 8%; canonical SVG updated.
+
+## Milestone 26 — bounded signaling admission registry
+- CI 50196179381: 11 build targets succeeded; macOS ARM64 core cancelled; aggregate failure, no failing job reported. Added process-local registry with 16 active negotiations, 4096 lifetime session IDs, fail-closed exhaustion, verified initial offer admission and expiry/retirement without ID reuse. External admission authorization and fresh authenticated epoch on restart remain required. Tests cover invalid offers, replay after retirement, expiry and capacity. No network server or WebRTC engine yet. WebRTC estimate 12%; SVG regenerated. New CI pending.
