@@ -1,81 +1,12 @@
 //! Experimental loopback-only signaling server. Never expose via a proxy.
-use sharecraft::signaling::{relay::{Relay,Handle,Invitation,InvitationStatus},MAX_SIGNAL};
-use serde::{Deserialize,Serialize};
-use std::{collections::BTreeSet,fs,io::{self,Read,Write},net::{SocketAddr,TcpListener,TcpStream},sync::{Arc,Mutex,atomic::{AtomicUsize,Ordering}},thread,time::{Duration,Instant}};
-const FRAME_LIMIT:usize=MAX_SIGNAL*2+4096;
+use sharecraft::signaling::relay::{Relay,Handle};
+use std::{collections::BTreeSet,fs,io::{self,Read},net::{SocketAddr,TcpListener,TcpStream},sync::{Arc,Mutex,atomic::{AtomicUsize,Ordering}},thread,time::{Duration,Instant}};
+use sharecraft::signaling_wire::{Request,Reply,read_frame,write_frame};
 const MAX_CONNECTIONS:usize=64;
 const AUTH_TIME:Duration=Duration::from_secs(15);
-const REQUEST_TIME:Duration=Duration::from_secs(10);
 const IDLE_TIME:Duration=Duration::from_secs(60);
 const CONNECTION_TIME:Duration=Duration::from_secs(3600);
 fn invalid()->io::Error{io::Error::new(io::ErrorKind::InvalidData,"invalid signaling request")}
-#[derive(Serialize,Deserialize)]
-#[serde(tag="op",rename_all="snake_case",deny_unknown_fields)]
-enum Request{
-    Hello{peer:String},
-    Authenticate{proof:String},
-    Grant{initiator:String,session:String},
-    Invite{receiver:String},
-    Invitations,
-    Decide{session:String,accept:bool},
-    InvitationStatus{session:String},
-    Route{signal:serde_json::Value},
-    Receive,
-    Ping,
-}
-#[derive(Serialize,Deserialize)]
-#[serde(tag="op",rename_all="snake_case")]
-enum Reply{
-    Challenge{nonce:String},
-    Ok,
-    Message{signal:serde_json::Value},
-    Empty,
-    Invitation{invitation:Invitation},
-    Invitations{invitations:Vec<Invitation>},
-    InvitationStatus{status:InvitationStatus},
-    Error{code:String},
-}
-fn read_exact_until(stream:&mut TcpStream,mut output:&mut [u8],until:Instant)->io::Result<()>{
-    while !output.is_empty(){
-        let left=until.saturating_duration_since(Instant::now());
-        if left.is_zero(){return Err(io::ErrorKind::TimedOut.into());}
-        stream.set_read_timeout(Some(left))?;
-        match stream.read(output){
-            Ok(0)=>return Err(io::ErrorKind::UnexpectedEof.into()),
-            Ok(n)=>output=&mut output[n..],
-            Err(e) if e.kind()==io::ErrorKind::Interrupted=>{},
-            Err(e)=>return Err(e),
-        }
-    }
-    Ok(())
-}
-fn read_frame<T:for<'de>Deserialize<'de>>(stream:&mut TcpStream,until:Instant)->io::Result<T>{
-    let mut len=[0;4];read_exact_until(stream,&mut len,until)?;
-    let size=u32::from_be_bytes(len) as usize;
-    if size==0||size>FRAME_LIMIT{return Err(invalid());}
-    let mut data=vec![0;size];read_exact_until(stream,&mut data,until)?;
-    serde_json::from_slice(&data).map_err(|_|invalid())
-}
-fn write_frame<T:Serialize>(stream:&mut TcpStream,value:&T)->io::Result<()>{
-    let data=serde_json::to_vec(value).map_err(|_|invalid())?;
-    if data.len()>FRAME_LIMIT{return Err(invalid());}
-    let until=Instant::now()+REQUEST_TIME;
-    let header=(data.len() as u32).to_be_bytes();
-    for mut chunk in [header.as_slice(),data.as_slice()]{
-        while !chunk.is_empty(){
-            let left=until.saturating_duration_since(Instant::now());
-            if left.is_zero(){return Err(io::ErrorKind::TimedOut.into());}
-            stream.set_write_timeout(Some(left))?;
-            match stream.write(chunk){
-                Ok(0)=>return Err(io::ErrorKind::WriteZero.into()),
-                Ok(n)=>chunk=&chunk[n..],
-                Err(e) if e.kind()==io::ErrorKind::Interrupted=>{},
-                Err(e)=>return Err(e),
-            }
-        }
-    }
-    Ok(())
-}
 type Shared=Arc<Mutex<Relay>>;
 fn lock(shared:&Shared)->io::Result<std::sync::MutexGuard<'_,Relay>>{
     shared.lock().map_err(|_|io::Error::other("relay unavailable"))
@@ -167,18 +98,8 @@ fn main(){if let Err(e)=run(){eprintln!("ShareCraft signaling: {e}");std::proces
 #[cfg(test)]
 mod tests{
     use super::*;
-    use sharecraft::{identity,public_id,signaling::{Kind,Signal,relay::prove}};
-    use k256::ecdsa::SigningKey;
-    fn connect(address:SocketAddr,key:&SigningKey)->TcpStream{
-        let mut s=TcpStream::connect(address).unwrap();
-        write_frame(&mut s,&Request::Hello{peer:public_id(key)}).unwrap();
-        let Reply::Challenge{nonce}=read_frame(&mut s,Instant::now()+AUTH_TIME).unwrap() else{panic!("challenge expected")};
-        write_frame(&mut s,&Request::Authenticate{proof:prove(key,&nonce).unwrap()}).unwrap();
-        assert!(matches!(read_frame::<Reply>(&mut s,Instant::now()+AUTH_TIME).unwrap(),Reply::Ok));s
-    }
-    fn request(s:&mut TcpStream,r:Request)->Reply{
-        write_frame(s,&r).unwrap();read_frame(s,Instant::now()+REQUEST_TIME).unwrap()
-    }
+    use sharecraft::{identity,public_id,signaling::{Kind,relay::InvitationStatus},signaling_client::Client,signaling_wire::{FRAME_LIMIT,REQUEST_TIME}};
+    use std::io::Write;
     #[test]fn loopback_authenticated_route(){
         let a=identity();let b=identity();
         let shared=Arc::new(Mutex::new(Relay::new([public_id(&a),public_id(&b)].into_iter().collect()).unwrap()));
@@ -192,17 +113,20 @@ mod tests{
             }
             for t in threads{t.join().unwrap();}
         });
-        let mut x=connect(addr,&a);let mut y=connect(addr,&b);
-        let Reply::Invitation{invitation}=request(&mut x,Request::Invite{receiver:public_id(&b)}) else{panic!("invitation expected")};
+        let mut x=Client::connect_local(addr,&a).unwrap();let mut y=Client::connect_local(addr,&b).unwrap();
+        let invitation=x.invite(&public_id(&b)).unwrap();
         let id=invitation.session.clone();
-        assert!(matches!(request(&mut y,Request::Invitations),Reply::Invitations{invitations} if invitations==vec![invitation]));
-        assert!(matches!(request(&mut x,Request::InvitationStatus{session:id.clone()}),Reply::InvitationStatus{status:InvitationStatus::Pending}));
-        assert!(matches!(request(&mut y,Request::Decide{session:id.clone(),accept:true}),Reply::Ok));
-        assert!(matches!(request(&mut x,Request::InvitationStatus{session:id.clone()}),Reply::InvitationStatus{status:InvitationStatus::Accepted}));
-        let signal=Signal::sign(&a,public_id(&b),id.clone(),0,Kind::Offer,"test offer".into()).unwrap();
-        assert!(matches!(request(&mut x,Request::Route{signal:serde_json::to_value(signal).unwrap()}),Reply::Ok));
-        let Reply::Message{signal}=request(&mut y,Request::Receive) else{panic!("message expected")};
-        assert!(Signal::parse_verified(&serde_json::to_vec(&signal).unwrap(),&public_id(&b),&public_id(&a),&id,0).is_ok());
+        assert_eq!(y.invitations().unwrap(),vec![invitation.clone()]);
+        assert_eq!(x.status(&id).unwrap(),InvitationStatus::Pending);
+        y.decide(&invitation,true).unwrap();
+        assert_eq!(x.status(&id).unwrap(),InvitationStatus::Accepted);
+        x.start_accepted(&id).unwrap();
+        x.send(&id,&a,Kind::Offer,"test offer".into()).unwrap();
+        let signal=y.receive().unwrap().unwrap();
+        assert_eq!(signal.payload,"test offer");
+        y.send(&id,&b,Kind::Answer,"test answer".into()).unwrap();
+        assert_eq!(x.receive().unwrap().unwrap().payload,"test answer");
+        x.ping().unwrap();
         drop(x);drop(y);server.join().unwrap();
     }
     #[test]fn rejects_public_bind(){

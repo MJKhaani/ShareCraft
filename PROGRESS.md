@@ -180,3 +180,6 @@
 
 ## Milestone 29 — authenticated signaling invitations
 - Milestone 28: all seven core CI jobs passed at inspection (graphical jobs pending). Implemented server-generated session invitations, receiver-only listing/decisions, initiator-only status, bounded invitations and expiry. Accepted invitations create the exact grant; decline/expiry/disconnect cannot be revived within relay lifetime. Added loopback end-to-end invitation and routing test plus authorization, capacity and expiration tests. Existing manual grant remains a local-test path. TLS and actual WebRTC remain pending. WebRTC estimate 27%; canonical JSON and SVG synchronized. New CI pending.
+
+## Milestone 30 — reusable signaling client
+- Milestone 29 CI 50203470924: all 12 targets passed. Extracted shared wire codec and added worker-oriented synchronous local-only client with authentication, invitation polling/decisions, accepted-session negotiation, signed message verification, exact-byte retry after queue backpressure and disconnect on ambiguous I/O. End-to-end executable test now uses client for signed offer and answer. No TLS or actual WebRTC engine, no automatic startup. WebRTC estimate 32%; SVG updated. Current tests await CI.
