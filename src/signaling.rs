@@ -1,0 +1,98 @@
+//! Experimental independent signaling envelope. No network service or ICE engine.
+use crate::{decode,hash256,invalid,public_id};
+use k256::ecdsa::{signature::hazmat::{PrehashSigner,PrehashVerifier},Signature,SigningKey,VerifyingKey};
+use serde::{Deserialize,Serialize};
+use std::io;
+use rand_core::{OsRng,RngCore};
+use base64::{engine::general_purpose::STANDARD,Engine};
+
+pub const MAX_SIGNAL:usize=128*1024;
+const MAX_PAYLOAD:usize=64*1024;
+#[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
+#[serde(rename_all="snake_case")]
+pub enum Kind{Offer,Answer,Ice}
+#[derive(Clone,Debug,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Signal{
+    pub version:u8,
+    pub session:String,
+    pub from:String,
+    pub to:String,
+    pub sequence:u32,
+    pub kind:Kind,
+    pub payload:String,
+    pub signature:String,
+}
+pub fn new_session()->String{
+    let mut bytes=[0u8;32];OsRng.fill_bytes(&mut bytes);STANDARD.encode(bytes)
+}
+fn canonical<const N:usize>(s:&str)->io::Result<[u8;N]>{
+    let bytes=decode::<N>(s)?;
+    if STANDARD.encode(bytes)!=s{return Err(invalid("noncanonical signaling field"));}
+    Ok(bytes)
+}
+fn key(s:&str)->io::Result<VerifyingKey>{
+    VerifyingKey::from_sec1_bytes(&canonical::<33>(s)?).map_err(|_|invalid("invalid signaling identity"))
+}
+impl Signal{
+    fn digest(&self)->io::Result<[u8;32]>{
+        if self.version!=1||self.from==self.to||self.payload.is_empty()||self.payload.len()>MAX_PAYLOAD{
+            return Err(invalid("invalid signaling envelope"));
+        }
+        let session=canonical::<32>(&self.session)?;
+        key(&self.from)?;key(&self.to)?;
+        let mut data=b"ShareCraft signaling v1\0".to_vec();
+        data.extend_from_slice(&session);
+        data.extend_from_slice(&canonical::<33>(&self.from)?);
+        data.extend_from_slice(&canonical::<33>(&self.to)?);
+        data.extend_from_slice(&self.sequence.to_be_bytes());
+        data.push(match self.kind{Kind::Offer=>1,Kind::Answer=>2,Kind::Ice=>3});
+        data.extend_from_slice(&(self.payload.len() as u32).to_be_bytes());
+        data.extend_from_slice(self.payload.as_bytes());
+        Ok(hash256(&data))
+    }
+    pub fn sign(identity:&SigningKey,to:String,session:String,sequence:u32,kind:Kind,payload:String)->io::Result<Self>{
+        let mut signal=Self{version:1,session,from:public_id(identity),to,sequence,kind,payload,signature:String::new()};
+        let signature:Signature=identity.sign_prehash(&signal.digest()?).map_err(|_|invalid("signaling signature failed"))?;
+        signal.signature=STANDARD.encode(signature.to_bytes());
+        signal.encode()?;
+        Ok(signal)
+    }
+    pub fn encode(&self)->io::Result<Vec<u8>>{
+        let bytes=serde_json::to_vec(self).map_err(|_|invalid("signaling serialization failed"))?;
+        if bytes.len()>MAX_SIGNAL{return Err(invalid("signaling envelope too large"));}
+        Ok(bytes)
+    }
+    /// Verify only against a caller-pinned session, peer and next sequence.
+    /// Caller must advance sequence atomically after acceptance and expire sessions.
+    pub fn parse_verified(bytes:&[u8],recipient:&str,peer:&str,session:&str,next:u32)->io::Result<Self>{
+        if bytes.len()>MAX_SIGNAL{return Err(invalid("signaling envelope too large"));}
+        let signal:Self=serde_json::from_slice(bytes).map_err(|_|invalid("invalid signaling JSON"))?;
+        if signal.to!=recipient||signal.from!=peer||signal.session!=session||signal.sequence!=next{
+            return Err(invalid("unexpected signaling context"));
+        }
+        let sig=Signature::from_slice(&canonical::<64>(&signal.signature)?).map_err(|_|invalid("invalid signaling signature"))?;
+        key(peer)?.verify_prehash(&signal.digest()?,&sig).map_err(|_|invalid("signaling signature mismatch"))?;
+        Ok(signal)
+    }
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn signed_context_and_tamper(){
+        let a=crate::identity();let b=crate::identity();let from=public_id(&a);let to=public_id(&b);let session=new_session();
+        let mut s=Signal::sign(&a,to.clone(),session.clone(),0,Kind::Offer,"test SDP".into()).unwrap();
+        let bytes=s.encode().unwrap();
+        assert!(Signal::parse_verified(&bytes,&to,&from,&session,0).is_ok());
+        assert!(Signal::parse_verified(&bytes,&to,&from,&session,1).is_err());
+        assert!(Signal::parse_verified(&bytes,&to,&from,&new_session(),0).is_err());
+        s.payload.push('x');
+        assert!(Signal::parse_verified(&s.encode().unwrap(),&to,&from,&session,0).is_err());
+        assert!(Signal::parse_verified(&vec![0;MAX_SIGNAL+1],&to,&from,&session,0).is_err());
+    }
+    #[test]fn invalid_targets_and_payloads(){
+        let a=crate::identity();let b=crate::identity();
+        assert!(Signal::sign(&a,public_id(&a),new_session(),0,Kind::Offer,"x".into()).is_err());
+        assert!(Signal::sign(&a,public_id(&b),new_session(),0,Kind::Ice,"x".repeat(MAX_PAYLOAD+1)).is_err());
+    }
+}
