@@ -95,7 +95,36 @@ def find_text(window, phrase, seconds=25):
 
 def click(window, phrase):
     x, y = find_text(window, phrase)
-    command("xdotool", "mousemove", "--window", window, str(x), str(y), "click", "1")
+    click_at(window, x, y)
+
+
+def click_at(window, x, y):
+    command("xdotool", "mousemove", "--window", window, str(x), str(y),
+            "sleep", "0.10", "mousedown", "1", "sleep", "0.10", "mouseup", "1")
+
+
+def field_pixels(window, x, y):
+    png = command("import", "-window", window, "png:-", capture_output=True).stdout
+    crop = f"96x18+{max(0, x - 48)}+{max(0, y - 9)}"
+    return command("convert", "png:-", "-crop", crop, "rgb:-",
+                   input=png, capture_output=True).stdout
+
+
+def type_passphrase(window, password):
+    x, y = find_text(window, "click here and type passphrase")
+    before = field_pixels(window, x, y)
+    for _ in range(3):
+        command("xdotool", "windowraise", window, "windowfocus", "--sync", window)
+        click_at(window, x, y)
+        # Let GPUI process focus before sending XTEST keystrokes.
+        time.sleep(0.25)
+        command("xdotool", "type", "--delay", "30", "--clearmodifiers", "--", password)
+        for _ in range(5):
+            if field_pixels(window, x, y) != before:
+                return
+            time.sleep(0.1)
+    raise RuntimeError("Passphrase field did not redraw after entering disposable input")
+
 
 
 class LoopbackJourney:
@@ -188,8 +217,7 @@ class LoopbackJourney:
             command("xdotool", "windowmove", window, "20", "20")
             command("xdotool", "windowsize", "--sync", window, "1360", "1080")
             command("xdotool", "windowraise", window, "windowfocus", "--sync", window)
-            click(window, "click here and type passphrase")
-            command("xdotool", "type", "--clearmodifiers", "--", self.passwords[name])
+            type_passphrase(window, self.passwords[name])
             click(window, "start sharecraft")
             find_text(window, "listening for invitations")
         self.decline_file_invitation(windows)
