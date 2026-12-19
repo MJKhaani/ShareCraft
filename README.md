@@ -145,8 +145,10 @@ Completed incoming file transfers have a native file-manager reveal action. Diag
 Enter or paste a numeric `IP:PORT PUBLIC_KEY` to select a direct peer. Remembered devices can have local labels and explicitly saved endpoints for future sessions. Addresses are routing hints, not online status or authentication; every transfer still requires identity verification and consent.
 
 ### Experimental signaling service (development only)
-A separate local test executable is available from source with `cargo run --bin sharecraft-signaling -- --local-test 127.0.0.1:52639 allowlist.json`. It tests authenticated signaling routing only. The allowlist is a JSON array of device public keys. No TLS or actual remote transfer support yet; do not proxy or expose it. LAN sharing remains independent. See [protocol documentation](docs/PROTOCOL.md).
+A separate local test executable is available from source with `cargo run --bin sharecraft-signaling -- --local-test 127.0.0.1:52639 allowlist.json`. It tests authenticated signaling routing only. The allowlist is a JSON array of device public keys. This plaintext test mode does not provide TLS or remote transfers; do not proxy or expose it. LAN sharing remains independent. See [protocol documentation](docs/PROTOCOL.md).
 
 Optional experimental TLS signaling transport: build with `cargo build --features signaling-tls --bin sharecraft-signaling`. See protocol documentation for loopback-only TLS test configuration. This is not a production remote-sharing service.
 
 For the experimental desktop remote UI, build with `cargo run --manifest-path desktop/Cargo.toml --features remote-connectivity`. In Remote connectivity settings, configure TLS trust and optionally enable **Connect after unlock** (off by default), then save. This applies on the next successful unlock. Use Devices to connect or disconnect manually. Transfers always require explicit invitation decisions, verification and content approval. See [desktop guide](docs/DESKTOP.md).
+
+Private-network TLS deployment preview: use `--tls-private` with an explicitly assigned RFC1918 or IPv6 unique-local interface, allowlist and TLS certificate/key. Restrict access with a firewall. Public Internet deployment is not supported yet; see [protocol guide](docs/PROTOCOL.md).

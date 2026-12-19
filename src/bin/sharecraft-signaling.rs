@@ -1,6 +1,6 @@
-//! Experimental loopback-only signaling server. Never expose via a proxy.
+//! Experimental signaling server. Network mode requires direct TLS and an allowlist.
 use sharecraft::signaling::relay::{Relay,Handle};
-use std::{collections::BTreeSet,fs,io::{self,Read},net::{SocketAddr,TcpListener,TcpStream},sync::{Arc,Mutex,atomic::{AtomicUsize,Ordering}},thread,time::{Duration,Instant}};
+use std::{collections::{BTreeMap,BTreeSet},fs,io::{self,Read},net::{IpAddr,SocketAddr,TcpListener,TcpStream},sync::{Arc,Mutex},thread,time::{Duration,Instant}};
 use sharecraft::signaling_wire::{Request,Reply,read_frame,write_frame,Wire};
 const MAX_CONNECTIONS:usize=64;
 const AUTH_TIME:Duration=Duration::from_secs(15);
@@ -26,14 +26,14 @@ fn authenticate(stream:&mut impl Wire,relay:&Shared)->io::Result<Login>{
     write_frame(stream,&Reply::Ok)?;
     Ok(login)
 }
-fn dispatch(login:&Login,request:Request)->io::Result<Reply>{
+fn dispatch(login:&Login,request:Request,manual_grants:bool)->io::Result<Reply>{
     let mut r=lock(&login.relay)?;
     match request{
         Request::Invite{receiver}=>Ok(Reply::Invitation{invitation:r.invite(&login.handle,&receiver)?}),
         Request::Invitations=>Ok(Reply::Invitations{invitations:r.invitations(&login.handle)?}),
         Request::Decide{session,accept}=>{r.decide(&login.handle,&session,accept)?;Ok(Reply::Ok)}
         Request::InvitationStatus{session}=>Ok(Reply::InvitationStatus{status:r.invitation_status(&login.handle,&session)?}),
-        Request::Grant{initiator,session}=>{r.grant(&login.handle,&initiator,&session)?;Ok(Reply::Ok)}
+        Request::Grant{initiator,session} if manual_grants=>{r.grant(&login.handle,&initiator,&session)?;Ok(Reply::Ok)}
         Request::Route{signal}=>{
             let data=serde_json::to_vec(&signal).map_err(|_|invalid())?;
             r.route(&login.handle,&data)?;Ok(Reply::Ok)
@@ -46,7 +46,8 @@ fn dispatch(login:&Login,request:Request)->io::Result<Reply>{
         _=>Err(invalid()),
     }
 }
-fn serve(mut stream:impl Wire,relay:Shared)->io::Result<()>{
+fn serve(stream:impl Wire,relay:Shared)->io::Result<()>{serve_mode(stream,relay,true)}
+fn serve_mode(mut stream:impl Wire,relay:Shared,manual_grants:bool)->io::Result<()>{
     let login=authenticate(&mut stream,&relay)?;
     let until=Instant::now()+CONNECTION_TIME;
     let mut window=Instant::now();let mut requests=0;
@@ -56,15 +57,48 @@ fn serve(mut stream:impl Wire,relay:Shared)->io::Result<()>{
         if window.elapsed()>=Duration::from_secs(1){window=Instant::now();requests=0;}
         requests+=1;
         if requests>32{return Err(invalid());}
-        let reply=match dispatch(&login,request){
+        let reply=match dispatch(&login,request,manual_grants){
             Ok(reply)=>reply,
             Err(e)=>Reply::Error{code:if e.kind()==io::ErrorKind::WouldBlock{"queue_full"}else{"rejected"}.into()},
         };
         write_frame(&mut stream,&reply)?;
     }
 }
-struct Slot(Arc<AtomicUsize>);
-impl Drop for Slot{fn drop(&mut self){self.0.fetch_sub(1,Ordering::AcqRel);}}
+const MAX_PER_IP:usize=8;
+#[derive(Default)]
+struct Admission{active:usize,by_ip:BTreeMap<IpAddr,usize>}
+struct Slot{admission:Arc<Mutex<Admission>>,ip:IpAddr}
+impl Slot{
+    fn acquire(admission:&Arc<Mutex<Admission>>,ip:IpAddr)->Option<Self>{
+        let ip=match ip{IpAddr::V6(v)=>v.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(ip),_=>ip};
+        let mut state=admission.lock().ok()?;
+        if state.active>=MAX_CONNECTIONS||state.by_ip.get(&ip).copied().unwrap_or(0)>=MAX_PER_IP{return None;}
+        state.active+=1;
+        *state.by_ip.entry(ip).or_default()+=1;
+        Some(Self{admission:admission.clone(),ip})
+    }
+}
+impl Drop for Slot{
+    fn drop(&mut self){
+        if let Ok(mut state)=self.admission.lock(){
+            state.active-=1;
+            if let Some(count)=state.by_ip.get_mut(&self.ip){
+                *count-=1;
+                if *count==0{state.by_ip.remove(&self.ip);}
+            }
+        }
+    }
+}
+fn bind_network(address:SocketAddr)->io::Result<TcpListener>{
+    // First network deployment milestone is restricted to a specific private
+    // interface, not wildcard or public Internet exposure.
+    let private=match address.ip(){
+        IpAddr::V4(ip)=>ip.is_private(),
+        IpAddr::V6(ip)=>ip.is_unique_local(),
+    };
+    if !private||address.port()==0{return Err(io::Error::new(io::ErrorKind::InvalidInput,"network TLS mode requires a specific private interface and nonzero port"));}
+    TcpListener::bind(address)
+}
 fn bind_loopback(address:SocketAddr)->io::Result<TcpListener>{
     if !address.ip().is_loopback(){return Err(io::Error::other("experimental server requires loopback address"));}
     TcpListener::bind(address)
@@ -73,11 +107,12 @@ fn run()->io::Result<()>{
     let args:Vec<_>=std::env::args().collect();
     let local=args.len()==4&&args[1]=="--local-test";
     #[cfg(feature="signaling-tls")]
-    let tls=(6..=21).contains(&args.len())&&args[1]=="--tls-test";
+    let tls=(6..=21).contains(&args.len())&&matches!(args[1].as_str(),"--tls-test"|"--tls-private");
     #[cfg(not(feature="signaling-tls"))]
     let tls=false;
+    let network=tls&&args.get(1).is_some_and(|a|a=="--tls-private");
     if !local&&!tls{
-        return Err(io::Error::other("Usage: sharecraft-signaling --local-test 127.0.0.1:52639 ALLOWLIST.json (TLS feature: --tls-test ADDRESS ALLOWLIST.json CERT.der KEY.pk8 [CHAIN.der ...])"));
+        return Err(io::Error::other("Usage: sharecraft-signaling --local-test 127.0.0.1:52639 ALLOWLIST.json (TLS feature: --tls-test or --tls-private ADDRESS ALLOWLIST.json CERT.der KEY.pk8 [CHAIN.der ...])"));
     }
     let address:SocketAddr=args[2].parse().map_err(|_|invalid())?;
     let mut data=Vec::new();fs::File::open(&args[3])?.take(8193).read_to_end(&mut data)?;
@@ -99,21 +134,21 @@ fn run()->io::Result<()>{
         }
         Some(sharecraft::signaling_tls::server_config(chain,PrivatePkcs8KeyDer::from(bounded(&args[5])?).into())?)
     }else{None};
-    let listener=bind_loopback(address)?;
-    let active=Arc::new(AtomicUsize::new(0));
-    eprintln!("Experimental local-only signaling service listening on {} (TLS: {}). Do not proxy or expose.",listener.local_addr()?,tls);
+    let listener=if network{bind_network(address)?}else{bind_loopback(address)?};
+    let active=Arc::new(Mutex::new(Admission::default()));
+    eprintln!("Experimental signaling listening on {} (TLS: {}, private network: {}). Do not expose to the public Internet.",listener.local_addr()?,tls,network);
     for incoming in listener.incoming(){
         let stream=incoming?;
-        if active.load(Ordering::Acquire)>=MAX_CONNECTIONS{drop(stream);continue;}
-        active.fetch_add(1,Ordering::AcqRel);
-        let slot=Slot(active.clone());let shared=relay.clone();
+        let Ok(peer)=stream.peer_addr()else{continue;};
+        let Some(slot)=Slot::acquire(&active,peer.ip())else{continue;};
+        let shared=relay.clone();
         #[cfg(feature="signaling-tls")]
         let config=tls_config.clone();
         if thread::Builder::new().name("signaling-connection".into()).spawn(move||{
             let _slot=slot;
             #[cfg(feature="signaling-tls")]
             if let Some(config)=config{
-                if let Ok(wire)=sharecraft::signaling_tls::accept(stream,config){let _=serve(wire,shared);}
+                if let Ok(wire)=sharecraft::signaling_tls::accept(stream,config){let _=serve_mode(wire,shared,!network);}
                 return;
             }
             let _=stream.set_nodelay(true);let _=serve(stream,shared);
@@ -319,6 +354,28 @@ mod tests{
         c.server_name="localhost".into();
         let mut client=c.connect(&key).unwrap();client.ping().unwrap();drop(client);
         worker.join().unwrap();
+    }
+    #[test]fn admission_limits_and_releases_slots(){
+        let state=Arc::new(Mutex::new(Admission::default()));
+        let ip:IpAddr="192.168.1.2".parse().unwrap();
+        let slots:Vec<_>=(0..MAX_PER_IP).map(|_|Slot::acquire(&state,ip).unwrap()).collect();
+        assert!(Slot::acquire(&state,ip).is_none());
+        assert!(Slot::acquire(&state,"::ffff:192.168.1.2".parse().unwrap()).is_none());
+        let mut other=Vec::new();
+        for host in 3..10{
+            let addr:IpAddr=format!("192.168.1.{host}").parse().unwrap();
+            for _ in 0..MAX_PER_IP{other.push(Slot::acquire(&state,addr).unwrap());}
+        }
+        assert!(Slot::acquire(&state,"192.168.1.100".parse().unwrap()).is_none());
+        drop(other);drop(slots);
+        assert_eq!(state.lock().unwrap().active,0);
+        assert!(state.lock().unwrap().by_ip.is_empty());
+        assert!(Slot::acquire(&state,ip).is_some());
+    }
+    #[test]fn private_mode_rejects_unsafe_addresses(){
+        for addr in ["0.0.0.0:52639","[::]:52639","8.8.8.8:52639","127.0.0.1:52639","192.168.1.1:0"]{
+            assert!(bind_network(addr.parse().unwrap()).is_err());
+        }
     }
     #[test]fn rejects_public_bind(){
         assert!(bind_loopback("0.0.0.0:0".parse().unwrap()).is_err());

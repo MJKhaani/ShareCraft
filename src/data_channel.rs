@@ -77,6 +77,7 @@ impl<C:BinaryChannel> Write for Stream<C>{
     fn flush(&mut self)->io::Result<()>{
         let deadline=self.deadline()?;
         let result=self.channel.flush_binary(deadline);
+        if Instant::now()>=deadline{self.failed=true;return Err(io::ErrorKind::TimedOut.into());}
         if result.is_err(){self.failed=true;}result
     }
 }

@@ -358,8 +358,11 @@ fn send_files_session<S:Read+Write>(s:&mut Session<S>,plan:transfer::SendPlan,j:
         if receipt["type"]!="sharecraft_remote_published"||receipt["data"]["bytes"].as_u64()!=Some(plan.request.validate()?){
             return Err(error("invalid remote publication receipt"));
         }
-        s.send_json(&envelope("sharecraft_remote_receipt_ack",json!({})))?;
-        s.flush_transport()?;
+        // Publication is already proven by the authenticated receipt. A peer
+        // closing during the courtesy acknowledgment must not undo that fact.
+        if s.send_json(&envelope("sharecraft_remote_receipt_ack",json!({}))).is_ok(){
+            let _=s.flush_transport();
+        }
         return Ok("Remote publication acknowledged".into());
     }
     Ok("Bytes sent; v2 has no final delivery receipt".into())
@@ -397,13 +400,18 @@ fn incoming_session<S:Read+Write>(s:&mut Session<S>,root:&Path,j:&Job,name:&str,
                 j.check()?;
                 s.send_json(&transfer::reply(true))?;j.phase(Phase::Transferring);
                 let path=stage.receive(s,|a,b|j.progress(a,b))?;
-                if remote{
-                    s.send_json(&envelope("sharecraft_remote_published",json!({"bytes":total})))?;
-                    s.flush_transport()?;
-                    let ack=s.receive_json()?;
-                    if ack["type"]!="sharecraft_remote_receipt_ack"{return Err(error("invalid remote receipt acknowledgment"));}
-                }
+                // Publication is irreversible here. Keep the local result
+                // even if the remote peer closes before confirming the receipt.
                 j.state.lock().unwrap().received_directory=Some(path.clone());
+                if remote{
+                    let confirmed=(||->io::Result<()>{
+                        s.send_json(&envelope("sharecraft_remote_published",json!({"bytes":total})))?;
+                        let ack=s.receive_json()?;
+                        if ack["type"]!="sharecraft_remote_receipt_ack"{return Err(error("invalid remote receipt acknowledgment"));}
+                        Ok(())
+                    })().is_ok();
+                    if !confirmed{return Ok("Files published locally; remote receipt unconfirmed".into());}
+                }
                 return Ok(format!("Saved to {}",path.display()));
             }
             _=>s.send_json(&envelope("ack",json!({"ack":false})))?,

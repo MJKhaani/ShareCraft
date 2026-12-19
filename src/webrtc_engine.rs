@@ -116,8 +116,9 @@ impl BinaryChannel for Channel{
         self.runtime.block_on(async{
             timeout(remaining(until)?,async{
                 loop{
-                    self.usable()?;
+                    if self.failed.load(Ordering::Acquire){return Err(io::ErrorKind::BrokenPipe.into());}
                     if self.dc.buffered_amount().await==0{return Ok(());}
+                    self.usable()?;
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
             }).await.map_err(|_|io::Error::from(io::ErrorKind::TimedOut))?
