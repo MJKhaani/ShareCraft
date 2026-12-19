@@ -51,7 +51,11 @@ def find_text(window, phrase, seconds=25):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         png = command("import", "-window", window, "png:-", capture_output=True).stdout
-        result = command("tesseract", "stdin", "stdout", "--psm", "11", "tsv", input=png, capture_output=True)
+        # Use dark text on a light background and enough pixels for the small GPUI labels.
+        scaled = command("convert", "png:-", "-colorspace", "Gray", "-negate",
+                         "-resize", "200%", "png:-", input=png, capture_output=True).stdout
+        result = command("tesseract", "stdin", "stdout", "--psm", "11", "tsv",
+                         input=scaled, capture_output=True)
         lines = {}
         for row in csv.DictReader(StringIO(result.stdout.decode()), delimiter="\t"):
             word = re.sub(r"[^a-z]", "", (row.get("text") or "").lower())
@@ -66,10 +70,18 @@ def find_text(window, phrase, seconds=25):
                 if [word[0] for word in span] == want:
                     _, x, y, _, height = span[0]
                     last = span[-1]
-                    matches.append(((x + last[1] + last[3]) // 2, y + height // 2))
+                    matches.append(((x + last[1] + last[3]) // 4, (2 * y + height) // 4))
         if len(matches) == 1:
             return matches[0]
         time.sleep(0.25)
+    if capture_dir := os.environ.get("SHARECRAFT_GUI_CAPTURE_DIR"):
+        directory = Path(capture_dir)
+        directory.mkdir(parents=True, exist_ok=True)
+        # This display contains only disposable test profiles; capture one window, not the desktop.
+        (directory / "failed-window.png").write_bytes(png)
+        (directory / "recognized-labels.txt").write_text("\n".join(
+            " ".join(word[0] for word in line) for line in lines.values()
+        ))
     raise RuntimeError(f"Did not find one visible UI label: {phrase}")
 
 
@@ -81,7 +93,6 @@ def click(window, phrase):
 class LoopbackJourney:
     def __init__(self, binary):
         self.binary = binary
-        self.windows = {}
         self.passwords = {}
         self.keys = []
         self.relay = None
@@ -128,6 +139,9 @@ class LoopbackJourney:
         if self.relay is None or self.relay.poll() is not None:
             raise RuntimeError("Disposable TLS relay did not start")
         for name, window in windows.items():
+            # GPUI's default 720px height can clip the last startup action.
+            command("xdotool", "windowmove", window, "20", "20")
+            command("xdotool", "windowsize", "--sync", window, "1360", "1080")
             command("xdotool", "windowraise", window, "windowfocus", "--sync", window)
             click(window, "click here and type passphrase")
             command("xdotool", "type", "--clearmodifiers", "--", self.passwords[name])

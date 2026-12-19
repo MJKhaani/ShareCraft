@@ -69,14 +69,25 @@ jobs:
           env -u WAYLAND_DISPLAY xvfb-run -a -s '-screen 0 1600x1000x24 -nolisten tcp' \
             python scripts/smoke_remote_desktop.py "$unpacked/sharecraft-desktop"
       - name: Verify desktop unlock and loopback TLS signaling
+        id: remote-gui
         if: runner.os == 'Linux'
+        env:
+          SHARECRAFT_GUI_CAPTURE_DIR: ${{ runner.temp }}/sharecraft-gui-failure
         run: |
           set -eu
           unpacked="$(mktemp -d)"
           trap 'rm -rf "$unpacked"' EXIT
           unzip -q remote-preview-dist/*.zip -d "$unpacked"
-          env -u WAYLAND_DISPLAY xvfb-run -a -s '-screen 0 1600x1000x24 -nolisten tcp' \
+          env -u WAYLAND_DISPLAY xvfb-run -a -s '-screen 0 1600x1200x24 -nolisten tcp' \
             /usr/bin/python3 scripts/check_remote_desktop.py "$unpacked/sharecraft-desktop"
+      - name: Save disposable GUI failure evidence
+        if: failure() && steps.remote-gui.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: remote-gui-linux-failure-${{ github.sha }}
+          path: ${{ runner.temp }}/sharecraft-gui-failure/
+          if-no-files-found: ignore
+          retention-days: 3
       - uses: actions/upload-artifact@v4
         with:
           name: remote-preview-${{ matrix.target }}-${{ github.sha }}
