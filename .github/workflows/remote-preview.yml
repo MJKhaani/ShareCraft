@@ -1,0 +1,65 @@
+name: Remote desktop preview
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/remote-preview.yml
+      - Cargo.toml
+      - Cargo.lock
+      - src/**
+      - desktop/**
+      - scripts/stage_remote_preview.py
+      - docs/DESKTOP.md
+
+permissions:
+  contents: read
+
+concurrency:
+  group: remote-preview-${{ github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: linux-x86_64
+          - os: macos-15
+            target: macos-aarch64
+          - os: macos-15-intel
+            target: macos-x86_64
+          - os: windows-latest
+            target: windows-x86_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Linux desktop prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang libclang-dev pkg-config libfontconfig1-dev libfreetype6-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libx11-xcb-dev libvulkan-dev libssl-dev
+      - name: Test the feature-enabled desktop
+        run: cargo test --release --manifest-path desktop/Cargo.toml --features remote-connectivity --bin sharecraft-desktop
+      - name: Build the preview desktop and TLS signaling service
+        run: |
+          cargo build --release --manifest-path desktop/Cargo.toml --locked --features remote-connectivity --bin sharecraft-desktop
+          cargo build --release --features signaling-tls --bin sharecraft --bin sharecraft-signaling
+      - name: Verify and stage matching executables
+        run: python scripts/stage_remote_preview.py
+        env:
+          PREVIEW_TARGET: ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: remote-preview-${{ matrix.target }}-${{ github.sha }}
+          path: remote-preview-dist/*.zip
+          if-no-files-found: error
+          retention-days: 14

@@ -149,6 +149,8 @@ A separate local test executable is available from source with `cargo run --bin 
 
 Optional experimental TLS signaling transport: build with `cargo build --features signaling-tls --bin sharecraft-signaling`. See protocol documentation for loopback-only TLS test configuration. This is not a production remote-sharing service.
 
+The separate **Remote desktop preview** GitHub Actions workflow builds commit-matched desktop and TLS-signaling test binaries for Linux, Windows, and macOS. Follow the [two-desktop acceptance checklist](docs/DESKTOP.md#exact-commit-remote-preview-acceptance). Preview artifacts are not tagged releases.
+
 For the experimental desktop remote UI, build with `cargo run --manifest-path desktop/Cargo.toml --features remote-connectivity`. In Remote connectivity settings, configure TLS trust and optionally enable **Connect after unlock** (off by default), then save. This applies on the next successful unlock. Use Devices to connect or disconnect manually. Transfers always require explicit invitation decisions, verification and content approval. See [desktop guide](docs/DESKTOP.md).
 
 Private-network TLS deployment preview: use `--tls-private` with an explicitly assigned RFC1918 or IPv6 unique-local interface, allowlist and TLS certificate/key. Restrict access with a firewall. Public Internet deployment is not supported yet; see [protocol guide](docs/PROTOCOL.md).

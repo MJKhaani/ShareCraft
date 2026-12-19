@@ -236,3 +236,7 @@
 
 ## Milestone 47 — signaling connection lifetime enforcement
 - Every signaling request, including Ping, now checks the authenticated connection epoch and expiry. Disconnect removes only its own epoch and sweeps expired grants/queues even when the connection has expired. Transient interrupted/aborted/reset accepts no longer terminate the listener. Added regression test for expired connections, grant cleanup and stale-handle isolation. No wire change or public deployment. WebRTC estimate remains 75%; existing canonical SVG remains accurate. CI verification pending.
+
+## Milestone 48 — repeatable remote desktop preview builds
+- Milestone 47 standard CI 50529912785 completed successfully. Added a separate main-only preview workflow that tests the remote-enabled GPUI desktop and archives its binary alongside the same revision's TLS signaling executable, dependency resolutions, build metadata and checksums. The native preview targets Linux x86_64, Windows x86_64 and both macOS architectures; ordinary tag publication remains unchanged.
+- Added a two-profile private acceptance checklist for invitation rejection, content approval, exact file/text transfer and reconnect/disconnect. Native preview workflow, actual two-desktop behavior, and Windows 11 Explorer runtime remain unverified. No new protocol capabilities or change to the planning estimates.
