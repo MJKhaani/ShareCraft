@@ -37,6 +37,9 @@ jobs:
       - name: TLS feature and certificate integration tests
         run: cargo test --all-targets --features signaling-tls-tests
       - run: cargo build --release --features signaling-tls --bin sharecraft-signaling
+      - name: Experimental WebRTC engine test
+        if: runner.os == 'Linux'
+        run: cargo test --features webrtc-engine --lib webrtc_engine::tests::encrypted_session_over_real_webrtc
       - run: cargo build --release
       - shell: bash
         run: |

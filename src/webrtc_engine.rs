@@ -1,0 +1,155 @@
+//! Experimental non-trickle WebRTC engine. Explicit SDP exchange, no vendor services.
+use crate::data_channel::{BinaryChannel,MAX_PACKET};
+use bytes::Bytes;
+use std::{io,sync::{Arc,atomic::{AtomicBool,Ordering}},time::{Duration,Instant}};
+use tokio::{runtime::Handle,sync::mpsc,time::timeout};
+use webrtc::{api::APIBuilder,data_channel::{RTCDataChannel,data_channel_message::DataChannelMessage,data_channel_init::RTCDataChannelInit,data_channel_state::RTCDataChannelState},peer_connection::{RTCPeerConnection,configuration::RTCConfiguration,sdp::session_description::RTCSessionDescription},ice_transport::ice_server::RTCIceServer};
+const LABEL:&str="sharecraft_binary_v1";
+const SDP_LIMIT:usize=64*1024;
+const QUEUE:usize=64;
+const BUFFER_LIMIT:usize=256*1024;
+fn error(e:impl std::fmt::Display)->io::Error{io::Error::other(e.to_string())}
+fn invalid()->io::Error{io::Error::new(io::ErrorKind::InvalidData,"invalid WebRTC channel or SDP")}
+fn remaining(until:Instant)->io::Result<Duration>{
+    let left=until.saturating_duration_since(Instant::now());
+    if left.is_zero(){Err(io::ErrorKind::TimedOut.into())}else{Ok(left)}
+}
+pub struct Peer{pc:Arc<RTCPeerConnection>}
+impl Peer{
+    /// No STUN or TURN servers by default. Caller supplies explicitly configured servers.
+    pub async fn new(servers:Vec<RTCIceServer>)->io::Result<Self>{
+        if servers.len()>8||servers.iter().any(|s|s.urls.len()>8||s.urls.iter().any(|u|u.len()>1024)){return Err(invalid());}
+        let api=APIBuilder::new().build();
+        let pc=api.new_peer_connection(RTCConfiguration{ice_servers:servers,..Default::default()}).await.map_err(error)?;
+        Ok(Self{pc:Arc::new(pc)})
+    }
+    pub async fn create_channel(&self)->io::Result<Channel>{
+        let dc=self.pc.create_data_channel(LABEL,Some(RTCDataChannelInit{ordered:Some(true),..Default::default()})).await.map_err(error)?;
+        Ok(Channel::attach(dc))
+    }
+    /// Install before applying the remote offer. Additional channels are closed.
+    pub fn incoming_channel(&self)->mpsc::Receiver<Channel>{
+        let (tx,rx)=mpsc::channel(1);
+        let claimed=Arc::new(AtomicBool::new(false));
+        self.pc.on_data_channel(Box::new(move|dc|{
+            let tx=tx.clone();let claimed=claimed.clone();
+            Box::pin(async move{
+                if dc.label()!=LABEL||!dc.ordered()||claimed.swap(true,Ordering::AcqRel){
+                    let _=dc.close().await;return;
+                }
+                let channel=Channel::attach(dc.clone());
+                if tx.try_send(channel).is_err(){let _=dc.close().await;}
+            })
+        }));
+        rx
+    }
+    async fn local(&self,offer:bool)->io::Result<String>{
+        timeout(Duration::from_secs(30),async{
+            let desc=if offer{self.pc.create_offer(None).await}else{self.pc.create_answer(None).await}.map_err(error)?;
+            let mut gather=self.pc.gathering_complete_promise().await;
+            self.pc.set_local_description(desc).await.map_err(error)?;
+            let _=gather.recv().await;
+            let desc=self.pc.local_description().await.ok_or_else(invalid)?;
+            let json=serde_json::to_string(&desc).map_err(error)?;
+            if json.len()>SDP_LIMIT{return Err(invalid());}Ok(json)
+        }).await.map_err(|_|io::Error::from(io::ErrorKind::TimedOut))?
+    }
+    pub async fn offer(&self)->io::Result<String>{self.local(true).await}
+    pub async fn answer(&self)->io::Result<String>{self.local(false).await}
+    pub async fn remote(&self,json:&str)->io::Result<()>{
+        if json.is_empty()||json.len()>SDP_LIMIT{return Err(invalid());}
+        let desc:RTCSessionDescription=serde_json::from_str(json).map_err(error)?;
+        timeout(Duration::from_secs(30),self.pc.set_remote_description(desc)).await.map_err(|_|io::Error::from(io::ErrorKind::TimedOut))?.map_err(error)
+    }
+    pub async fn close(&self)->io::Result<()>{self.pc.close().await.map_err(error)}
+}
+pub struct Channel{
+    dc:Arc<RTCDataChannel>,rx:mpsc::Receiver<Vec<u8>>,failed:Arc<AtomicBool>,runtime:Handle,
+}
+impl Channel{
+    fn attach(dc:Arc<RTCDataChannel>)->Self{
+        let (tx,rx)=mpsc::channel(QUEUE);
+        let failed=Arc::new(AtomicBool::new(false));let flag=failed.clone();
+        dc.on_message(Box::new(move|message:DataChannelMessage|{
+            let flag=flag.clone();let tx=tx.clone();
+            Box::pin(async move{
+                if message.is_string||message.data.is_empty()||message.data.len()>MAX_PACKET||
+                    tx.try_send(message.data.to_vec()).is_err(){flag.store(true,Ordering::Release);}
+            })
+        }));
+        Self{dc,rx,failed,runtime:Handle::current()}
+    }
+    pub async fn wait_open(&self)->io::Result<()>{
+        timeout(Duration::from_secs(30),async{
+            loop{
+                match self.dc.ready_state(){
+                    RTCDataChannelState::Open=>return Ok(()),
+                    RTCDataChannelState::Closing|RTCDataChannelState::Closed=>return Err(io::ErrorKind::BrokenPipe.into()),
+                    _=>tokio::time::sleep(Duration::from_millis(10)).await,
+                }
+            }
+        }).await.map_err(|_|io::Error::from(io::ErrorKind::TimedOut))?
+    }
+    fn usable(&self)->io::Result<()>{
+        if self.failed.load(Ordering::Acquire)||self.dc.ready_state()!=RTCDataChannelState::Open{return Err(io::ErrorKind::BrokenPipe.into());}Ok(())
+    }
+}
+// Blocking adapter must run on a non-runtime worker (e.g. spawn_blocking).
+impl BinaryChannel for Channel{
+    fn send_binary(&mut self,packet:&[u8],until:Instant)->io::Result<()>{
+        self.usable()?;
+        if packet.is_empty()||packet.len()>MAX_PACKET{return Err(invalid());}
+        let result=self.runtime.block_on(async{
+            timeout(remaining(until)?,async{
+                while self.dc.buffered_amount().await>BUFFER_LIMIT{
+                    self.usable()?;tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                let n=self.dc.send(&Bytes::copy_from_slice(packet)).await.map_err(error)?;
+                if n!=packet.len(){return Err(invalid());}Ok(())
+            }).await.map_err(|_|io::Error::from(io::ErrorKind::TimedOut))?
+        });
+        if result.is_err(){self.failed.store(true,Ordering::Release);}result
+    }
+    fn receive_binary(&mut self,limit:usize,until:Instant)->io::Result<Option<Vec<u8>>>{
+        loop{
+            self.usable()?;
+            let left=remaining(until)?.min(Duration::from_millis(25));
+            match self.runtime.block_on(timeout_on_runtime(&mut self.rx,left)){
+                Some(Some(packet)) if packet.len()<=limit=>return Ok(Some(packet)),
+                Some(Some(_))=>return Err(invalid()),
+                Some(None)=>return Ok(None),
+                None=>continue,
+            }
+        }
+    }
+}
+async fn timeout_on_runtime(rx:&mut mpsc::Receiver<Vec<u8>>,left:Duration)->Option<Option<Vec<u8>>>{
+    timeout(left,rx.recv()).await.ok()
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[tokio::test(flavor="multi_thread",worker_threads=2)]
+    async fn encrypted_session_over_real_webrtc(){
+        let a=Peer::new(vec![]).await.unwrap();let b=Peer::new(vec![]).await.unwrap();
+        let mut incoming=b.incoming_channel();
+        let ca=a.create_channel().await.unwrap();
+        b.remote(&a.offer().await.unwrap()).await.unwrap();
+        a.remote(&b.answer().await.unwrap()).await.unwrap();
+        let cb=timeout(Duration::from_secs(30),incoming.recv()).await.unwrap().unwrap();
+        ca.wait_open().await.unwrap();cb.wait_open().await.unwrap();
+        let ak=crate::identity();let bk=crate::identity();let aid=crate::public_id(&ak);let bid=crate::public_id(&bk);
+        let server=tokio::task::spawn_blocking(move||{
+            let stream=crate::data_channel::Stream::new(cb,Duration::from_secs(60),Duration::from_secs(30)).unwrap();
+            let mut s=crate::Session::handshake(stream,&bk,false,Some(&aid)).unwrap();
+            assert_eq!(s.receive().unwrap(),vec![7;65536]);s.send(b"reply").unwrap();s.code
+        });
+        let client=tokio::task::spawn_blocking(move||{
+            let stream=crate::data_channel::Stream::new(ca,Duration::from_secs(60),Duration::from_secs(30)).unwrap();
+            let mut s=crate::Session::handshake(stream,&ak,true,Some(&bid)).unwrap();
+            s.send(&vec![7;65536]).unwrap();assert_eq!(s.receive().unwrap(),b"reply");s.code
+        });
+        assert_eq!(client.await.unwrap(),server.await.unwrap());
+        a.close().await.unwrap();b.close().await.unwrap();
+    }
+}

@@ -22,6 +22,7 @@ if-addrs = "0.13"
 socket2 = "0.5"
 
 [features]
+webrtc-engine = ["dep:webrtc", "dep:tokio", "dep:bytes"]
 signaling-tls = ["dep:rustls"]
 signaling-tls-tests = ["signaling-tls", "dep:rcgen"]
 
@@ -36,3 +37,16 @@ version = "=0.13.2"
 optional = true
 default-features = false
 features = ["ring", "crypto"]
+
+[dependencies.webrtc]
+version = "=0.11.0"
+optional = true
+
+[dependencies.tokio]
+version = "1"
+features = ["rt-multi-thread", "time", "sync", "macros"]
+optional = true
+
+[dependencies.bytes]
+version = "1"
+optional = true

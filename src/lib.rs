@@ -9,6 +9,8 @@ pub mod signaling;
 pub mod signaling_wire;
 pub mod signaling_client;
 pub mod data_channel;
+#[cfg(feature="webrtc-engine")]
+pub mod webrtc_engine;
 #[cfg(feature="signaling-tls")]
 pub mod signaling_tls;
 use base64::{engine::general_purpose::STANDARD, Engine};

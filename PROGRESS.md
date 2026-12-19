@@ -195,3 +195,6 @@
 
 ## Milestone 34 — portable TLS test repair and channel deadlines
 - CI 50285848984: nine targets passed; Windows TLS fixture generation failed due to MSYS rewriting OpenSSL subject argument, and both macOS TLS tests rejected generated certificate extensions. Replaced external fixture dependency with feature-gated rcgen 0.13.2 ephemeral in-memory CA and leaf generation; TLS trust/name validation unchanged. CI tests signaling-tls-tests and builds production signaling-tls separately. Channel adapter now rejects late backend returns and retains EOF. New CI pending. WebRTC estimate remains 42%; no actual WebRTC engine added in this repair milestone.
+
+## Milestone 35 — experimental WebRTC engine
+- Previous CI 50316596415 passed all 12 targets including TLS. Added optional webrtc-rs 0.11.0 backend, non-trickle SDP exchange, explicit ICE server configuration, ordered data channel callbacks, bounded application receive queue, send-buffer watermark and blocking adapter for existing encrypted Session. Added real two-peer encrypted roundtrip test to Linux CI. Feature compilation/runtime unverified; callback allocations and internal library buffers are outside application queue bounds. No signaling-client orchestration, manager integration, public deployment or GUI. WebRTC estimate 48%; SVG updated.
