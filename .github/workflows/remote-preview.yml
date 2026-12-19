@@ -74,7 +74,7 @@ jobs:
           path: remote-preview-dist/*.zip
           if-no-files-found: error
           retention-days: 14
-      - name: Verify desktop unlock and loopback TLS signaling
+      - name: Verify private signaling and file invitation rejection
         id: remote-gui
         if: runner.os == 'Linux'
         env:

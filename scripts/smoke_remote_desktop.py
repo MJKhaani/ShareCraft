@@ -46,6 +46,7 @@ def smoke(binary, journey=None):
             windows = visible_windows()
             if windows:
                 raise RuntimeError("Use a fresh display without other ShareCraft windows")
+            profiles = {}
             for name in ("sender", "receiver"):
                 profile = root / name
                 paths = {key: profile / folder for key, folder in (
@@ -60,10 +61,13 @@ def smoke(binary, journey=None):
                 env.update({k: str(v) for k, v in paths.items()})
                 if journey is not None:
                     journey.prepare_profile(name, profile, env)
+                profiles[name] = (profile, env)
+            for name, (profile, env) in profiles.items():
+                args = journey.launch_args(name) if journey is not None else []
                 log = profile / "desktop.log"
                 with log.open("wb") as output:
                     children.append(subprocess.Popen(
-                        [str(binary)], env=env, cwd=profile, stdout=output, stderr=subprocess.STDOUT,
+                        [str(binary), *args], env=env, cwd=profile, stdout=output, stderr=subprocess.STDOUT,
                     ))
                 logs.append(log)
                 current = wait_for_window(children, windows)

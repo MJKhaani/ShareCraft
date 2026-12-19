@@ -1,4 +1,4 @@
-"""Linux GUI acceptance of authenticated connection and explicit disconnect.
+"""Linux GUI acceptance of authenticated connection, invitation decline, and disconnect.
 
 Run from a staged preview under a private Xvfb. No real profiles, passwords,
 files, keychain entries, or network endpoints are used.
@@ -103,6 +103,9 @@ class LoopbackJourney:
         self.binary = binary
         self.passwords = {}
         self.keys = []
+        self.settings = {}
+        self.incoming = {}
+        self.payload = None
         self.relay = None
         self.address = endpoint()
 
@@ -124,6 +127,7 @@ class LoopbackJourney:
         fixture = profile.parent
         incoming = profile / "incoming"
         incoming.mkdir()
+        self.incoming[name] = incoming
         settings = dict(
             version=1, device_name=f"CI {name}", listen=endpoint(),
             discoverable=False, download_dir=str(incoming), retain_history=False,
@@ -131,10 +135,17 @@ class LoopbackJourney:
             remote=dict(enabled=True, connect_on_startup=True, endpoint=self.address,
                         server_name="localhost", ca_certificate=str(fixture / "ca.der")),
         )
-        (Path(env["SHARECRAFT_CONFIG_DIR"]) / "settings.json").write_text(json.dumps(settings))
+        self.settings[name] = (Path(env["SHARECRAFT_CONFIG_DIR"]) / "settings.json", settings)
         if len(self.keys) == 2:
             if len(set(self.keys)) != 2:
                 raise RuntimeError("Desktop profiles must have distinct identities")
+            for (profile_settings, config), peer, label in zip(
+                self.settings.values(), reversed(self.keys), ("Test recipient", "Test sender"), strict=True,
+            ):
+                config["trusted_devices"] = {peer: label}
+                profile_settings.write_text(json.dumps(config))
+            self.payload = fixture / "sharecraft-ci-dummy.txt"
+            self.payload.write_bytes(b"ShareCraft private CI fixture\n")
             test_certificates(fixture)
             (fixture / "allowlist.json").write_text(json.dumps(self.keys))
             self.relay = sp.Popen(
@@ -142,6 +153,32 @@ class LoopbackJourney:
                  "allowlist.json", "leaf.der", "leaf.pk8", "ca.der"],
                 cwd=fixture,
             )
+
+    def launch_args(self, name):
+        if name != "sender":
+            return []
+        if self.payload is None:
+            raise RuntimeError("Missing disposable file fixture")
+        return ["--", str(self.payload)]
+
+    def decline_file_invitation(self, windows):
+        sender, receiver = windows["sender"], windows["receiver"]
+        receive_dir = self.incoming["receiver"]
+        before = set(receive_dir.rglob("*"))
+        command("xdotool", "windowraise", sender, "windowfocus", "--sync", sender)
+        click(sender, "test recipient")
+        click(sender, "send staged files remotely")
+        command("xdotool", "windowraise", receiver, "windowfocus", "--sync", receiver)
+        find_text(receiver, "accept invitation")
+        click(receiver, "decline")
+        find_text(receiver, "no pending invitations")
+        command("xdotool", "windowraise", sender, "windowfocus", "--sync", sender)
+        find_text(sender, "approval declined")
+        if set(receive_dir.rglob("*")) != before:
+            raise RuntimeError("Declining the invitation changed the receive directory")
+        click(sender, "devices")
+        find_text(sender, "listening for invitations")
+        print("Receiver declined the file invitation; no files were published and sender reconnected.")
 
     def run(self, windows):
         if self.relay is None or self.relay.poll() is not None:
@@ -155,6 +192,7 @@ class LoopbackJourney:
             command("xdotool", "type", "--clearmodifiers", "--", self.passwords[name])
             click(window, "start sharecraft")
             find_text(window, "listening for invitations")
+        self.decline_file_invitation(windows)
         for window in windows.values():
             command("xdotool", "windowraise", window, "windowfocus", "--sync", window)
             click(window, "disconnect stop reconnecting")
