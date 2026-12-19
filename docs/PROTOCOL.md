@@ -81,3 +81,6 @@ After a batch is published, the receiver retains the local result even when the 
 
 ### Signaling admission hardening
 The listener limits accepted connection attempts before spawning workers (32 initial burst, 16 per second refill, bounded global state), in addition to existing concurrent connection limits. A handshake worker releases its unconsumed challenge on exit, avoiding a full timeout for abandoned connections. Queued signals carry their grant ID internally and are purged when the grant expires or either peer disconnects. No change to wire format. Private TLS mode rejects manual grants; public deployment remains unsupported. The global budget may reject legitimate clients during floods and is not comprehensive DoS protection.
+
+### Connection lifetime enforcement
+All requests, including Ping, require a current authenticated connection epoch. Ping does not extend the absolute lifetime. Expired connections cannot report successful health checks; cleanup cannot remove a newer connection for the same device. Interrupted, aborted or reset listener accepts are retried; other listener errors remain fatal.

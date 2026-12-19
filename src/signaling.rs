@@ -364,8 +364,15 @@ pub mod relay {
         fn authorized(&self,h:&Handle)->bool{
             self.clients.get(&h.peer).is_some_and(|c|c.epoch==h.epoch&&c.until>Instant::now())
         }
+        /// Check the exact connection epoch and its absolute lifetime.
+        pub fn check_connection(&mut self,h:&Handle)->io::Result<()>{
+            self.sweep();
+            if !self.authorized(h){return Err(invalid("relay connection unavailable"));}
+            Ok(())
+        }
         pub fn disconnect(&mut self,h:&Handle){
-            if self.authorized(h){self.clients.remove(&h.peer);self.sweep();}
+            if self.clients.get(&h.peer).is_some_and(|c|c.epoch==h.epoch){self.clients.remove(&h.peer);}
+            self.sweep();
         }
         /// Authenticated initiator requests a fresh server-generated session.
         /// No grant is created until the intended receiver explicitly accepts.
@@ -513,6 +520,19 @@ pub mod relay {
             assert_eq!(r.invitation_status(&x,&ids[0]).unwrap(),InvitationStatus::Unavailable);
             let new_y=login(&mut r,&b);
             assert!(r.decide(&new_y,&ids[0],true).is_err());
+        }
+        #[test]fn expired_connection_cannot_ping_or_remove_replacement(){
+            let a=crate::identity();let b=crate::identity();
+            let mut r=Relay::new([public_id(&a),public_id(&b)].into_iter().collect()).unwrap();
+            let x=login(&mut r,&a);let y=login(&mut r,&b);
+            r.check_connection(&x).unwrap();
+            let id=new_session();r.grant(&y,&public_id(&a),&id).unwrap();
+            r.clients.get_mut(&x.peer).unwrap().until=Instant::now();
+            assert!(r.check_connection(&x).is_err());
+            assert!(!r.grants.contains_key(&id));
+            let replacement=login(&mut r,&a);
+            r.disconnect(&x);
+            assert!(r.check_connection(&replacement).is_ok());
         }
         #[test]fn abandoned_challenge_releases_identity(){
             let k=crate::identity();let peer=public_id(&k);

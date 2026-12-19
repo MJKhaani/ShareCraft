@@ -233,3 +233,6 @@
 
 ## Milestone 46 — signaling admission and stale-message hardening
 - Added server-wide bounded connection-attempt budget (32 burst, 16 per second refill), immediate abandonment of failed/disconnected authentication challenges, and grant-scoped queue cleanup on expiration/disconnect. Added tests for admission budget, private-mode manual grant rejection, challenge reuse rejection and stale queue purging. Prior CI 50466327352 running when inspected. New CI pending. Private-only network scope unchanged; no comprehensive DoS protection or TURN yet. WebRTC estimate 75%; SVG updated.
+
+## Milestone 47 — signaling connection lifetime enforcement
+- Every signaling request, including Ping, now checks the authenticated connection epoch and expiry. Disconnect removes only its own epoch and sweeps expired grants/queues even when the connection has expired. Transient interrupted/aborted/reset accepts no longer terminate the listener. Added regression test for expired connections, grant cleanup and stale-handle isolation. No wire change or public deployment. WebRTC estimate remains 75%; existing canonical SVG remains accurate. CI verification pending.

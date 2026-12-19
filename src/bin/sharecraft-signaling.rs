@@ -33,6 +33,7 @@ fn authenticate(stream:&mut impl Wire,relay:&Shared)->io::Result<Login>{
 }
 fn dispatch(login:&Login,request:Request,manual_grants:bool)->io::Result<Reply>{
     let mut r=lock(&login.relay)?;
+    r.check_connection(&login.handle)?;
     match request{
         Request::Invite{receiver}=>Ok(Reply::Invitation{invitation:r.invite(&login.handle,&receiver)?}),
         Request::Invitations=>Ok(Reply::Invitations{invitations:r.invitations(&login.handle)?}),
@@ -157,7 +158,11 @@ fn run()->io::Result<()>{
     eprintln!("Experimental signaling listening on {} (TLS: {}, private network: {}). Do not expose to the public Internet.",listener.local_addr()?,tls,network);
     let mut attempts=AttemptBudget::new(Instant::now());
     for incoming in listener.incoming(){
-        let stream=incoming?;
+        let stream=match incoming{
+            Ok(stream)=>stream,
+            Err(e) if matches!(e.kind(),io::ErrorKind::Interrupted|io::ErrorKind::ConnectionAborted|io::ErrorKind::ConnectionReset)=>continue,
+            Err(e)=>return Err(e),
+        };
         if !attempts.allow(Instant::now()){continue;}
         let Ok(peer)=stream.peer_addr()else{continue;};
         let Some(slot)=Slot::acquire(&active,peer.ip())else{continue;};
