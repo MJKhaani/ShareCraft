@@ -8,6 +8,7 @@ pub mod diagnostics;
 pub mod signaling;
 pub mod signaling_wire;
 pub mod signaling_client;
+pub mod remote_config;
 pub mod data_channel;
 #[cfg(feature="webrtc-engine")]
 pub mod webrtc_engine;

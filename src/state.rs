@@ -67,9 +67,11 @@ pub struct Settings{
     pub trusted_devices:BTreeMap<String,String>,
     #[serde(default)]
     pub saved_endpoints:BTreeMap<String,SocketAddr>,
+    #[serde(default)]
+    pub remote:crate::remote_config::RemoteConfig,
 }
 impl Default for Settings{
-    fn default()->Self{Self{version:1,device_name:"ShareCraft".into(),listen:"0.0.0.0:52638".parse().unwrap(),discoverable:false,download_dir:None,retain_history:false,dark_theme:true,background_on_close:false,native_notifications:false,trusted_devices:BTreeMap::new(),saved_endpoints:BTreeMap::new()}}
+    fn default()->Self{Self{version:1,device_name:"ShareCraft".into(),listen:"0.0.0.0:52638".parse().unwrap(),discoverable:false,download_dir:None,retain_history:false,dark_theme:true,background_on_close:false,native_notifications:false,trusted_devices:BTreeMap::new(),saved_endpoints:BTreeMap::new(),remote:Default::default()}}
 }
 impl Settings{
     pub fn validate(&self)->io::Result<()>{
@@ -78,6 +80,7 @@ impl Settings{
         if self.discoverable&&(!self.listen.is_ipv4()||!self.listen.ip().is_unspecified()){return Err(invalid("visible mode requires wildcard IPv4 bind"));}
         if self.trusted_devices.len()>MAX_TRUST||self.trusted_devices.iter().any(|(k,v)|!key_ok(k)||!label_ok(v)){return Err(invalid("invalid trusted device list"));}
         if self.saved_endpoints.len()>MAX_TRUST||self.saved_endpoints.iter().any(|(k,a)|!self.trusted_devices.contains_key(k)||!endpoint_ok(*a)){return Err(invalid("invalid saved endpoint list"));}
+        self.remote.validate()?;
         Ok(())
     }
     pub fn load(path:&Path)->io::Result<Self>{
@@ -152,6 +155,17 @@ mod tests{
         fs::write(&path,serde_json::to_vec(&raw).unwrap()).unwrap();assert!(Settings::load(&path).unwrap().dark_theme);assert!(!Settings::load(&path).unwrap().background_on_close);assert!(!Settings::load(&path).unwrap().native_notifications);
         raw["version"]=9.into();
         fs::write(&path,serde_json::to_vec(&raw).unwrap()).unwrap();assert!(Settings::load(&path).is_err());
+    }
+    #[test]fn remote_settings_roundtrip_and_legacy_default(){
+        let dir=tempfile::tempdir().unwrap();let path=dir.path().join("settings.json");
+        let mut s=Settings::default();assert!(!s.remote.enabled);
+        s.remote.enabled=true;s.remote.endpoint=Some("127.0.0.1:52639".parse().unwrap());
+        s.remote.server_name="localhost".into();s.remote.ca_certificate=Some(dir.path().join("ca.der"));
+        s.save(&path).unwrap();assert_eq!(Settings::load(&path).unwrap().remote,s.remote);
+        let mut raw:serde_json::Value=serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        raw.as_object_mut().unwrap().remove("remote");
+        fs::write(&path,serde_json::to_vec(&raw).unwrap()).unwrap();
+        assert!(!Settings::load(&path).unwrap().remote.enabled);
     }
     #[test]fn history_redacts_and_caps(){
         let dir=tempfile::tempdir().unwrap();let path=dir.path().join("history.json");let h=History::open(path.clone()).unwrap();

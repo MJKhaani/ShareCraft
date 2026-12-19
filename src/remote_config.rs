@@ -1,0 +1,70 @@
+//! Explicit opt-in remote connectivity configuration. No network I/O on load.
+use serde::{Deserialize,Serialize};
+use std::{io,net::SocketAddr,path::PathBuf};
+#[derive(Clone,Debug,Default,Serialize,Deserialize,PartialEq,Eq)]
+#[serde(default,deny_unknown_fields)]
+pub struct RemoteConfig{
+    pub enabled:bool,
+    pub endpoint:Option<SocketAddr>,
+    pub server_name:String,
+    pub ca_certificate:Option<PathBuf>,
+    pub stun_servers:Vec<String>,
+}
+fn invalid()->io::Error{io::Error::new(io::ErrorKind::InvalidInput,"invalid remote connectivity configuration")}
+impl RemoteConfig{
+    pub fn validate(&self)->io::Result<()>{
+        if self.endpoint.is_some_and(|a|!crate::state::endpoint_ok(a)){return Err(invalid());}
+        if self.server_name.len()>253||self.server_name.bytes().any(|b|!(b.is_ascii_alphanumeric()||b==b'.'||b==b'-'||b==b':')){return Err(invalid());}
+        if self.ca_certificate.as_ref().is_some_and(|p|!p.is_absolute()||p.as_os_str().len()>4096){return Err(invalid());}
+        if self.stun_servers.len()>8||self.stun_servers.iter().any(|s|{
+            let Some(host)=s.strip_prefix("stun:") else{return true;};
+            host.is_empty()||host.len()>253||host.bytes().any(|b|!(b.is_ascii_alphanumeric()||matches!(b,b'.'|b'-'|b':'|b'['|b']')))
+        }){return Err(invalid());}
+        if self.enabled&&(self.endpoint.is_none()||self.server_name.is_empty()||self.ca_certificate.is_none()){return Err(invalid());}
+        Ok(())
+    }
+    /// Explicit connection only, TLS mandatory. Never falls back to plaintext.
+    #[cfg(feature="signaling-tls")]
+    pub fn connect(&self,key:&k256::ecdsa::SigningKey)->io::Result<crate::signaling_client::Client>{
+        use std::{fs,io::Read};
+        use rustls::pki_types::{CertificateDer,ServerName};
+        self.validate()?;
+        if !self.enabled{return Err(io::Error::new(io::ErrorKind::PermissionDenied,"remote connectivity disabled"));}
+        let path=self.ca_certificate.as_ref().ok_or_else(invalid)?;
+        let meta=fs::symlink_metadata(path)?;
+        if !meta.is_file()||meta.file_type().is_symlink()||meta.len()>65536{return Err(invalid());}
+        let mut bytes=Vec::new();fs::File::open(path)?.take(65537).read_to_end(&mut bytes)?;
+        if bytes.is_empty()||bytes.len()>65536{return Err(invalid());}
+        let cfg=crate::signaling_tls::client_config(vec![CertificateDer::from(bytes)])?;
+        let name=ServerName::try_from(self.server_name.clone()).map_err(|_|invalid())?;
+        crate::signaling_client::Client::connect_tls(self.endpoint.ok_or_else(invalid)?,name,cfg,key)
+    }
+    #[cfg(feature="webrtc-engine")]
+    pub fn ice_servers(&self)->io::Result<Vec<webrtc::ice_transport::ice_server::RTCIceServer>>{
+        self.validate()?;
+        if !self.enabled{return Err(io::Error::new(io::ErrorKind::PermissionDenied,"remote connectivity disabled"));}
+        Ok(self.stun_servers.iter().map(|s|webrtc::ice_transport::ice_server::RTCIceServer{urls:vec![s.clone()],..Default::default()}).collect())
+    }
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn disabled_default_and_explicit_configuration(){
+        let mut c=RemoteConfig::default();assert!(c.validate().is_ok());assert!(!c.enabled);
+        c.enabled=true;assert!(c.validate().is_err());
+        c.endpoint=Some("127.0.0.1:52639".parse().unwrap());c.server_name="localhost".into();
+        c.ca_certificate=Some(std::env::current_dir().unwrap().join("ca.der"));
+        assert!(c.validate().is_ok());
+        c.stun_servers.push("stun:stun.example.org:3478".into());assert!(c.validate().is_ok());
+        c.stun_servers.push("turn:user:password@example.org".into());assert!(c.validate().is_err());
+    }
+    #[test]fn rejects_invalid_endpoints_and_paths(){
+        let mut c=RemoteConfig::default();c.endpoint=Some("0.0.0.0:52639".parse().unwrap());assert!(c.validate().is_err());
+        c.endpoint=None;c.ca_certificate=Some("relative.der".into());assert!(c.validate().is_err());
+        c.ca_certificate=None;c.server_name="https://localhost".into();assert!(c.validate().is_err());
+    }
+    #[cfg(feature="signaling-tls")]
+    #[test]fn disabled_connection_fails_before_network(){
+        assert_eq!(RemoteConfig::default().connect(&crate::identity()).err().unwrap().kind(),io::ErrorKind::PermissionDenied);
+    }
+}
