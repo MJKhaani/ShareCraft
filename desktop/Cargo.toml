@@ -5,7 +5,7 @@ edition = "2024"
 publish = false
 
 [features]
-remote-connectivity = ["sharecraft/signaling-tls"]
+remote-connectivity = ["sharecraft/signaling-tls", "sharecraft/webrtc-engine"]
 
 [dependencies]
 sharecraft = { path = ".." }

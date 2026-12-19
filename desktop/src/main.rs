@@ -14,6 +14,8 @@ mod preflight;
 mod send_queue;
 mod recovery;
 mod direct_peer;
+#[cfg(feature="remote-connectivity")]
+mod remote_controller;
 use text_edit::Editor;
 use selection::Selection;
 use std::{cell::Cell,rc::Rc};
@@ -81,6 +83,14 @@ struct Desktop{
     remote_enabled:bool,remote_fields:[Editor;5],remote_focus:[FocusHandle;5],
     #[cfg(feature="remote-connectivity")]
     remote_test:Option<mpsc::Receiver<std::io::Result<()>>>,
+    #[cfg(feature="remote-connectivity")]
+    remote_controller:remote_controller::Controller,
+    #[cfg(feature="remote-connectivity")]
+    remote_peer:Editor,
+    #[cfg(feature="remote-connectivity")]
+    remote_peer_focus:FocusHandle,
+    #[cfg(feature="remote-connectivity")]
+    remote_job:Option<u64>,
 }
 impl Desktop{
     fn new(rt:Runtime,close_policy:Rc<Cell<bool>>,cx:&mut Context<Self>)->Self{
@@ -96,11 +106,13 @@ impl Desktop{
         let name_draft=Editor::new(rt.settings.device_name.clone());let listen_draft=Editor::new(rt.settings.listen.to_string());
         let remote_enabled=rt.settings.remote.enabled;
         let remote_fields=Self::remote_editors(&rt.settings.remote);
-        Self{remote_enabled,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,rt,page:Page::Devices,dark,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
+        Self{remote_enabled,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]remote_controller:Default::default(),#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,rt,page:Page::Devices,dark,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
     }
     fn tick(&mut self){
         #[cfg(feature="remote-connectivity")]
-        self.poll_remote_test();
+        {self.poll_remote_test();
+        if let Some(id)=self.remote_controller.poll(){self.remote_job=Some(id);self.page=Page::Transfers;self.transfer_filter=TransferFilter::All;self.notice=format!("Remote job #{id} started. Compare verification codes before transferring.");}
+        if self.remote_job.is_some_and(|id|!self.rt.manager.snapshots().iter().any(|s|s.id==id&&!s.phase.terminal())){self.remote_job=None;}}
         self.integration.poll();
         self.preflight.poll();
         self.recovery.poll();
@@ -278,6 +290,8 @@ impl Desktop{
         config.validate()?;Ok(config)
     }
     fn save_remote(&mut self){
+        #[cfg(feature="remote-connectivity")]
+        if self.remote_controller.running()||self.remote_job.is_some(){self.notice="Disconnect and finish remote jobs before changing settings.".into();return;}
         let result=self.remote_draft().and_then(|config|{
             let mut next=self.rt.settings.clone();next.remote=config;
             self.rt.save_settings(next)
@@ -304,7 +318,7 @@ impl Desktop{
     }
     #[cfg(feature="remote-connectivity")]
     fn test_remote(&mut self){
-        if self.remote_test.is_some(){return;}
+        if self.remote_test.is_some()||self.remote_controller.running()||self.remote_job.is_some(){self.notice="Finish or disconnect the existing remote connection first.".into();return;}
         let config=match self.remote_draft(){Ok(c)=>c,Err(e)=>{self.notice=format!("Invalid remote settings: {e}");return;}};
         let key=self.rt.key.clone();
         let(tx,rx)=mpsc::sync_channel(1);
@@ -345,12 +359,62 @@ impl Desktop{
         let body=body.child(subtitle("Connection testing requires a build with the remote-connectivity feature.",c));
         body
     }
+    #[cfg(feature="remote-connectivity")]
+    fn connect_remote(&mut self){
+        if self.remote_test.is_some()||self.remote_job.is_some(){self.notice="Finish the current remote operation first.".into();return;}
+        let result=self.remote_controller.start(self.rt.settings.remote.clone(),self.rt.key.clone(),self.rt.manager.clone(),self.rt.root.clone());
+        self.report(result,"Connecting with saved remote settings.");
+    }
+    #[cfg(feature="remote-connectivity")]
+    fn remote_devices(&self,c:Colors,window:&Window,cx:&mut Context<Self>)->Div{
+        let controller=&self.remote_controller;
+        let mut body=panel(c).child("Remote devices")
+            .child(subtitle(if controller.status.is_empty(){"Disconnected".to_string()}else{controller.status.clone()},c))
+            .child(subtitle("Explicitly connect using saved remote settings. Only one remote negotiation or transfer at a time.",c));
+        if controller.running(){
+            body=body.child(button("remote-disconnect","Disconnect",c,false,cx.listener(|this,_,_,cx|{this.remote_controller.disconnect();cx.notify();})));
+        }else if self.remote_job.is_none(){
+            body=body.child(button("remote-connect","Connect to signaling",c,true,cx.listener(|this,_,_,cx|{this.connect_remote();cx.notify();})));
+        }
+        if !controller.connected||controller.busy(){return body;}
+        body=body.child(subtitle("Recipient public key",c)).child(self.field(10,c,window,cx));
+        for (key,label) in &self.rt.settings.trusted_devices{
+            let k=key.clone();
+            body=body.child(button(format!("remote-peer-{key}"),label.clone(),c,false,cx.listener(move|this,_,_,cx|{this.remote_peer=Editor::new(k.clone());cx.notify();})));
+        }
+        body=body.child(subtitle("Send the currently staged files or the current text draft from the Devices page. The recipient must accept the invitation, compare codes, and approve content.",c))
+            .child(button("remote-send-text","Send text draft remotely",c,false,cx.listener(|this,_,_,cx|{
+                let key=this.remote_peer.text().trim().to_owned();
+                if key==this.rt.manager.public_id(){this.notice="Cannot send to your own identity.".into();return;}
+                let result=this.remote_controller.text(key,this.draft.text().to_owned());
+                this.report(result,"Remote text request queued; draft retained.");cx.notify();
+            })))
+            .child(button("remote-send-files","Send staged files remotely",c,false,cx.listener(|this,_,_,cx|{
+                let key=this.remote_peer.text().trim().to_owned();
+                if key==this.rt.manager.public_id(){this.notice="Cannot send to your own identity.".into();return;}
+                let result=this.remote_controller.files(key,this.pending_files.paths().to_vec());
+                this.report(result,"Remote file request queued; selection retained.");cx.notify();
+            })))
+            .child(subtitle("Incoming invitations",c));
+        if controller.invitations.is_empty(){body=body.child(subtitle("No pending invitations.",c));}
+        for invitation in &controller.invitations{
+            let yes=invitation.session.clone();let no=yes.clone();
+            let label=self.rt.settings.trusted_devices.get(&invitation.initiator).cloned().unwrap_or_else(||"Unknown peer".into());
+            body=body.child(panel(c).child(label).child(subtitle(invitation.initiator.clone(),c))
+                .child(div().flex().gap_2()
+                    .child(button(format!("remote-accept-{yes}"),"Accept invitation",c,true,cx.listener(move|this,_,_,cx|{let r=this.remote_controller.decide(&yes,true);this.report(r,"Invitation decision queued.");cx.notify();})))
+                    .child(button(format!("remote-decline-{no}"),"Decline",c,false,cx.listener(move|this,_,_,cx|{let r=this.remote_controller.decide(&no,false);this.report(r,"Invitation decision queued.");cx.notify();})))));
+        }
+        body
+    }
     fn field(&self,which:u8,c:Colors,window:&Window,cx:&mut Context<Self>)->impl IntoElement{
         let (focus,editor,hint,limit)=match which{
             0=>(self.draft_focus.clone(),&self.draft,"Click and type a message",65536),
             1=>(self.name_focus.clone(),&self.name_draft,"Device name",256),
             2=>(self.listen_focus.clone(),&self.listen_draft,"0.0.0.0:52638",128),
             3=>(self.direct_focus.clone(),&self.direct_draft,"IP:PORT PUBLIC_KEY",512),
+            #[cfg(feature="remote-connectivity")]
+            10=>(self.remote_peer_focus.clone(),&self.remote_peer,"Recipient public key",128),
             5..=9=>{let i=usize::from(which-5);(self.remote_focus[i].clone(),&self.remote_fields[i],["127.0.0.1:52639","localhost","Optional CA file","stun:example.org:3478","Optional private CA SHA-256 fingerprint"][i],[128,253,4096,4096,95][i])},
             _=>(self.label_focus.clone(),&self.label_draft,"Remembered device label",256),
         };
@@ -360,7 +424,7 @@ impl Desktop{
             .p_3().rounded_md().border_1().border_color(rgb(if focused{c.accent}else{c.border})).bg(rgb(c.raised))
             .child(displayed).on_click(move|_,window,_|window.focus(&focus))
             .on_key_down(cx.listener(move|this,event:&KeyDownEvent,_,cx|{
-                let target=match which{0=>&mut this.draft,1=>&mut this.name_draft,2=>&mut this.listen_draft,3=>&mut this.direct_draft,5..=9=>&mut this.remote_fields[usize::from(which-5)],_=>&mut this.label_draft};
+                let target=match which{0=>&mut this.draft,1=>&mut this.name_draft,2=>&mut this.listen_draft,3=>&mut this.direct_draft,5..=9=>&mut this.remote_fields[usize::from(which-5)],#[cfg(feature="remote-connectivity")]10=>&mut this.remote_peer,_=>&mut this.label_draft};
                 let k=&event.keystroke;
                 let shortcut=(k.modifiers.control||k.modifiers.platform)&&!k.modifiers.alt;
                 let shift=k.modifiers.shift;
@@ -458,6 +522,8 @@ impl Desktop{
                 .child(button("scan",if self.scan.is_some(){"Scanning…"}else{"Refresh devices"},c,true,cx.listener(|this,_,_,cx|{this.refresh();cx.notify();})))
                 .child(button("manual","Paste peer address + key",c,false,cx.listener(|this,_,_,cx|{this.paste_peer(cx);cx.notify();})))
                 .child(button("auto-scan",if self.auto_scan{"Stop auto-refresh"}else{"Auto-refresh"},c,false,cx.listener(|this,_,_,cx|{this.auto_scan=!this.auto_scan;if this.auto_scan{this.refresh();}cx.notify();}))));
+        #[cfg(feature="remote-connectivity")]
+        {list=list.child(self.remote_devices(c,window,cx));}
         list=list.child(panel(c).child("Direct connection")
             .child(subtitle("Enter a numeric IP:PORT and public key, including brackets for IPv6. Adding an endpoint does not connect.",c))
             .child(self.field(3,c,window,cx))
