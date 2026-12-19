@@ -46,33 +46,41 @@ def test_certificates(root):
     openssl("pkcs8", "-topk8", "-nocrypt", "-in", "leaf.key", "-outform", "DER", "-out", "leaf.pk8")
 
 
+def label_matches(tsv, want):
+    lines = {}
+    for row in csv.DictReader(StringIO(tsv), delimiter="\t"):
+        word = re.sub(r"[^a-z]", "", (row.get("text") or "").lower())
+        if word:
+            group = tuple(row[k] for k in ("block_num", "par_num", "line_num"))
+            lines.setdefault(group, []).append((word, int(row["left"]), int(row["top"]),
+                                                int(row["width"]), int(row["height"])))
+    matches = []
+    for line in lines.values():
+        for i in range(len(line) - len(want) + 1):
+            span = line[i:i + len(want)]
+            if [word[0] for word in span] == want:
+                _, x, y, _, height = span[0]
+                last = span[-1]
+                matches.append(((x + last[1] + last[3]) // 4, (2 * y + height) // 4))
+    return lines, matches
+
+
 def find_text(window, phrase, seconds=25):
     want = phrase.lower().split()
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         png = command("import", "-window", window, "png:-", capture_output=True).stdout
-        # Use dark text on a light background and enough pixels for the small GPUI labels.
-        scaled = command("convert", "png:-", "-colorspace", "Gray", "-negate",
-                         "-resize", "200%", "png:-", input=png, capture_output=True).stdout
-        result = command("tesseract", "stdin", "stdout", "--psm", "11", "tsv",
-                         input=scaled, capture_output=True)
-        lines = {}
-        for row in csv.DictReader(StringIO(result.stdout.decode()), delimiter="\t"):
-            word = re.sub(r"[^a-z]", "", (row.get("text") or "").lower())
-            if word:
-                group = tuple(row[k] for k in ("block_num", "par_num", "line_num"))
-                lines.setdefault(group, []).append((word, int(row["left"]), int(row["top"]),
-                                                    int(row["width"]), int(row["height"])))
-        matches = []
-        for line in lines.values():
-            for i in range(len(line) - len(want) + 1):
-                span = line[i:i + len(want)]
-                if [word[0] for word in span] == want:
-                    _, x, y, _, height = span[0]
-                    last = span[-1]
-                    matches.append(((x + last[1] + last[3]) // 4, (2 * y + height) // 4))
-        if len(matches) == 1:
-            return matches[0]
+        # The bright blue primary button can hide its white label from OCR
+        # unless we separate the text from the fill. Try both renderings.
+        for contrast in (("-threshold", "70%"), ()):
+            scaled = command("convert", "png:-", "-colorspace", "Gray", *contrast,
+                             "-negate", "-resize", "200%", "png:-",
+                             input=png, capture_output=True).stdout
+            result = command("tesseract", "stdin", "stdout", "--psm", "11", "tsv",
+                             input=scaled, capture_output=True)
+            lines, matches = label_matches(result.stdout.decode(), want)
+            if len(matches) == 1:
+                return matches[0]
         time.sleep(0.25)
     if capture_dir := os.environ.get("SHARECRAFT_GUI_CAPTURE_DIR"):
         directory = Path(capture_dir)
