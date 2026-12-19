@@ -5,6 +5,7 @@ use std::{io,net::SocketAddr,path::PathBuf};
 #[serde(default,deny_unknown_fields)]
 pub struct RemoteConfig{
     pub enabled:bool,
+    pub connect_on_startup:bool,
     pub endpoint:Option<SocketAddr>,
     pub server_name:String,
     pub ca_certificate:Option<PathBuf>,
@@ -14,6 +15,7 @@ pub struct RemoteConfig{
 fn invalid()->io::Error{io::Error::new(io::ErrorKind::InvalidInput,"invalid remote connectivity configuration")}
 impl RemoteConfig{
     pub fn validate(&self)->io::Result<()>{
+        if self.connect_on_startup&&!self.enabled{return Err(invalid());}
         if self.endpoint.is_some_and(|a|!crate::state::endpoint_ok(a)){return Err(invalid());}
         if self.server_name.len()>253||self.server_name.bytes().any(|b|!(b.is_ascii_alphanumeric()||b==b'.'||b==b'-'||b==b':')){return Err(invalid());}
         if self.ca_certificate.as_ref().is_some_and(|p|!p.is_absolute()||p.as_os_str().len()>4096){return Err(invalid());}
@@ -25,7 +27,10 @@ impl RemoteConfig{
         if self.enabled&&(self.endpoint.is_none()||self.server_name.is_empty()){return Err(invalid());}
         Ok(())
     }
-    /// Explicit connection only, TLS mandatory. Never falls back to plaintext.
+    /// Whether a desktop may schedule a connection after identity unlock.
+    /// Loading or validating settings never performs network I/O.
+    pub fn startup_allowed(&self)->bool{self.enabled&&self.connect_on_startup&&self.validate().is_ok()}
+    /// Caller-initiated connection only, TLS mandatory. Never falls back to plaintext.
     #[cfg(feature="signaling-tls")]
     pub fn connect(&self,key:&k256::ecdsa::SigningKey)->io::Result<crate::signaling_client::Client>{
         use std::{fs,io::Read};
@@ -69,6 +74,15 @@ mod tests{
         assert!(c.validate().is_ok());
         c.stun_servers.push("stun:stun.example.org:3478".into());assert!(c.validate().is_ok());
         c.stun_servers.push("turn:user:password@example.org".into());assert!(c.validate().is_err());
+    }
+    #[test]fn startup_requires_explicit_opt_in_and_valid_config(){
+        let mut c=RemoteConfig::default();
+        assert!(!c.startup_allowed());
+        c.connect_on_startup=true;assert!(c.validate().is_err());assert!(!c.startup_allowed());
+        c.enabled=true;assert!(!c.startup_allowed());
+        c.endpoint=Some("127.0.0.1:52639".parse().unwrap());c.server_name="localhost".into();
+        assert!(c.startup_allowed());
+        c.connect_on_startup=false;assert!(c.validate().is_ok());assert!(!c.startup_allowed());
     }
     #[test]fn rejects_invalid_endpoints_and_paths(){
         let mut c=RemoteConfig::default();c.endpoint=Some("0.0.0.0:52639".parse().unwrap());assert!(c.validate().is_err());

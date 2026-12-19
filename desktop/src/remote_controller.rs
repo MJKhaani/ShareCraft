@@ -76,7 +76,8 @@ impl Controller{
     pub fn disconnect(&mut self){
         self.reconnect.disable();
         if let Some(w)=self.worker.as_ref(){w.stop.store(true,Ordering::Release);}
-        self.connected=false;self.invitations.clear();self.busy=true;self.status="Disconnecting…".into();
+        self.connected=false;self.invitations.clear();self.busy=self.worker.is_some();
+        self.status=(if self.busy{"Disconnecting…"}else{"Disconnected"}).into();
     }
     fn command(&mut self,cmd:Command)->io::Result<()>{
         if !self.connected||self.busy{return Err(io::ErrorKind::NotConnected.into());}

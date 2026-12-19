@@ -82,7 +82,7 @@ struct Desktop{
     review_pages:HashMap<u64,usize>,
     recovery:recovery::Recovery,
     direct_draft:Editor,direct_focus:FocusHandle,label_draft:Editor,label_focus:FocusHandle,
-    remote_enabled:bool,remote_fields:[Editor;5],remote_focus:[FocusHandle;5],
+    remote_enabled:bool,remote_startup:bool,remote_fields:[Editor;5],remote_focus:[FocusHandle;5],
     #[cfg(feature="remote-connectivity")]
     remote_test:Option<mpsc::Receiver<std::io::Result<()>>>,
     #[cfg(feature="remote-connectivity")]
@@ -110,7 +110,17 @@ impl Desktop{
         let name_draft=Editor::new(rt.settings.device_name.clone());let listen_draft=Editor::new(rt.settings.listen.to_string());
         let remote_enabled=rt.settings.remote.enabled;
         let remote_fields=Self::remote_editors(&rt.settings.remote);
-        Self{remote_enabled,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]remote_controller:Default::default(),#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,dark,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
+        let remote_startup=rt.settings.remote.connect_on_startup;
+        #[cfg(feature="remote-connectivity")]
+        let remote_controller={
+            let mut controller=remote_controller::Controller::default();
+            if rt.settings.remote.startup_allowed(){
+                controller.reconnect.enable(Instant::now());
+                controller.status="Startup signaling scheduled…".into();
+            }
+            controller
+        };
+        Self{remote_enabled,remote_startup,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]remote_controller,#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,dark,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
     }
     fn tick(&mut self){
         #[cfg(feature="remote-connectivity")]
@@ -296,6 +306,7 @@ impl Desktop{
         let ca=self.remote_fields[2].text().trim();
         let config=sharecraft::remote_config::RemoteConfig{
             enabled:self.remote_enabled,
+            connect_on_startup:self.remote_startup,
             endpoint:if endpoint.is_empty(){None}else{Some(endpoint.parse::<SocketAddr>().map_err(|_|Error::new(ErrorKind::InvalidInput,"Use numeric IP:PORT for signaling."))?)},
             server_name:self.remote_fields[1].text().trim().to_owned(),
             ca_certificate:if ca.is_empty(){None}else{Some(PathBuf::from(ca))},
@@ -306,7 +317,7 @@ impl Desktop{
     }
     fn save_remote(&mut self){
         #[cfg(feature="remote-connectivity")]
-        if self.remote_controller.running()||self.remote_controller.reconnect.wanted()||self.remote_job.is_some(){self.notice="Disconnect and finish remote jobs before changing settings.".into();return;}
+        if self.remote_test.is_some()||self.remote_controller.running()||self.remote_controller.reconnect.wanted()||self.remote_job.is_some(){self.notice="Disconnect and finish remote operations before changing settings.".into();return;}
         let result=self.remote_draft().and_then(|config|{
             let mut next=self.rt.settings.clone();next.remote=config;
             self.rt.save_settings(next)
@@ -357,7 +368,13 @@ impl Desktop{
     fn remote_settings(&self,c:Colors,window:&Window,cx:&mut Context<Self>)->Div{
         let body=panel(c).child("Remote connectivity")
             .child(subtitle("Experimental, opt-in. Configure a trusted signaling service; saving never connects.",c))
-            .child(button("remote-enable",if self.remote_enabled{"Remote connectivity: On"}else{"Remote connectivity: Off"},c,false,cx.listener(|this,_,_,cx|{this.remote_enabled=!this.remote_enabled;cx.notify();})))
+            .child(button("remote-enable",if self.remote_enabled{"Remote connectivity: On"}else{"Remote connectivity: Off"},c,false,cx.listener(|this,_,_,cx|{this.remote_enabled=!this.remote_enabled;if !this.remote_enabled{this.remote_startup=false;}cx.notify();})))
+            .child(button("remote-startup",if self.remote_startup{"Connect after unlock: On"}else{"Connect after unlock: Off"},c,false,cx.listener(|this,_,_,cx|{
+                if this.remote_enabled{this.remote_startup=!this.remote_startup;}
+                else{this.notice="Enable remote connectivity first.".into();}
+                cx.notify();
+            })))
+            .child(subtitle("Optional startup connection uses saved settings only after identity unlock. Disconnect stops listening for this session; turn this option off and save to prevent future startup connections.",c))
             .child(subtitle("Signaling server (numeric IP:PORT)",c)).child(self.field(5,c,window,cx))
             .child(subtitle("Expected TLS server name",c)).child(self.field(6,c,window,cx))
             .child(subtitle("Automatic system CA trust (default). Private CA: enter its independently verified SHA-256 fingerprint to retrieve it from the server.",c)).child(self.field(9,c,window,cx))
@@ -367,7 +384,7 @@ impl Desktop{
             .child(subtitle("Leave both CA fields empty to use system trust. Fingerprint and manual file are mutually exclusive. TLS verification is mandatory.",c))
             .child(div().flex().flex_wrap().gap_2()
                 .child(button("remote-save","Save remote settings",c,true,cx.listener(|this,_,_,cx|{this.save_remote();cx.notify();})))
-                .child(button("remote-reset","Reset unsaved remote edits",c,false,cx.listener(|this,_,_,cx|{this.remote_enabled=this.rt.settings.remote.enabled;this.remote_fields=Self::remote_editors(&this.rt.settings.remote);cx.notify();}))));
+                .child(button("remote-reset","Reset unsaved remote edits",c,false,cx.listener(|this,_,_,cx|{this.remote_enabled=this.rt.settings.remote.enabled;this.remote_startup=this.rt.settings.remote.connect_on_startup;this.remote_fields=Self::remote_editors(&this.rt.settings.remote);cx.notify();}))));
         #[cfg(feature="remote-connectivity")]
         let body=body.child(button("remote-test",if self.remote_test.is_some(){"Testing…"}else{"Test TLS connection"},c,false,cx.listener(|this,_,_,cx|{this.test_remote();cx.notify();})));
         #[cfg(not(feature="remote-connectivity"))]
@@ -392,7 +409,7 @@ impl Desktop{
         let controller=&self.remote_controller;
         let mut body=panel(c).child("Remote devices")
             .child(subtitle(if controller.status.is_empty(){"Disconnected".to_string()}else{controller.status.clone()},c))
-            .child(subtitle("Connect once to resume listening automatically after a job or temporary disconnect. Transfers are never retried. Only one remote job at a time.",c));
+            .child(subtitle("Connect manually or enable Connect after unlock in Settings. Listening resumes after a job or temporary disconnect. Transfers are never retried. Only one remote job at a time.",c));
         if controller.running()||controller.reconnect.wanted(){
             body=body.child(button("remote-disconnect","Disconnect / stop reconnecting",c,false,cx.listener(|this,_,_,cx|{this.remote_controller.disconnect();cx.notify();})));
         }else if self.remote_job.is_none(){

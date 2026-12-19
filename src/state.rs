@@ -161,8 +161,14 @@ mod tests{
         let mut s=Settings::default();assert!(!s.remote.enabled);
         s.remote.enabled=true;s.remote.endpoint=Some("127.0.0.1:52639".parse().unwrap());
         s.remote.server_name="localhost".into();s.remote.ca_certificate=Some(dir.path().join("ca.der"));
+        s.remote.connect_on_startup=true;
         s.save(&path).unwrap();assert_eq!(Settings::load(&path).unwrap().remote,s.remote);
         let mut raw:serde_json::Value=serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        raw["remote"].as_object_mut().unwrap().remove("connect_on_startup");
+        fs::write(&path,serde_json::to_vec(&raw).unwrap()).unwrap();
+        let legacy=Settings::load(&path).unwrap();
+        assert!(legacy.remote.enabled);assert!(!legacy.remote.connect_on_startup);
+        assert!(!legacy.remote.startup_allowed());
         raw.as_object_mut().unwrap().remove("remote");
         fs::write(&path,serde_json::to_vec(&raw).unwrap()).unwrap();
         assert!(!Settings::load(&path).unwrap().remote.enabled);

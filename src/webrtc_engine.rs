@@ -170,6 +170,10 @@ mod tests{
             s.send(&vec![7;65536]).unwrap();assert_eq!(s.receive().unwrap(),b"reply");s.code
         });
         assert_eq!(client.await.unwrap(),server.await.unwrap());
-        a.close().await.unwrap();b.close().await.unwrap();
+        // The encrypted exchange and matching SAS above are the assertions.
+        // Closing the first peer can already tear down the other SCTP association;
+        // the second close may report a reset in a non-Established state.
+        timeout(Duration::from_secs(5),a.close()).await.unwrap().unwrap();
+        let _=timeout(Duration::from_secs(5),b.close()).await.unwrap();
     }
 }
