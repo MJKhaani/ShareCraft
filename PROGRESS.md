@@ -210,3 +210,6 @@
 
 ## Milestone 39 — WebRTC completion race mitigation
 - Linux CI 50427655448 passed real WebRTC encrypted session and signaling orchestration tests, but managed file test failed with generic Failed state. Suspected early sender peer teardown after SCTP enqueue (not proven by existing logs). Added remote-only authenticated publication receipt and acknowledgment, send-buffer drain, queued-message reads before closed-state rejection, and richer test failure context. LAN v2 semantics unchanged. Remote publication can succeed even if receipt exchange fails; no automatic retry. New CI pending. WebRTC estimate unchanged at 60%. Desktop wiring deferred until managed transfer is verified.
+
+## Milestone 40 — GPUI remote configuration controls
+- Added remote settings panel with editable opt-in, endpoint, expected TLS name, CA path/native file picker, comma-separated STUN list, validated save/reset and optional dedicated-worker TLS authentication/ping test. Default desktop build can edit settings but does not connect; feature remote-connectivity enables test only. No automatic network activity. Prior receipt-fix CI 50428056123 running; new UI and feature compile/runtime unverified. WebRTC estimate 62%; SVG updated. Remote invitations and actual desktop transfers still pending.

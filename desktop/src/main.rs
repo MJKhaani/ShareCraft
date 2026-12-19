@@ -78,6 +78,9 @@ struct Desktop{
     review_pages:HashMap<u64,usize>,
     recovery:recovery::Recovery,
     direct_draft:Editor,direct_focus:FocusHandle,label_draft:Editor,label_focus:FocusHandle,
+    remote_enabled:bool,remote_fields:[Editor;4],remote_focus:[FocusHandle;4],
+    #[cfg(feature="remote-connectivity")]
+    remote_test:Option<mpsc::Receiver<std::io::Result<()>>>,
 }
 impl Desktop{
     fn new(rt:Runtime,close_policy:Rc<Cell<bool>>,cx:&mut Context<Self>)->Self{
@@ -91,9 +94,13 @@ impl Desktop{
         let dark=rt.settings.dark_theme;
         let notifier=notifications::Notifier::new(rt.settings.native_notifications);
         let name_draft=Editor::new(rt.settings.device_name.clone());let listen_draft=Editor::new(rt.settings.listen.to_string());
-        Self{rt,page:Page::Devices,dark,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
+        let remote_enabled=rt.settings.remote.enabled;
+        let remote_fields=Self::remote_editors(&rt.settings.remote);
+        Self{remote_enabled,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,rt,page:Page::Devices,dark,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
     }
     fn tick(&mut self){
+        #[cfg(feature="remote-connectivity")]
+        self.poll_remote_test();
         self.integration.poll();
         self.preflight.poll();
         self.recovery.poll();
@@ -250,12 +257,99 @@ impl Desktop{
         }
         self.save(next);
     }
+    fn remote_editors(config:&sharecraft::remote_config::RemoteConfig)->[Editor;4]{
+        [Editor::new(config.endpoint.map(|a|a.to_string()).unwrap_or_default()),
+         Editor::new(config.server_name.clone()),
+         Editor::new(config.ca_certificate.as_ref().map(|p|p.to_string_lossy().into_owned()).unwrap_or_default()),
+         Editor::new(config.stun_servers.join(", "))]
+    }
+    fn remote_draft(&self)->std::io::Result<sharecraft::remote_config::RemoteConfig>{
+        use std::io::{Error,ErrorKind};
+        let endpoint=self.remote_fields[0].text().trim();
+        let ca=self.remote_fields[2].text().trim();
+        let config=sharecraft::remote_config::RemoteConfig{
+            enabled:self.remote_enabled,
+            endpoint:if endpoint.is_empty(){None}else{Some(endpoint.parse::<SocketAddr>().map_err(|_|Error::new(ErrorKind::InvalidInput,"Use numeric IP:PORT for signaling."))?)},
+            server_name:self.remote_fields[1].text().trim().to_owned(),
+            ca_certificate:if ca.is_empty(){None}else{Some(PathBuf::from(ca))},
+            stun_servers:self.remote_fields[3].text().split(',').map(str::trim).filter(|s|!s.is_empty()).map(str::to_owned).collect(),
+        };
+        config.validate()?;Ok(config)
+    }
+    fn save_remote(&mut self){
+        let result=self.remote_draft().and_then(|config|{
+            let mut next=self.rt.settings.clone();next.remote=config;
+            self.rt.save_settings(next)
+        });
+        self.report(result,"Remote settings saved. No connection initiated.");
+    }
+    fn choose_remote_ca(&mut self,cx:&mut Context<Self>){
+        if self.opening_picker{return;}
+        self.opening_picker=true;
+        let picker=cx.prompt_for_paths(PathPromptOptions{files:true,directories:false,multiple:false,prompt:Some("Choose trusted DER CA certificate".into())});
+        cx.spawn(async move|view,cx|{
+            let result=picker.await;
+            let _=view.update(cx,|this,cx|{
+                this.opening_picker=false;
+                if let Ok(Ok(Some(paths)))=result{
+                    if let Some(path)=paths.first(){
+                        if path.is_absolute()&&path.to_str().is_some(){this.remote_fields[2]=Editor::new(path.to_string_lossy().into_owned());}
+                        else{this.notice="Choose an absolute Unicode certificate path.".into();}
+                    }
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+    #[cfg(feature="remote-connectivity")]
+    fn test_remote(&mut self){
+        if self.remote_test.is_some(){return;}
+        let config=match self.remote_draft(){Ok(c)=>c,Err(e)=>{self.notice=format!("Invalid remote settings: {e}");return;}};
+        let key=self.rt.key.clone();
+        let(tx,rx)=mpsc::sync_channel(1);
+        match thread::Builder::new().name("desktop-remote-test".into()).spawn(move||{
+            let result=config.connect(&key).and_then(|mut client|client.ping());
+            let _=tx.send(result);
+        }){
+            Ok(_)=>{self.remote_test=Some(rx);self.notice="Testing TLS and signaling identity…".into();}
+            Err(e)=>self.notice=format!("Cannot start test ({})",e.kind()),
+        }
+    }
+    #[cfg(feature="remote-connectivity")]
+    fn poll_remote_test(&mut self){
+        let Some(rx)=self.remote_test.as_ref()else{return;};
+        match rx.try_recv(){
+            Ok(result)=>{self.remote_test=None;self.notice=match result{Ok(())=>"TLS and signaling authentication succeeded. No transfer started.".into(),Err(e)=>format!("Remote test failed ({}). Check endpoint, CA, server name and allowlist.",e.kind())};}
+            Err(mpsc::TryRecvError::Disconnected)=>{self.remote_test=None;self.notice="Remote test worker exited.".into();}
+            Err(mpsc::TryRecvError::Empty)=>{}
+        }
+    }
+    fn remote_settings(&self,c:Colors,window:&Window,cx:&mut Context<Self>)->Div{
+        let body=panel(c).child("Remote connectivity")
+            .child(subtitle("Experimental, opt-in. Configure a trusted signaling service; saving never connects.",c))
+            .child(button("remote-enable",if self.remote_enabled{"Remote connectivity: On"}else{"Remote connectivity: Off"},c,false,cx.listener(|this,_,_,cx|{this.remote_enabled=!this.remote_enabled;cx.notify();})))
+            .child(subtitle("Signaling server (numeric IP:PORT)",c)).child(self.field(5,c,window,cx))
+            .child(subtitle("Expected TLS server name",c)).child(self.field(6,c,window,cx))
+            .child(subtitle("Trusted CA certificate (absolute DER path)",c)).child(self.field(7,c,window,cx))
+            .child(button("remote-ca-picker","Choose CA certificate",c,false,cx.listener(|this,_,_,cx|{this.choose_remote_ca(cx);cx.notify();})))
+            .child(subtitle("STUN servers (optional, comma separated)",c)).child(self.field(8,c,window,cx))
+            .child(subtitle("TLS verification is mandatory. No default third-party servers. TURN and remote transfer controls are not available here yet.",c))
+            .child(div().flex().flex_wrap().gap_2()
+                .child(button("remote-save","Save remote settings",c,true,cx.listener(|this,_,_,cx|{this.save_remote();cx.notify();})))
+                .child(button("remote-reset","Reset unsaved remote edits",c,false,cx.listener(|this,_,_,cx|{this.remote_enabled=this.rt.settings.remote.enabled;this.remote_fields=Self::remote_editors(&this.rt.settings.remote);cx.notify();}))));
+        #[cfg(feature="remote-connectivity")]
+        let body=body.child(button("remote-test",if self.remote_test.is_some(){"Testing…"}else{"Test TLS connection"},c,false,cx.listener(|this,_,_,cx|{this.test_remote();cx.notify();})));
+        #[cfg(not(feature="remote-connectivity"))]
+        let body=body.child(subtitle("Connection testing requires a build with the remote-connectivity feature.",c));
+        body
+    }
     fn field(&self,which:u8,c:Colors,window:&Window,cx:&mut Context<Self>)->impl IntoElement{
         let (focus,editor,hint,limit)=match which{
             0=>(self.draft_focus.clone(),&self.draft,"Click and type a message",65536),
             1=>(self.name_focus.clone(),&self.name_draft,"Device name",256),
             2=>(self.listen_focus.clone(),&self.listen_draft,"0.0.0.0:52638",128),
             3=>(self.direct_focus.clone(),&self.direct_draft,"IP:PORT PUBLIC_KEY",512),
+            5..=8=>{let i=usize::from(which-5);(self.remote_focus[i].clone(),&self.remote_fields[i],["127.0.0.1:52639","localhost","/path/to/ca.der","stun:example.org:3478"][i],[128,253,4096,4096][i])},
             _=>(self.label_focus.clone(),&self.label_draft,"Remembered device label",256),
         };
         let focused=focus.is_focused(window);
@@ -264,7 +358,7 @@ impl Desktop{
             .p_3().rounded_md().border_1().border_color(rgb(if focused{c.accent}else{c.border})).bg(rgb(c.raised))
             .child(displayed).on_click(move|_,window,_|window.focus(&focus))
             .on_key_down(cx.listener(move|this,event:&KeyDownEvent,_,cx|{
-                let target=match which{0=>&mut this.draft,1=>&mut this.name_draft,2=>&mut this.listen_draft,3=>&mut this.direct_draft,_=>&mut this.label_draft};
+                let target=match which{0=>&mut this.draft,1=>&mut this.name_draft,2=>&mut this.listen_draft,3=>&mut this.direct_draft,5..=8=>&mut this.remote_fields[usize::from(which-5)],_=>&mut this.label_draft};
                 let k=&event.keystroke;
                 let shortcut=(k.modifiers.control||k.modifiers.platform)&&!k.modifiers.alt;
                 let shift=k.modifiers.shift;
@@ -660,6 +754,7 @@ impl Desktop{
                 .child(button("reset-network","Reset unsaved edits",c,false,cx.listener(|this,_,_,cx|{this.name_draft=Editor::new(this.rt.settings.device_name.clone());this.listen_draft=Editor::new(this.rt.settings.listen.to_string());cx.notify();})))
                 .child(button("visible",if s.discoverable{"Disable visibility on next launch"}else{"Enable visibility on next launch"},c,false,cx.listener(|this,_,_,cx|{let mut s=this.rt.settings.clone();s.discoverable=!s.discoverable;this.save(s);cx.notify();})))
                 .child(button("theme",if self.dark{"Switch to light theme"}else{"Switch to dark theme"},c,false,cx.listener(|this,_,_,cx|{let mut next=this.rt.settings.clone();next.dark_theme=!this.dark;let r=this.rt.save_settings(next);if r.is_ok(){this.dark=this.rt.settings.dark_theme;}this.report(r,"Theme saved.");cx.notify();}))))
+            .child(self.remote_settings(c,window,cx))
             .child(panel(c).child("Receive directory")
                 .child(subtitle(s.download_dir.as_ref().map(|p|p.display().to_string()).unwrap_or_else(||"Not configured".into()),c))
                 .child(button("root","Choose receive directory",c,false,cx.listener(|this,_,_,cx|{this.choose_root(cx);cx.notify();}))))
