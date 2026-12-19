@@ -34,13 +34,14 @@ def wait_for_window(children, previous):
     raise RuntimeError("No new visible ShareCraft window after 30 seconds")
 
 
-def smoke(binary):
+def smoke(binary, journey=None):
     if not os.environ.get("DISPLAY", "").startswith(":") or os.environ.get("WAYLAND_DISPLAY"):
         raise RuntimeError("Run with a dedicated local Xvfb display, without Wayland")
     with tempfile.TemporaryDirectory(prefix="sharecraft-desktop-smoke-") as directory:
         root = Path(directory)
         children = []
         logs = []
+        by_name = {}
         try:
             windows = visible_windows()
             if windows:
@@ -57,16 +58,22 @@ def smoke(binary):
                     path.mkdir(mode=0o700, parents=True)
                 env = {k: v for k, v in os.environ.items() if not k.startswith("SHARECRAFT_")}
                 env.update({k: str(v) for k, v in paths.items()})
+                if journey is not None:
+                    journey.prepare_profile(name, profile, env)
                 log = profile / "desktop.log"
                 with log.open("wb") as output:
                     children.append(subprocess.Popen(
                         [str(binary)], env=env, cwd=profile, stdout=output, stderr=subprocess.STDOUT,
                     ))
                 logs.append(log)
-                windows = wait_for_window(children, windows)
+                current = wait_for_window(children, windows)
+                by_name[name] = (current - windows).pop()
+                windows = current
             if visible_windows() != windows or any(child.poll() is not None for child in children):
                 raise RuntimeError("Both windows were not visible together")
             print("Two isolated Linux ShareCraft startup windows are visible.")
+            if journey is not None:
+                journey.run(by_name)
         except Exception:
             for log in logs:
                 print(f"--- {log.parent.name} desktop log ---", file=sys.stderr)
@@ -74,6 +81,8 @@ def smoke(binary):
                     print(output.read(16384).decode(errors="replace"), file=sys.stderr)
             raise
         finally:
+            if journey is not None:
+                journey.close()
             for child in children:
                 if child.poll() is None:
                     child.terminate()

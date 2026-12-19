@@ -1,0 +1,161 @@
+"""Linux GUI acceptance of authenticated connection and explicit disconnect.
+
+Run from a staged preview under a private Xvfb. No real profiles, passwords,
+files, keychain entries, or network endpoints are used.
+"""
+import csv
+from io import StringIO
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import socket
+import subprocess as sp
+import sys
+import time
+
+import pexpect
+
+from smoke_remote_desktop import smoke
+
+
+def command(*args, **kwargs):
+    return sp.run(args, check=True, timeout=15, **kwargs)
+
+
+def endpoint():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return f"127.0.0.1:{sock.getsockname()[1]}"
+
+
+def test_certificates(root):
+    def openssl(*args):
+        command("openssl", *args, cwd=root, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+
+    (root / "leaf.ext").write_text("subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n")
+    openssl("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+            "-nodes", "-days", "2", "-subj", "/CN=ShareCraft-CI-CA", "-keyout", "ca.key", "-out", "ca.pem")
+    openssl("req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+            "-nodes", "-subj", "/CN=localhost", "-keyout", "leaf.key", "-out", "leaf.csr")
+    openssl("x509", "-req", "-in", "leaf.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
+            "-CAcreateserial", "-days", "1", "-extfile", "leaf.ext", "-out", "leaf.pem")
+    for name in ("ca", "leaf"):
+        openssl("x509", "-in", f"{name}.pem", "-outform", "DER", "-out", f"{name}.der")
+    openssl("pkcs8", "-topk8", "-nocrypt", "-in", "leaf.key", "-outform", "DER", "-out", "leaf.pk8")
+
+
+def find_text(window, phrase, seconds=25):
+    want = phrase.lower().split()
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        png = command("import", "-window", window, "png:-", capture_output=True).stdout
+        result = command("tesseract", "stdin", "stdout", "--psm", "11", "tsv", input=png, capture_output=True)
+        lines = {}
+        for row in csv.DictReader(StringIO(result.stdout.decode()), delimiter="\t"):
+            word = re.sub(r"[^a-z]", "", (row.get("text") or "").lower())
+            if word:
+                group = tuple(row[k] for k in ("block_num", "par_num", "line_num"))
+                lines.setdefault(group, []).append((word, int(row["left"]), int(row["top"]),
+                                                    int(row["width"]), int(row["height"])))
+        matches = []
+        for line in lines.values():
+            for i in range(len(line) - len(want) + 1):
+                span = line[i:i + len(want)]
+                if [word[0] for word in span] == want:
+                    _, x, y, _, height = span[0]
+                    last = span[-1]
+                    matches.append(((x + last[1] + last[3]) // 2, y + height // 2))
+        if len(matches) == 1:
+            return matches[0]
+        time.sleep(0.25)
+    raise RuntimeError(f"Did not find one visible UI label: {phrase}")
+
+
+def click(window, phrase):
+    x, y = find_text(window, phrase)
+    command("xdotool", "mousemove", "--window", window, str(x), str(y), "click", "1")
+
+
+class LoopbackJourney:
+    def __init__(self, binary):
+        self.binary = binary
+        self.windows = {}
+        self.passwords = {}
+        self.keys = []
+        self.relay = None
+        self.address = endpoint()
+
+    def prepare_profile(self, name, profile, env):
+        env["SHARECRAFT_IDENTITY"] = str(profile / "identity.sc")
+        password = secrets.token_hex(16)
+        self.passwords[name] = password
+        with pexpect.spawn(str(self.binary.with_name("sharecraft")), ["identity-init"],
+                           timeout=15, encoding="utf-8", env=env) as cli:
+            for prompt in ("New device identity passphrase", "Confirm passphrase:"):
+                cli.expect_exact(prompt)
+                cli.sendline(password)
+            cli.expect(r"Public key: ([A-Za-z0-9+/=]+)")
+            self.keys.append(cli.match.group(1))
+            cli.expect(pexpect.EOF)
+            cli.close()
+            if cli.exitstatus != 0:
+                raise RuntimeError("Could not create disposable encrypted identity")
+        fixture = profile.parent
+        incoming = profile / "incoming"
+        incoming.mkdir()
+        settings = dict(
+            version=1, device_name=f"CI {name}", listen=endpoint(),
+            discoverable=False, download_dir=str(incoming), retain_history=False,
+            trusted_devices={},
+            remote=dict(enabled=True, connect_on_startup=True, endpoint=self.address,
+                        server_name="localhost", ca_certificate=str(fixture / "ca.der")),
+        )
+        (Path(env["SHARECRAFT_CONFIG_DIR"]) / "settings.json").write_text(json.dumps(settings))
+        if len(self.keys) == 2:
+            if len(set(self.keys)) != 2:
+                raise RuntimeError("Desktop profiles must have distinct identities")
+            test_certificates(fixture)
+            (fixture / "allowlist.json").write_text(json.dumps(self.keys))
+            self.relay = sp.Popen(
+                [str(self.binary.with_name("sharecraft-signaling")), "--tls-test", self.address,
+                 "allowlist.json", "leaf.der", "leaf.pk8", "ca.der"],
+                cwd=fixture,
+            )
+
+    def run(self, windows):
+        if self.relay is None or self.relay.poll() is not None:
+            raise RuntimeError("Disposable TLS relay did not start")
+        for name, window in windows.items():
+            command("xdotool", "windowraise", window, "windowfocus", "--sync", window)
+            click(window, "click here and type passphrase")
+            command("xdotool", "type", "--clearmodifiers", "--", self.passwords[name])
+            click(window, "start sharecraft")
+            find_text(window, "listening for invitations")
+        for window in windows.values():
+            command("xdotool", "windowraise", window, "windowfocus", "--sync", window)
+            click(window, "disconnect stop reconnecting")
+            find_text(window, "connect to signaling")
+        # Exceed the initial reconnect back-off. Each window must remain disconnected.
+        time.sleep(4)
+        for window in windows.values():
+            command("xdotool", "windowraise", window, "windowfocus", "--sync", window)
+            find_text(window, "connect to signaling", seconds=5)
+        print("Both Linux desktop profiles unlocked, authenticated to loopback TLS, and stayed disconnected on request.")
+
+    def close(self):
+        if self.relay is not None and self.relay.poll() is None:
+            self.relay.terminate()
+            try:
+                self.relay.wait(timeout=5)
+            except sp.TimeoutExpired:
+                self.relay.kill()
+                self.relay.wait()
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    binary = Path(sys.argv[1]).resolve(strict=True)
+    journey = LoopbackJourney(binary)
+    smoke(binary, journey)
