@@ -73,11 +73,11 @@ fn run()->io::Result<()>{
     let args:Vec<_>=std::env::args().collect();
     let local=args.len()==4&&args[1]=="--local-test";
     #[cfg(feature="signaling-tls")]
-    let tls=args.len()==6&&args[1]=="--tls-test";
+    let tls=(6..=21).contains(&args.len())&&args[1]=="--tls-test";
     #[cfg(not(feature="signaling-tls"))]
     let tls=false;
     if !local&&!tls{
-        return Err(io::Error::other("Usage: sharecraft-signaling --local-test 127.0.0.1:52639 ALLOWLIST.json (TLS feature: --tls-test ADDRESS ALLOWLIST.json CERT.der KEY.pk8)"));
+        return Err(io::Error::other("Usage: sharecraft-signaling --local-test 127.0.0.1:52639 ALLOWLIST.json (TLS feature: --tls-test ADDRESS ALLOWLIST.json CERT.der KEY.pk8 [CHAIN.der ...])"));
     }
     let address:SocketAddr=args[2].parse().map_err(|_|invalid())?;
     let mut data=Vec::new();fs::File::open(&args[3])?.take(8193).read_to_end(&mut data)?;
@@ -91,7 +91,13 @@ fn run()->io::Result<()>{
             let mut data=Vec::new();fs::File::open(path)?.take(65537).read_to_end(&mut data)?;
             if data.is_empty()||data.len()>65536{return Err(invalid());}Ok(data)
         }
-        Some(sharecraft::signaling_tls::server_config(vec![CertificateDer::from(bounded(&args[4])?)],PrivatePkcs8KeyDer::from(bounded(&args[5])?).into())?)
+        let mut chain=vec![CertificateDer::from(bounded(&args[4])?)];
+        for path in &args[6..]{
+            let cert=bounded(path)?;
+            eprintln!("Presented chain certificate SHA-256: {}",sharecraft::signaling_tls::ca_fingerprint(&cert));
+            chain.push(CertificateDer::from(cert));
+        }
+        Some(sharecraft::signaling_tls::server_config(chain,PrivatePkcs8KeyDer::from(bounded(&args[5])?).into())?)
     }else{None};
     let listener=bind_loopback(address)?;
     let active=Arc::new(AtomicUsize::new(0));
@@ -284,6 +290,35 @@ mod tests{
         wait(&bm,bj,Phase::Completed);assert_eq!(wait(&am,aj,Phase::Completed).result.as_deref(),Some("Remote publication acknowledged"));
         assert_eq!(fs::read(bm.received_directory(bj).unwrap().join("remote.txt")).unwrap(),content);
         relay.join().unwrap();
+    }
+    #[cfg(feature="signaling-tls-tests")]
+    #[test]fn automatic_private_ca_discovery_and_authentication(){
+        use rcgen::{CertificateParams,KeyPair,IsCa,BasicConstraints};
+        use rustls::pki_types::PrivatePkcs8KeyDer;
+        use sharecraft::{remote_config::RemoteConfig,signaling_tls::{server_config,accept,ca_fingerprint}};
+        let root_key=KeyPair::generate().unwrap();
+        let mut root_params=CertificateParams::new(Vec::<String>::new()).unwrap();
+        root_params.is_ca=IsCa::Ca(BasicConstraints::Unconstrained);
+        let root=root_params.self_signed(&root_key).unwrap();
+        let leaf_key=KeyPair::generate().unwrap();
+        let leaf=CertificateParams::new(vec!["localhost".to_string()]).unwrap().signed_by(&leaf_key,&root,&root_key).unwrap();
+        let config=server_config(vec![leaf.der().clone(),root.der().clone()],PrivatePkcs8KeyDer::from(leaf_key.serialize_der()).into()).unwrap();
+        let key=identity();
+        let shared=Arc::new(Mutex::new(Relay::new([public_id(&key)].into_iter().collect()).unwrap()));
+        let listener=bind_loopback("127.0.0.1:0".parse().unwrap()).unwrap();let addr=listener.local_addr().unwrap();
+        let worker=thread::spawn(move||{
+            for _ in 0..5{
+                let (socket,_)=listener.accept().unwrap();
+                if let Ok(wire)=accept(socket,config.clone()){let _=serve(wire,shared.clone());}
+            }
+        });
+        let mut c=RemoteConfig{enabled:true,endpoint:Some(addr),server_name:"localhost".into(),ca_fingerprint:"0".repeat(64),..Default::default()};
+        assert!(c.connect(&key).is_err());
+        c.ca_fingerprint=ca_fingerprint(root.der().as_ref());c.server_name="wrong.example".into();
+        assert!(c.connect(&key).is_err());
+        c.server_name="localhost".into();
+        let mut client=c.connect(&key).unwrap();client.ping().unwrap();drop(client);
+        worker.join().unwrap();
     }
     #[test]fn rejects_public_bind(){
         assert!(bind_loopback("0.0.0.0:0".parse().unwrap()).is_err());

@@ -8,6 +8,7 @@ pub struct RemoteConfig{
     pub endpoint:Option<SocketAddr>,
     pub server_name:String,
     pub ca_certificate:Option<PathBuf>,
+    pub ca_fingerprint:String,
     pub stun_servers:Vec<String>,
 }
 fn invalid()->io::Error{io::Error::new(io::ErrorKind::InvalidInput,"invalid remote connectivity configuration")}
@@ -16,11 +17,12 @@ impl RemoteConfig{
         if self.endpoint.is_some_and(|a|!crate::state::endpoint_ok(a)){return Err(invalid());}
         if self.server_name.len()>253||self.server_name.bytes().any(|b|!(b.is_ascii_alphanumeric()||b==b'.'||b==b'-'||b==b':')){return Err(invalid());}
         if self.ca_certificate.as_ref().is_some_and(|p|!p.is_absolute()||p.as_os_str().len()>4096){return Err(invalid());}
+        if !self.ca_fingerprint.is_empty()&&(self.ca_fingerprint.len()!=64||!self.ca_fingerprint.bytes().all(|b|b.is_ascii_hexdigit())||self.ca_certificate.is_some()){return Err(invalid());}
         if self.stun_servers.len()>8||self.stun_servers.iter().any(|s|{
             let Some(host)=s.strip_prefix("stun:") else{return true;};
             host.is_empty()||host.len()>253||host.bytes().any(|b|!(b.is_ascii_alphanumeric()||matches!(b,b'.'|b'-'|b':'|b'['|b']')))
         }){return Err(invalid());}
-        if self.enabled&&(self.endpoint.is_none()||self.server_name.is_empty()||self.ca_certificate.is_none()){return Err(invalid());}
+        if self.enabled&&(self.endpoint.is_none()||self.server_name.is_empty()){return Err(invalid());}
         Ok(())
     }
     /// Explicit connection only, TLS mandatory. Never falls back to plaintext.
@@ -30,14 +32,21 @@ impl RemoteConfig{
         use rustls::pki_types::{CertificateDer,ServerName};
         self.validate()?;
         if !self.enabled{return Err(io::Error::new(io::ErrorKind::PermissionDenied,"remote connectivity disabled"));}
-        let path=self.ca_certificate.as_ref().ok_or_else(invalid)?;
-        let meta=fs::symlink_metadata(path)?;
-        if !meta.is_file()||meta.file_type().is_symlink()||meta.len()>65536{return Err(invalid());}
-        let mut bytes=Vec::new();fs::File::open(path)?.take(65537).read_to_end(&mut bytes)?;
-        if bytes.is_empty()||bytes.len()>65536{return Err(invalid());}
-        let cfg=crate::signaling_tls::client_config(vec![CertificateDer::from(bytes)])?;
+        let address=self.endpoint.ok_or_else(invalid)?;
         let name=ServerName::try_from(self.server_name.clone()).map_err(|_|invalid())?;
-        crate::signaling_client::Client::connect_tls(self.endpoint.ok_or_else(invalid)?,name,cfg,key)
+        let cfg=if let Some(path)=self.ca_certificate.as_ref(){
+            let meta=fs::symlink_metadata(path)?;
+            if !meta.is_file()||meta.file_type().is_symlink()||meta.len()>65536{return Err(invalid());}
+            let mut bytes=Vec::new();fs::File::open(path)?.take(65537).read_to_end(&mut bytes)?;
+            if bytes.is_empty()||bytes.len()>65536{return Err(invalid());}
+            crate::signaling_tls::client_config(vec![CertificateDer::from(bytes)])?
+        }else if !self.ca_fingerprint.is_empty(){
+            let ca=crate::signaling_tls::discover_ca(address,name.clone(),&self.ca_fingerprint)?;
+            crate::signaling_tls::client_config(vec![ca])?
+        }else{
+            crate::signaling_tls::system_client_config()?
+        };
+        crate::signaling_client::Client::connect_tls(address,name,cfg,key)
     }
     #[cfg(feature="webrtc-engine")]
     pub fn ice_servers(&self)->io::Result<Vec<webrtc::ice_transport::ice_server::RTCIceServer>>{
@@ -53,7 +62,10 @@ mod tests{
         let mut c=RemoteConfig::default();assert!(c.validate().is_ok());assert!(!c.enabled);
         c.enabled=true;assert!(c.validate().is_err());
         c.endpoint=Some("127.0.0.1:52639".parse().unwrap());c.server_name="localhost".into();
-        c.ca_certificate=Some(std::env::current_dir().unwrap().join("ca.der"));
+        assert!(c.validate().is_ok()); // automatic system trust
+        c.ca_fingerprint="a".repeat(64);assert!(c.validate().is_ok());
+        c.ca_certificate=Some(std::env::current_dir().unwrap().join("ca.der"));assert!(c.validate().is_err());
+        c.ca_fingerprint.clear();
         assert!(c.validate().is_ok());
         c.stun_servers.push("stun:stun.example.org:3478".into());assert!(c.validate().is_ok());
         c.stun_servers.push("turn:user:password@example.org".into());assert!(c.validate().is_err());

@@ -23,7 +23,7 @@ socket2 = "0.5"
 
 [features]
 webrtc-engine = ["dep:webrtc", "dep:tokio", "dep:bytes"]
-signaling-tls = ["dep:rustls"]
+signaling-tls = ["dep:rustls", "dep:rustls-native-certs", "dep:sha2"]
 signaling-tls-tests = ["signaling-tls", "dep:rcgen"]
 
 [dependencies.rustls]
@@ -49,4 +49,12 @@ optional = true
 
 [dependencies.bytes]
 version = "1"
+optional = true
+
+[dependencies.rustls-native-certs]
+version = "0.8.5"
+optional = true
+
+[dependencies.sha2]
+version = "0.10"
 optional = true

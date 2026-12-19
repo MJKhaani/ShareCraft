@@ -78,7 +78,7 @@ struct Desktop{
     review_pages:HashMap<u64,usize>,
     recovery:recovery::Recovery,
     direct_draft:Editor,direct_focus:FocusHandle,label_draft:Editor,label_focus:FocusHandle,
-    remote_enabled:bool,remote_fields:[Editor;4],remote_focus:[FocusHandle;4],
+    remote_enabled:bool,remote_fields:[Editor;5],remote_focus:[FocusHandle;5],
     #[cfg(feature="remote-connectivity")]
     remote_test:Option<mpsc::Receiver<std::io::Result<()>>>,
 }
@@ -257,11 +257,11 @@ impl Desktop{
         }
         self.save(next);
     }
-    fn remote_editors(config:&sharecraft::remote_config::RemoteConfig)->[Editor;4]{
+    fn remote_editors(config:&sharecraft::remote_config::RemoteConfig)->[Editor;5]{
         [Editor::new(config.endpoint.map(|a|a.to_string()).unwrap_or_default()),
          Editor::new(config.server_name.clone()),
          Editor::new(config.ca_certificate.as_ref().map(|p|p.to_string_lossy().into_owned()).unwrap_or_default()),
-         Editor::new(config.stun_servers.join(", "))]
+         Editor::new(config.stun_servers.join(", ")),Editor::new(config.ca_fingerprint.clone())]
     }
     fn remote_draft(&self)->std::io::Result<sharecraft::remote_config::RemoteConfig>{
         use std::io::{Error,ErrorKind};
@@ -272,6 +272,7 @@ impl Desktop{
             endpoint:if endpoint.is_empty(){None}else{Some(endpoint.parse::<SocketAddr>().map_err(|_|Error::new(ErrorKind::InvalidInput,"Use numeric IP:PORT for signaling."))?)},
             server_name:self.remote_fields[1].text().trim().to_owned(),
             ca_certificate:if ca.is_empty(){None}else{Some(PathBuf::from(ca))},
+            ca_fingerprint:self.remote_fields[4].text().trim().to_ascii_lowercase().replace(':',""),
             stun_servers:self.remote_fields[3].text().split(',').map(str::trim).filter(|s|!s.is_empty()).map(str::to_owned).collect(),
         };
         config.validate()?;Ok(config)
@@ -330,10 +331,11 @@ impl Desktop{
             .child(button("remote-enable",if self.remote_enabled{"Remote connectivity: On"}else{"Remote connectivity: Off"},c,false,cx.listener(|this,_,_,cx|{this.remote_enabled=!this.remote_enabled;cx.notify();})))
             .child(subtitle("Signaling server (numeric IP:PORT)",c)).child(self.field(5,c,window,cx))
             .child(subtitle("Expected TLS server name",c)).child(self.field(6,c,window,cx))
-            .child(subtitle("Trusted CA certificate (absolute DER path)",c)).child(self.field(7,c,window,cx))
+            .child(subtitle("Automatic system CA trust (default). Private CA: enter its independently verified SHA-256 fingerprint to retrieve it from the server.",c)).child(self.field(9,c,window,cx))
+            .child(subtitle("Manual CA file (optional alternative to fingerprint)",c)).child(self.field(7,c,window,cx))
             .child(button("remote-ca-picker","Choose CA certificate",c,false,cx.listener(|this,_,_,cx|{this.choose_remote_ca(cx);cx.notify();})))
             .child(subtitle("STUN servers (optional, comma separated)",c)).child(self.field(8,c,window,cx))
-            .child(subtitle("TLS verification is mandatory. No default third-party servers. TURN and remote transfer controls are not available here yet.",c))
+            .child(subtitle("Leave both CA fields empty to use system trust. Fingerprint and manual file are mutually exclusive. TLS verification is mandatory.",c))
             .child(div().flex().flex_wrap().gap_2()
                 .child(button("remote-save","Save remote settings",c,true,cx.listener(|this,_,_,cx|{this.save_remote();cx.notify();})))
                 .child(button("remote-reset","Reset unsaved remote edits",c,false,cx.listener(|this,_,_,cx|{this.remote_enabled=this.rt.settings.remote.enabled;this.remote_fields=Self::remote_editors(&this.rt.settings.remote);cx.notify();}))));
@@ -349,7 +351,7 @@ impl Desktop{
             1=>(self.name_focus.clone(),&self.name_draft,"Device name",256),
             2=>(self.listen_focus.clone(),&self.listen_draft,"0.0.0.0:52638",128),
             3=>(self.direct_focus.clone(),&self.direct_draft,"IP:PORT PUBLIC_KEY",512),
-            5..=8=>{let i=usize::from(which-5);(self.remote_focus[i].clone(),&self.remote_fields[i],["127.0.0.1:52639","localhost","/path/to/ca.der","stun:example.org:3478"][i],[128,253,4096,4096][i])},
+            5..=9=>{let i=usize::from(which-5);(self.remote_focus[i].clone(),&self.remote_fields[i],["127.0.0.1:52639","localhost","Optional CA file","stun:example.org:3478","Optional private CA SHA-256 fingerprint"][i],[128,253,4096,4096,95][i])},
             _=>(self.label_focus.clone(),&self.label_draft,"Remembered device label",256),
         };
         let focused=focus.is_focused(window);
@@ -358,7 +360,7 @@ impl Desktop{
             .p_3().rounded_md().border_1().border_color(rgb(if focused{c.accent}else{c.border})).bg(rgb(c.raised))
             .child(displayed).on_click(move|_,window,_|window.focus(&focus))
             .on_key_down(cx.listener(move|this,event:&KeyDownEvent,_,cx|{
-                let target=match which{0=>&mut this.draft,1=>&mut this.name_draft,2=>&mut this.listen_draft,3=>&mut this.direct_draft,5..=8=>&mut this.remote_fields[usize::from(which-5)],_=>&mut this.label_draft};
+                let target=match which{0=>&mut this.draft,1=>&mut this.name_draft,2=>&mut this.listen_draft,3=>&mut this.direct_draft,5..=9=>&mut this.remote_fields[usize::from(which-5)],_=>&mut this.label_draft};
                 let k=&event.keystroke;
                 let shortcut=(k.modifiers.control||k.modifiers.platform)&&!k.modifiers.alt;
                 let shift=k.modifiers.shift;
