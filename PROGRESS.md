@@ -198,3 +198,6 @@
 
 ## Milestone 35 — experimental WebRTC engine
 - Previous CI 50316596415 passed all 12 targets including TLS. Added optional webrtc-rs 0.11.0 backend, non-trickle SDP exchange, explicit ICE server configuration, ordered data channel callbacks, bounded application receive queue, send-buffer watermark and blocking adapter for existing encrypted Session. Added real two-peer encrypted roundtrip test to Linux CI. Feature compilation/runtime unverified; callback allocations and internal library buffers are outside application queue bounds. No signaling-client orchestration, manager integration, public deployment or GUI. WebRTC estimate 48%; SVG updated.
+
+## Milestone 36 — signed signaling to WebRTC orchestration
+- Added dedicated synchronous remote-session worker entry points for explicit initiator and receiver consent, bounded invitation polling and signed non-trickle SDP offer/answer routing, queue-full retry, expected-peer encrypted handshake and owned runtime/peer cleanup. Cancellation checked between operations; blocking calls may delay cancellation. Added real signaling TCP + WebRTC + encrypted session integration test to Linux feature CI. Previous engine CI 50426895006 running at inspection; new feature compilation and tests unverified. No manager approval integration, public deployment or desktop controls. WebRTC estimate 53%; SVG updated.

@@ -202,6 +202,46 @@ mod tests{
         assert_eq!(x.receive().unwrap().unwrap().payload,"encrypted answer");
         drop(x);drop(y);server.join().unwrap();
     }
+    #[cfg(feature="webrtc-engine")]
+    #[test]fn signaling_to_webrtc_encrypted_session(){
+        use sharecraft::remote_session::{self,Cancellation};
+        let a=identity();let b=identity();let aid=public_id(&a);let bid=public_id(&b);
+        let shared=Arc::new(Mutex::new(Relay::new([aid,bid.clone()].into_iter().collect()).unwrap()));
+        let listener=bind_loopback("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr=listener.local_addr().unwrap();
+        let relay=thread::spawn(move||{
+            let mut workers=Vec::new();
+            for _ in 0..2{
+                let (socket,_)=listener.accept().unwrap();let r=shared.clone();
+                workers.push(thread::spawn(move||{let _=serve(socket,r);}));
+            }
+            for worker in workers{worker.join().unwrap();}
+        });
+        let mut sender=Client::connect_local(addr,&a).unwrap();
+        let mut receiver=Client::connect_local(addr,&b).unwrap();
+        let responder=thread::spawn(move||{
+            let until=Instant::now()+Duration::from_secs(60);
+            let invitation=loop{
+                assert!(Instant::now()<until);
+                if let Some(i)=receiver.invitations().unwrap().into_iter().next(){break i;}
+                thread::sleep(Duration::from_millis(200));
+            };
+            let mut remote=remote_session::accept(&mut receiver,&b,&invitation,vec![],&Cancellation::default()).unwrap();
+            let s=remote.session();
+            assert_eq!(s.receive().unwrap(),vec![9;65536]);
+            s.send(b"remote reply").unwrap();
+            assert_eq!(s.receive().unwrap(),b"done");
+            s.code.clone()
+        });
+        let mut remote=remote_session::initiate(&mut sender,&a,&bid,vec![],&Cancellation::default()).unwrap();
+        let s=remote.session();
+        s.send(&vec![9;65536]).unwrap();
+        assert_eq!(s.receive().unwrap(),b"remote reply");
+        s.send(b"done").unwrap();
+        let code=s.code.clone();
+        assert_eq!(code,responder.join().unwrap());
+        drop(remote);drop(sender);relay.join().unwrap();
+    }
     #[test]fn rejects_public_bind(){
         assert!(bind_loopback("0.0.0.0:0".parse().unwrap()).is_err());
         assert!(bind_loopback("[::]:0".parse().unwrap()).is_err());

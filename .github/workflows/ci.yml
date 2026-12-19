@@ -39,7 +39,9 @@ jobs:
       - run: cargo build --release --features signaling-tls --bin sharecraft-signaling
       - name: Experimental WebRTC engine test
         if: runner.os == 'Linux'
-        run: cargo test --features webrtc-engine --lib webrtc_engine::tests::encrypted_session_over_real_webrtc
+        run: |
+          cargo test --features webrtc-engine --lib webrtc_engine::tests::encrypted_session_over_real_webrtc
+          cargo test --features webrtc-engine --bin sharecraft-signaling signaling_to_webrtc_encrypted_session
       - run: cargo build --release
       - shell: bash
         run: |

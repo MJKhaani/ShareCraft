@@ -28,7 +28,9 @@ impl Peer{
         Ok(Channel::attach(dc))
     }
     /// Install before applying the remote offer. Additional channels are closed.
-    pub fn incoming_channel(&self)->mpsc::Receiver<Channel>{
+    pub fn incoming_channel(&self)->mpsc::Receiver<Channel>{self.incoming_channel_on(&Handle::current())}
+    pub fn incoming_channel_on(&self,runtime:&Handle)->mpsc::Receiver<Channel>{
+        let _entered=runtime.enter();
         let (tx,rx)=mpsc::channel(1);
         let claimed=Arc::new(AtomicBool::new(false));
         self.pc.on_data_channel(Box::new(move|dc|{
