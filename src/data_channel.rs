@@ -18,15 +18,18 @@ pub struct Stream<C>{
     eof:bool,
     until:Instant,
     idle:Duration,
+    cancel:Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 impl<C:BinaryChannel> Stream<C>{
     pub fn new(channel:C,lifetime:Duration,idle:Duration)->io::Result<Self>{
         if lifetime.is_zero()||lifetime>Duration::from_secs(3600)||idle.is_zero()||idle>Duration::from_secs(120){
             return Err(io::Error::new(io::ErrorKind::InvalidInput,"invalid channel deadlines"));
         }
-        Ok(Self{channel,buffer:Vec::new(),offset:0,failed:false,eof:false,until:Instant::now()+lifetime,idle})
+        Ok(Self{channel,buffer:Vec::new(),offset:0,failed:false,eof:false,until:Instant::now()+lifetime,idle,cancel:None})
     }
+    pub fn with_cancel(mut self,flag:std::sync::Arc<std::sync::atomic::AtomicBool>)->Self{self.cancel=Some(flag);self}
     fn deadline(&mut self)->io::Result<Instant>{
+        if self.cancel.as_ref().is_some_and(|c|c.load(std::sync::atomic::Ordering::Acquire)){self.failed=true;return Err(io::ErrorKind::ConnectionAborted.into());}
         if self.failed{return Err(io::Error::new(io::ErrorKind::BrokenPipe,"data channel failed"));}
         let now=Instant::now();
         if now>=self.until{

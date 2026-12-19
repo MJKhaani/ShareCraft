@@ -47,6 +47,8 @@ struct State { snapshot: Snapshot, decision: Option<bool>, prompt: Option<Prompt
 struct Job {
     state: Mutex<State>, changed: Condvar,
     cancelled: AtomicBool, socket: Mutex<Option<TcpStream>>,
+    #[cfg(feature="webrtc-engine")]
+    remote_cancel:crate::remote_session::Cancellation,
 }
 impl Job {
     fn check(&self) -> io::Result<()> {
@@ -85,6 +87,8 @@ impl Job {
     }
     fn cancel(&self) {
         self.cancelled.store(true,Ordering::Release);
+        #[cfg(feature="webrtc-engine")]
+        self.remote_cancel.cancel();
         if let Some(s)=self.socket.lock().unwrap().as_ref() { let _=s.shutdown(Shutdown::Both); }
         // Lock before notifying so an approval waiter cannot miss the wakeup.
         let _guard=self.state.lock().unwrap();
@@ -201,7 +205,7 @@ impl Manager {
         }
         let id=inner.next;
         inner.next=inner.next.checked_add(1).ok_or_else(||error("job identifier exhausted"))?;
-        let job=Arc::new(Job{state:Mutex::new(State{snapshot:Snapshot{id,outgoing,phase:Phase::Connecting,verified:false,verification_code:None,peer_id:None,description:String::new(),done:0,total:0,result:None},decision:None,prompt:None,received_directory:None}),changed:Condvar::new(),cancelled:AtomicBool::new(false),socket:Mutex::new(None)});
+        let job=Arc::new(Job{state:Mutex::new(State{snapshot:Snapshot{id,outgoing,phase:Phase::Connecting,verified:false,verification_code:None,peer_id:None,description:String::new(),done:0,total:0,result:None},decision:None,prompt:None,received_directory:None}),changed:Condvar::new(),cancelled:AtomicBool::new(false),socket:Mutex::new(None),#[cfg(feature="webrtc-engine")]remote_cancel:Default::default()});
         inner.jobs.insert(id,job.clone());
         let k=self.key.clone();let name=self.name.clone();let j=job.clone();let history=self.history.clone();
         if let Err(e)=thread::Builder::new().name(format!("sharecraft-{id}")).spawn(move||{
@@ -257,56 +261,107 @@ impl Manager {
         if text.len()>MAX_TEXT{return Err(error("managed text limit is 64 KiB"));}
         self.spawn(true,move|j,k,name|{
             let mut s=outbound(address,&peer,"text_send",j.clone(),&k,&name)?;
-            j.phase(Phase::Transferring);
-            s.send_json(&envelope("text_send",json!({"text":text})))?;
-            let r=s.receive_json()?;
-            if r["type"]!="ack"||r["data"]["ack"]!=true{return Err(denied());}
-            j.progress(text.len() as u64,text.len() as u64);
-            Ok("Text acknowledged".into())
+            send_text_session(&mut s,&text,&j)
         })
     }
     pub fn send_files(&self,address:SocketAddr,peer:String,paths:Vec<PathBuf>)->io::Result<u64>{
         self.spawn(true,move|j,k,name|{
             j.check()?;
             let plan=transfer::SendPlan::build(&paths)?;
-            let total=plan.request.validate()?;
-            j.progress(0,total);
+            j.progress(0,plan.request.validate()?);
             let mut s=outbound(address,&peer,"file_send_request",j.clone(),&k,&name)?;
-            j.phase(Phase::AwaitingPeer);
-            s.send_json(&plan.offer())?;
-            let r=s.receive_json()?;
-            if r["type"]!="file_send_request_reply"||r["data"]["accept"]!=true||r["data"]["compression"]!="none"{return Err(denied());}
-            j.phase(Phase::Transferring);
-            plan.stream(&mut s,|a,b|j.progress(a,b))?;
-            Ok("Bytes sent; v2 has no final delivery receipt".into())
+            send_files_session(&mut s,plan,&j)
+        })
+    }
+    /// Dedicated authenticated signaling client, explicitly selected recipient.
+    /// The same job slots, verification and approval policy apply to remote jobs.
+    #[cfg(feature="webrtc-engine")]
+    pub fn send_remote_text(&self,mut client:crate::signaling_client::Client,peer:String,text:String,servers:Vec<webrtc::ice_transport::ice_server::RTCIceServer>)->io::Result<u64>{
+        if text.len()>MAX_TEXT{return Err(error("managed text limit is 64 KiB"));}
+        self.spawn(true,move|j,k,name|{
+            let mut remote=crate::remote_session::initiate(&mut client,&k,&peer,servers,&j.remote_cancel)?;
+            let s=remote.session();
+            verify_session(s,&j)?;
+            negotiate_outbound(s,"text_send",&name)?;
+            send_text_session(s,&text,&j)
+        })
+    }
+    #[cfg(feature="webrtc-engine")]
+    pub fn send_remote_files(&self,mut client:crate::signaling_client::Client,peer:String,paths:Vec<PathBuf>,servers:Vec<webrtc::ice_transport::ice_server::RTCIceServer>)->io::Result<u64>{
+        self.spawn(true,move|j,k,name|{
+            j.check()?;
+            let plan=transfer::SendPlan::build(&paths)?;
+            j.progress(0,plan.request.validate()?);
+            let mut remote=crate::remote_session::initiate(&mut client,&k,&peer,servers,&j.remote_cancel)?;
+            let s=remote.session();
+            verify_session(s,&j)?;
+            negotiate_outbound(s,"file_send_request",&name)?;
+            send_files_session(s,plan,&j)
+        })
+    }
+    /// Caller explicitly authorizes the listed signaling invitation. The actual
+    /// transfer still requires SAS comparison and a separate content approval.
+    #[cfg(feature="webrtc-engine")]
+    pub fn receive_remote(&self,mut client:crate::signaling_client::Client,invitation:crate::signaling::relay::Invitation,root:PathBuf,servers:Vec<webrtc::ice_transport::ice_server::RTCIceServer>)->io::Result<u64>{
+        self.spawn(false,move|j,k,name|{
+            let mut remote=crate::remote_session::accept(&mut client,&k,&invitation,servers,&j.remote_cancel)?;
+            let s=remote.session();
+            verify_session(s,&j)?;
+            incoming_session(s,&root,&j,&name)
         })
     }
 }
 fn authenticate(stream:TcpStream,j:Arc<Job>,key:&SigningKey,peer:Option<&str>,client:bool)->io::Result<Session<Wire>> {
     j.phase(Phase::Handshake);
     let mut session=Session::handshake(Wire::new(stream,j.clone())?,key,client,peer)?;
+    verify_session(&mut session,&j)?;
+    Ok(session)
+}
+fn verify_session<S:Read+Write>(session:&mut Session<S>,j:&Job)->io::Result<()>{
     j.state.lock().unwrap().snapshot.peer_id=Some(session.peer_id.clone());
     j.wait(Phase::Verify,Some(session.code.clone()),"Compare verification code out of band".into())?;
     // Do not retain a verification code in a job once the prompt is complete.
     session.code.clear();
     j.check()?;
     j.state.lock().unwrap().snapshot.verified=true;
-    Ok(session)
+    Ok(())
 }
 fn outbound(address:SocketAddr,peer:&str,cap:&str,j:Arc<Job>,key:&SigningKey,name:&str)->io::Result<Session<Wire>> {
     j.check()?;
     let stream=TcpStream::connect_timeout(&address,Duration::from_secs(10))?;
     let mut s=authenticate(stream,j,key,Some(peer),true)?;
+    negotiate_outbound(&mut s,cap,name)?;
+    Ok(s)
+}
+fn negotiate_outbound<S:Read+Write>(s:&mut Session<S>,cap:&str,name:&str)->io::Result<()>{
     s.send_json(&supported())?;
     let r=s.receive_json()?;
     if r["type"]!="supported_message_types"||!r["data"]["types"].as_array().is_some_and(|a|a.iter().any(|v|v==cap)){return Err(error("unsupported peer capability"));}
     s.send_json(&device(name))?;
     if s.receive_json()?["type"]!="device_info"{return Err(error("invalid device response"));}
-    Ok(s)
+    Ok(())
+}
+fn send_text_session<S:Read+Write>(s:&mut Session<S>,text:&str,j:&Job)->io::Result<String>{
+    j.check()?;j.phase(Phase::Transferring);
+    s.send_json(&envelope("text_send",json!({"text":text})))?;
+    let r=s.receive_json()?;
+    if r["type"]!="ack"||r["data"]["ack"]!=true{return Err(denied());}
+    j.progress(text.len() as u64,text.len() as u64);Ok("Text acknowledged".into())
+}
+fn send_files_session<S:Read+Write>(s:&mut Session<S>,plan:transfer::SendPlan,j:&Job)->io::Result<String>{
+    j.check()?;j.phase(Phase::AwaitingPeer);s.send_json(&plan.offer())?;
+    let r=s.receive_json()?;
+    if r["type"]!="file_send_request_reply"||r["data"]["accept"]!=true||r["data"]["compression"]!="none"{return Err(denied());}
+    j.check()?;j.phase(Phase::Transferring);plan.stream(s,|a,b|j.progress(a,b))?;
+    Ok("Bytes sent; v2 has no final delivery receipt".into())
 }
 fn incoming(stream:TcpStream,root:&Path,j:Arc<Job>,key:&SigningKey,name:&str)->io::Result<String>{
     let mut s=authenticate(stream,j.clone(),key,None,false)?;
+    incoming_session(&mut s,root,&j,name)
+}
+fn incoming_session<S:Read+Write>(s:&mut Session<S>,root:&Path,j:&Job,name:&str)->io::Result<String>{
     for _ in 0..16{
+        j.check()?;
         let r=s.receive_json()?;
         match r["type"].as_str(){
             Some("supported_message_types")=>s.send_json(&supported())?,
@@ -331,7 +386,7 @@ fn incoming(stream:TcpStream,root:&Path,j:Arc<Job>,key:&SigningKey,name:&str)->i
                 let stage=match transfer::Staged::prepare(root,req){Ok(x)=>x,Err(e)=>{s.send_json(&transfer::reply(false))?;return Err(e);}};
                 j.check()?;
                 s.send_json(&transfer::reply(true))?;j.phase(Phase::Transferring);
-                let path=stage.receive(&mut s,|a,b|j.progress(a,b))?;
+                let path=stage.receive(s,|a,b|j.progress(a,b))?;
                 j.state.lock().unwrap().received_directory=Some(path.clone());
                 return Ok(format!("Saved to {}",path.display()));
             }

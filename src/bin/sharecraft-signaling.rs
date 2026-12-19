@@ -242,6 +242,49 @@ mod tests{
         assert_eq!(code,responder.join().unwrap());
         drop(remote);drop(sender);relay.join().unwrap();
     }
+    #[cfg(feature="webrtc-engine")]
+    #[test]fn managed_webrtc_file_approval(){
+        use sharecraft::manager::{Manager,Phase,Snapshot};
+        fn wait(m:&Manager,id:u64,phase:Phase)->Snapshot{
+            let until=Instant::now()+Duration::from_secs(120);
+            loop{
+                let s=m.snapshots().into_iter().find(|s|s.id==id).unwrap();
+                if s.phase==phase{return s;}
+                assert!(!s.phase.terminal()&&Instant::now()<until,"unexpected phase {:?}",s.phase);
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+        let a=identity();let b=identity();let bid=public_id(&b);
+        let shared=Arc::new(Mutex::new(Relay::new([public_id(&a),bid.clone()].into_iter().collect()).unwrap()));
+        let listener=bind_loopback("127.0.0.1:0".parse().unwrap()).unwrap();let addr=listener.local_addr().unwrap();
+        let relay=thread::spawn(move||{
+            let mut workers=Vec::new();
+            for _ in 0..2{let (socket,_)=listener.accept().unwrap();let r=shared.clone();workers.push(thread::spawn(move||{let _=serve(socket,r);}));}
+            for w in workers{w.join().unwrap();}
+        });
+        let sender=Client::connect_local(addr,&a).unwrap();let mut receiver=Client::connect_local(addr,&b).unwrap();
+        let am=Manager::new(a,"a".into()).unwrap();let bm=Manager::new(b,"b".into()).unwrap();
+        let source=tempfile::tempdir().unwrap();let root=tempfile::tempdir().unwrap();
+        let file=source.path().join("remote.txt");let content=vec![17u8;65536];fs::write(&file,&content).unwrap();
+        let aj=am.send_remote_files(sender,bid,vec![file],vec![]).unwrap();
+        let until=Instant::now()+Duration::from_secs(30);
+        let invitation=loop{
+            assert!(Instant::now()<until);
+            if let Some(i)=receiver.invitations().unwrap().into_iter().next(){break i;}
+            thread::sleep(Duration::from_millis(200));
+        };
+        let bj=bm.receive_remote(receiver,invitation,root.path().to_owned(),vec![]).unwrap();
+        let ac=wait(&am,aj,Phase::Verify).verification_code.unwrap();let bc=wait(&bm,bj,Phase::Verify).verification_code.unwrap();
+        assert_eq!(ac,bc);assert!(bm.approve(bj,true).is_err());
+        am.verify(aj,&ac).unwrap();bm.verify(bj,&bc).unwrap();
+        wait(&bm,bj,Phase::AwaitingApproval);
+        assert_eq!(bm.approval_prompt(bj).unwrap().files.unwrap()[0].filename,"remote.txt");
+        assert!(fs::read_dir(root.path()).unwrap().next().is_none());
+        bm.approve(bj,true).unwrap();
+        wait(&bm,bj,Phase::Completed);wait(&am,aj,Phase::Completed);
+        assert_eq!(fs::read(bm.received_directory(bj).unwrap().join("remote.txt")).unwrap(),content);
+        relay.join().unwrap();
+    }
     #[test]fn rejects_public_bind(){
         assert!(bind_loopback("0.0.0.0:0".parse().unwrap()).is_err());
         assert!(bind_loopback("[::]:0".parse().unwrap()).is_err());

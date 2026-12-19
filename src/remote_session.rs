@@ -84,7 +84,7 @@ fn establish(client:&mut Client,key:&SigningKey,invitation:&Invitation,initiator
         cancel.check(until)?;
         runtime.block_on(channel.wait_open())?;
         cancel.check(until)?;
-        let stream=Stream::new(channel,Duration::from_secs(3600),Duration::from_secs(30))?;
+        let stream=Stream::new(channel,Duration::from_secs(3600),Duration::from_secs(120))?.with_cancel(cancel.0.clone());
         Session::handshake(stream,key,initiator,Some(expected))
     })();
     client.close_session(id);
