@@ -293,7 +293,8 @@ pub mod relay {
     pub struct Challenge {nonce:String,peer:String,until:Instant}
     #[derive(Clone,Debug,PartialEq,Eq)]
     pub struct Handle {peer:String,epoch:String}
-    struct Client {epoch:String,until:Instant,queue:VecDeque<Vec<u8>>}
+    struct QueuedSignal {session:String,bytes:Vec<u8>}
+    struct Client {epoch:String,until:Instant,queue:VecDeque<QueuedSignal>}
     #[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
     pub struct Invitation {pub session:String,pub initiator:String,pub responder:String}
     #[derive(Clone,Copy,Debug,Serialize,Deserialize,PartialEq,Eq)]
@@ -334,6 +335,8 @@ pub mod relay {
             let clients=&self.clients;
             self.grants.retain(|_,g|g.until>now&&clients.contains_key(&g.initiator)&&clients.contains_key(&g.responder));
             self.invitations.retain(|_,i|i.until>now&&clients.contains_key(&i.details.initiator)&&clients.contains_key(&i.details.responder));
+            let grants=&self.grants;
+            for client in self.clients.values_mut(){client.queue.retain(|s|grants.contains_key(&s.session));}
         }
         pub fn challenge(&mut self,peer:&str)->io::Result<String>{
             self.sweep();
@@ -345,6 +348,8 @@ pub mod relay {
             self.pending.insert(nonce.clone(),Challenge{nonce:nonce.clone(),peer:peer.into(),until:Instant::now()+CHALLENGE_TTL});
             Ok(nonce)
         }
+        /// Release the challenge owned by a disconnected handshake worker.
+        pub fn abandon_challenge(&mut self,nonce:&str){self.pending.remove(nonce);}
         /// Consumes challenge even when the proof is invalid.
         pub fn authenticate(&mut self,nonce:&str,proof:&str)->io::Result<Handle>{
             self.sweep();
@@ -432,7 +437,7 @@ pub mod relay {
             if !ok{return Err(invalid("invalid relay transition"));}
             let client=self.clients.get_mut(target).ok_or_else(||invalid("recipient unavailable"))?;
             if client.queue.len()>=MAX_QUEUE{return Err(io::Error::new(io::ErrorKind::WouldBlock,"recipient queue full"));}
-            client.queue.push_back(bytes.to_vec());
+            client.queue.push_back(QueuedSignal{session:raw.session.clone(),bytes:bytes.to_vec()});
             match s.kind{Kind::Offer=>grant.offered=true,Kind::Answer=>grant.answered=true,Kind::Ice=>{}}
             if initiating{grant.next_offer+=1;}else{grant.next_answer+=1;}
             Ok(())
@@ -440,7 +445,7 @@ pub mod relay {
         pub fn receive(&mut self,h:&Handle)->io::Result<Option<Vec<u8>>>{
             self.sweep();
             if !self.authorized(h){return Err(invalid("relay connection unavailable"));}
-            Ok(self.clients.get_mut(&h.peer).unwrap().queue.pop_front())
+            Ok(self.clients.get_mut(&h.peer).unwrap().queue.pop_front().map(|s|s.bytes))
         }
     }
     #[cfg(test)]
@@ -508,6 +513,31 @@ pub mod relay {
             assert_eq!(r.invitation_status(&x,&ids[0]).unwrap(),InvitationStatus::Unavailable);
             let new_y=login(&mut r,&b);
             assert!(r.decide(&new_y,&ids[0],true).is_err());
+        }
+        #[test]fn abandoned_challenge_releases_identity(){
+            let k=crate::identity();let peer=public_id(&k);
+            let mut r=Relay::new([peer.clone()].into_iter().collect()).unwrap();
+            let nonce=r.challenge(&peer).unwrap();
+            assert!(r.challenge(&peer).is_err());
+            r.abandon_challenge(&nonce);
+            let fresh=r.challenge(&peer).unwrap();
+            assert_ne!(nonce,fresh);
+            assert!(r.authenticate(&nonce,&prove(&k,&nonce).unwrap()).is_err());
+            assert!(r.authenticate(&fresh,&prove(&k,&fresh).unwrap()).is_ok());
+        }
+        #[test]fn disconnected_or_expired_grants_purge_queued_messages(){
+            let a=crate::identity();let b=crate::identity();
+            let mut r=Relay::new([public_id(&a),public_id(&b)].into_iter().collect()).unwrap();
+            let x=login(&mut r,&a);let y=login(&mut r,&b);
+            let id=new_session();r.grant(&y,&public_id(&a),&id).unwrap();
+            let offer=Signal::sign(&a,public_id(&b),id.clone(),0,Kind::Offer,"offer".into()).unwrap().encode().unwrap();
+            r.route(&x,&offer).unwrap();
+            r.grants.get_mut(&id).unwrap().until=Instant::now();
+            assert!(r.receive(&y).unwrap().is_none());
+            let next=new_session();r.grant(&y,&public_id(&a),&next).unwrap();
+            let offer=Signal::sign(&a,public_id(&b),next,0,Kind::Offer,"fresh".into()).unwrap().encode().unwrap();
+            r.route(&x,&offer).unwrap();r.disconnect(&x);
+            assert!(r.receive(&y).unwrap().is_none());
         }
         #[test]fn queue_backpressure_does_not_consume_sequence(){
             let a=crate::identity();let b=crate::identity();

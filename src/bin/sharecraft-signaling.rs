@@ -15,10 +15,15 @@ struct Login {relay:Shared,handle:Handle}
 impl Drop for Login{
     fn drop(&mut self){if let Ok(mut r)=self.relay.lock(){r.disconnect(&self.handle);}}
 }
+struct PendingAuth{relay:Shared,nonce:String}
+impl Drop for PendingAuth{
+    fn drop(&mut self){if let Ok(mut r)=self.relay.lock(){r.abandon_challenge(&self.nonce);}}
+}
 fn authenticate(stream:&mut impl Wire,relay:&Shared)->io::Result<Login>{
     let until=Instant::now()+AUTH_TIME;
     let Request::Hello{peer}=read_frame(stream,until)? else{return Err(invalid());};
     let nonce=lock(relay)?.challenge(&peer)?;
+    let _pending=PendingAuth{relay:relay.clone(),nonce:nonce.clone()};
     write_frame(stream,&Reply::Challenge{nonce:nonce.clone()})?;
     let Request::Authenticate{proof}=read_frame(stream,until)? else{return Err(invalid());};
     let handle=lock(relay)?.authenticate(&nonce,&proof)?;
@@ -89,6 +94,19 @@ impl Drop for Slot{
         }
     }
 }
+struct AttemptBudget{tokens:u32,refilled:Instant}
+impl AttemptBudget{
+    fn new(now:Instant)->Self{Self{tokens:32,refilled:now}}
+    fn allow(&mut self,now:Instant)->bool{
+        let elapsed=now.saturating_duration_since(self.refilled).as_secs();
+        if elapsed>0{
+            self.tokens=(u64::from(self.tokens)+elapsed.saturating_mul(16)).min(32) as u32;
+            self.refilled=now;
+        }
+        if self.tokens==0{return false;}
+        self.tokens-=1;true
+    }
+}
 fn bind_network(address:SocketAddr)->io::Result<TcpListener>{
     // First network deployment milestone is restricted to a specific private
     // interface, not wildcard or public Internet exposure.
@@ -137,8 +155,10 @@ fn run()->io::Result<()>{
     let listener=if network{bind_network(address)?}else{bind_loopback(address)?};
     let active=Arc::new(Mutex::new(Admission::default()));
     eprintln!("Experimental signaling listening on {} (TLS: {}, private network: {}). Do not expose to the public Internet.",listener.local_addr()?,tls,network);
+    let mut attempts=AttemptBudget::new(Instant::now());
     for incoming in listener.incoming(){
         let stream=incoming?;
+        if !attempts.allow(Instant::now()){continue;}
         let Ok(peer)=stream.peer_addr()else{continue;};
         let Some(slot)=Slot::acquire(&active,peer.ip())else{continue;};
         let shared=relay.clone();
@@ -354,6 +374,25 @@ mod tests{
         c.server_name="localhost".into();
         let mut client=c.connect(&key).unwrap();client.ping().unwrap();drop(client);
         worker.join().unwrap();
+    }
+    #[test]fn connection_attempt_budget_is_bounded(){
+        let now=Instant::now();let mut b=AttemptBudget::new(now);
+        for _ in 0..32{assert!(b.allow(now));}
+        assert!(!b.allow(now));
+        for _ in 0..16{assert!(b.allow(now+Duration::from_secs(1)));}
+        assert!(!b.allow(now+Duration::from_secs(1)));
+        assert!(b.allow(now+Duration::from_secs(100)));
+    }
+    #[test]fn private_dispatch_rejects_manual_grants(){
+        let a=identity();let b=identity();
+        let mut relay=Relay::new([public_id(&a),public_id(&b)].into_iter().collect()).unwrap();
+        let na=relay.challenge(&public_id(&a)).unwrap();
+        let nb=relay.challenge(&public_id(&b)).unwrap();
+        let _ha=relay.authenticate(&na,&sharecraft::signaling::relay::prove(&a,&na).unwrap()).unwrap();
+        let hb=relay.authenticate(&nb,&sharecraft::signaling::relay::prove(&b,&nb).unwrap()).unwrap();
+        let login=Login{relay:Arc::new(Mutex::new(relay)),handle:hb};
+        let id="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_string();
+        assert!(dispatch(&login,Request::Grant{initiator:public_id(&a),session:id},false).is_err());
     }
     #[test]fn admission_limits_and_releases_slots(){
         let state=Arc::new(Mutex::new(Admission::default()));

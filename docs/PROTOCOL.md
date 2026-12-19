@@ -78,3 +78,6 @@ Build with `cargo build --release --features signaling-tls --bin sharecraft-sign
 
 ### Remote publication result semantics
 After a batch is published, the receiver retains the local result even when the receipt exchange is interrupted. An authenticated matching byte-count receipt proves publication to the sender; courtesy acknowledgment failure does not invalidate that proof. Receiver distinguishes confirmed from unconfirmed receipt exchange. No automatic retry; no change to LAN v2 wire behavior. CI verification pending.
+
+### Signaling admission hardening
+The listener limits accepted connection attempts before spawning workers (32 initial burst, 16 per second refill, bounded global state), in addition to existing concurrent connection limits. A handshake worker releases its unconsumed challenge on exit, avoiding a full timeout for abandoned connections. Queued signals carry their grant ID internally and are purged when the grant expires or either peer disconnects. No change to wire format. Private TLS mode rejects manual grants; public deployment remains unsupported. The global budget may reject legitimate clients during floods and is not comprehensive DoS protection.
