@@ -219,3 +219,6 @@
 
 ## Milestone 42 — desktop signaling and remote transfer controls
 - Feature-gated GPUI controller owns one authenticated connection on a worker, polls invitations, supports explicit accept/decline, remote public-key selection, staged files and text draft sending through existing Manager, and explicit disconnect. Handoff consumes the connection; one remote job at a time, explicit reconnect after completion. Bounded command/event queues; no startup connection or auto-accept. Added Linux desktop feature compile check; default builds unchanged. Previous CA CI 50428652830 running at inspection; new feature unverified. WebRTC estimate 68%; SVG updated. Public server deployment still pending.
+
+## Milestone 43 — desktop signaling reconnection and generic invitation alerts
+- Session-scoped explicit Connect enables reconnect after a remote job or transient disconnect, with bounded exponential delay (2/4/8/16 seconds, stop after five consecutive failures). Explicit Disconnect and cancel-all stop future reconnects. No startup connection, no automatic transfer retry or invitation acceptance. Added policy unit tests, generic opt-in incoming invitation alerts with existing rate limiter, and reliable terminal job event handoff. One remote job at a time remains. Previous CI 50428987113 running; new tests and GUI feature unverified. WebRTC estimate 70%; SVG updated.

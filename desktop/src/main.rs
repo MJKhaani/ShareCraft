@@ -16,6 +16,8 @@ mod recovery;
 mod direct_peer;
 #[cfg(feature="remote-connectivity")]
 mod remote_controller;
+#[cfg(any(feature="remote-connectivity",test))]
+mod remote_reconnect;
 use text_edit::Editor;
 use selection::Selection;
 use std::{cell::Cell,rc::Rc};
@@ -91,6 +93,8 @@ struct Desktop{
     remote_peer_focus:FocusHandle,
     #[cfg(feature="remote-connectivity")]
     remote_job:Option<u64>,
+    #[cfg(feature="remote-connectivity")]
+    remote_seen:std::collections::BTreeSet<String>,
 }
 impl Desktop{
     fn new(rt:Runtime,close_policy:Rc<Cell<bool>>,cx:&mut Context<Self>)->Self{
@@ -106,13 +110,22 @@ impl Desktop{
         let name_draft=Editor::new(rt.settings.device_name.clone());let listen_draft=Editor::new(rt.settings.listen.to_string());
         let remote_enabled=rt.settings.remote.enabled;
         let remote_fields=Self::remote_editors(&rt.settings.remote);
-        Self{remote_enabled,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]remote_controller:Default::default(),#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,rt,page:Page::Devices,dark,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
+        Self{remote_enabled,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]remote_controller:Default::default(),#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,dark,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
     }
     fn tick(&mut self){
         #[cfg(feature="remote-connectivity")]
         {self.poll_remote_test();
         if let Some(id)=self.remote_controller.poll(){self.remote_job=Some(id);self.page=Page::Transfers;self.transfer_filter=TransferFilter::All;self.notice=format!("Remote job #{id} started. Compare verification codes before transferring.");}
-        if self.remote_job.is_some_and(|id|!self.rt.manager.snapshots().iter().any(|s|s.id==id&&!s.phase.terminal())){self.remote_job=None;}}
+        if self.remote_job.is_some_and(|id|!self.rt.manager.snapshots().iter().any(|s|s.id==id&&!s.phase.terminal())){
+            self.remote_job=None;self.remote_controller.reconnect.finished(Instant::now());
+        }
+        if !self.remote_controller.running()&&self.remote_job.is_none()&&self.remote_test.is_none()&&self.remote_controller.reconnect.take_due(Instant::now()){
+            self.start_remote_worker();
+        }
+        let current:std::collections::BTreeSet<String>=self.remote_controller.invitations.iter().map(|i|i.session.clone()).collect();
+        if current.iter().any(|id|!self.remote_seen.contains(id)){self.notifier.observe_invitation();}
+        if current.is_empty(){self.notifier.clear_invitation();}
+        self.remote_seen=current;}
         self.integration.poll();
         self.preflight.poll();
         self.recovery.poll();
@@ -243,6 +256,8 @@ impl Desktop{
     }
     fn cancel_all_transfers(&mut self){
         self.send_queue.cancel_all();
+        #[cfg(feature="remote-connectivity")]
+        self.remote_controller.disconnect();
         self.rt.manager.cancel_all();
         self.notice="Queue cleared and paused; active cancellation requested.".into();
     }
@@ -291,7 +306,7 @@ impl Desktop{
     }
     fn save_remote(&mut self){
         #[cfg(feature="remote-connectivity")]
-        if self.remote_controller.running()||self.remote_job.is_some(){self.notice="Disconnect and finish remote jobs before changing settings.".into();return;}
+        if self.remote_controller.running()||self.remote_controller.reconnect.wanted()||self.remote_job.is_some(){self.notice="Disconnect and finish remote jobs before changing settings.".into();return;}
         let result=self.remote_draft().and_then(|config|{
             let mut next=self.rt.settings.clone();next.remote=config;
             self.rt.save_settings(next)
@@ -318,7 +333,7 @@ impl Desktop{
     }
     #[cfg(feature="remote-connectivity")]
     fn test_remote(&mut self){
-        if self.remote_test.is_some()||self.remote_controller.running()||self.remote_job.is_some(){self.notice="Finish or disconnect the existing remote connection first.".into();return;}
+        if self.remote_test.is_some()||self.remote_controller.running()||self.remote_controller.reconnect.wanted()||self.remote_job.is_some(){self.notice="Finish or disconnect the existing remote connection first.".into();return;}
         let config=match self.remote_draft(){Ok(c)=>c,Err(e)=>{self.notice=format!("Invalid remote settings: {e}");return;}};
         let key=self.rt.key.clone();
         let(tx,rx)=mpsc::sync_channel(1);
@@ -362,7 +377,14 @@ impl Desktop{
     #[cfg(feature="remote-connectivity")]
     fn connect_remote(&mut self){
         if self.remote_test.is_some()||self.remote_job.is_some(){self.notice="Finish the current remote operation first.".into();return;}
+        if !self.rt.settings.remote.enabled{self.notice="Enable and save remote settings first.".into();return;}
+        self.remote_controller.reconnect.enable(Instant::now());
+        if self.remote_controller.reconnect.take_due(Instant::now()){self.start_remote_worker();}
+    }
+    #[cfg(feature="remote-connectivity")]
+    fn start_remote_worker(&mut self){
         let result=self.remote_controller.start(self.rt.settings.remote.clone(),self.rt.key.clone(),self.rt.manager.clone(),self.rt.root.clone());
+        if result.is_err(){self.remote_controller.reconnect.failed(Instant::now());}
         self.report(result,"Connecting with saved remote settings.");
     }
     #[cfg(feature="remote-connectivity")]
@@ -370,9 +392,9 @@ impl Desktop{
         let controller=&self.remote_controller;
         let mut body=panel(c).child("Remote devices")
             .child(subtitle(if controller.status.is_empty(){"Disconnected".to_string()}else{controller.status.clone()},c))
-            .child(subtitle("Explicitly connect using saved remote settings. Only one remote negotiation or transfer at a time.",c));
-        if controller.running(){
-            body=body.child(button("remote-disconnect","Disconnect",c,false,cx.listener(|this,_,_,cx|{this.remote_controller.disconnect();cx.notify();})));
+            .child(subtitle("Connect once to resume listening automatically after a job or temporary disconnect. Transfers are never retried. Only one remote job at a time.",c));
+        if controller.running()||controller.reconnect.wanted(){
+            body=body.child(button("remote-disconnect","Disconnect / stop reconnecting",c,false,cx.listener(|this,_,_,cx|{this.remote_controller.disconnect();cx.notify();})));
         }else if self.remote_job.is_none(){
             body=body.child(button("remote-connect","Connect to signaling",c,true,cx.listener(|this,_,_,cx|{this.connect_remote();cx.notify();})));
         }

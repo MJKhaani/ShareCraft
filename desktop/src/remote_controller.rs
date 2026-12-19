@@ -16,6 +16,7 @@ pub struct Controller{
     pub invitations:Vec<Invitation>,
     pub status:String,
     busy:bool,
+    pub reconnect:crate::remote_reconnect::Reconnect,
 }
 struct Worker{commands:SyncSender<Command>,events:Receiver<Event>,stop:Arc<AtomicBool>}
 impl Drop for Worker{fn drop(&mut self){self.stop.store(true,Ordering::Release);}}
@@ -41,18 +42,18 @@ impl Controller{
                         Ok(command)=>{
                             if flag.load(Ordering::Acquire){return Ok(());}
                             match command{
-                                Command::Decline(i)=>{client.decide(&i,false)?;previous.clear();let invitations=client.invitations()?;tx.try_send(Event::Invitations(invitations.clone())).map_err(|_|io::ErrorKind::BrokenPipe)?;previous=invitations;},
+                                Command::Decline(i)=>{client.decide(&i,false)?;let invitations=client.invitations()?;tx.try_send(Event::Invitations(invitations.clone())).map_err(|_|io::ErrorKind::BrokenPipe)?;previous=invitations;},
                                 Command::Accept(i)=>{
                                     let id=manager.receive_remote(client,i,root,config.ice_servers()?)?;
-                                    let _=tx.try_send(Event::Job(id));return Ok(());
+                                    let _=tx.send(Event::Job(id));return Ok(());
                                 }
                                 Command::Text{peer,text}=>{
                                     let id=manager.send_remote_text(client,peer,text,config.ice_servers()?)?;
-                                    let _=tx.try_send(Event::Job(id));return Ok(());
+                                    let _=tx.send(Event::Job(id));return Ok(());
                                 }
                                 Command::Files{peer,paths}=>{
                                     let id=manager.send_remote_files(client,peer,paths,config.ice_servers()?)?;
-                                    let _=tx.try_send(Event::Job(id));return Ok(());
+                                    let _=tx.send(Event::Job(id));return Ok(());
                                 }
                             }
                         }
@@ -67,12 +68,13 @@ impl Controller{
                     }
                 }
             })();
-            let _=tx.try_send(match result{Ok(())=>Event::Disconnected,Err(e)=>Event::Failed(e.kind())});
+            let _=tx.send(match result{Ok(())=>Event::Disconnected,Err(e)=>Event::Failed(e.kind())});
         })?;
         self.worker=Some(Worker{commands,events,stop});self.connected=false;self.busy=false;
         self.status="Connecting to signaling server…".into();Ok(())
     }
     pub fn disconnect(&mut self){
+        self.reconnect.disable();
         if let Some(w)=self.worker.as_ref(){w.stop.store(true,Ordering::Release);}
         self.connected=false;self.invitations.clear();self.busy=true;self.status="Disconnecting…".into();
     }
@@ -93,19 +95,19 @@ impl Controller{
         if !sharecraft::state::key_ok(&peer)||paths.is_empty()||paths.len()>1024{return Err(io::ErrorKind::InvalidInput.into());}
         self.command(Command::Files{peer,paths})
     }
-    /// Returns job ID on handoff. Explicit reconnect after the job completes.
+    /// Returns job ID on handoff. Reconnect only when the caller observes completion.
     pub fn poll(&mut self)->Option<u64>{
         let mut job=None;let mut ended=false;
         if let Some(w)=self.worker.as_ref(){
             loop{
                 match w.events.try_recv(){
-                    Ok(Event::Connected)=>{if !w.stop.load(Ordering::Acquire){self.connected=true;self.status="Connected · listening for invitations".into();}},
+                    Ok(Event::Connected)=>{if !w.stop.load(Ordering::Acquire){self.connected=true;self.reconnect.connected();self.status="Connected · listening for invitations".into();}},
                     Ok(Event::Invitations(list))=>{if !w.stop.load(Ordering::Acquire){self.invitations=list;self.busy=false;}},
-                    Ok(Event::Job(id))=>{job=Some(id);self.status=format!("Signaling connection handed to transfer #{id}. Reconnect after completion.");ended=true;},
-                    Ok(Event::Failed(kind))=>{self.status=format!("Signaling disconnected ({kind}).");ended=true;},
-                    Ok(Event::Disconnected)=>{if job.is_none(){self.status="Disconnected".into();}ended=true;},
+                    Ok(Event::Job(id))=>{job=Some(id);self.status=format!("Signaling connection handed to transfer #{id}. Listening resumes after completion if enabled.");self.reconnect.handoff();ended=true;},
+                    Ok(Event::Failed(kind))=>{self.status=format!("Signaling disconnected ({kind}).");if !w.stop.load(Ordering::Acquire){self.reconnect.failed(std::time::Instant::now());if !self.reconnect.wanted(){self.status.push_str(" Retry limit reached; connect manually.");}}ended=true;},
+                    Ok(Event::Disconnected)=>{if job.is_none(){self.status="Disconnected".into();if !ended&&!w.stop.load(Ordering::Acquire){self.reconnect.failed(std::time::Instant::now());}}ended=true;},
                     Err(mpsc::TryRecvError::Empty)=>break,
-                    Err(mpsc::TryRecvError::Disconnected)=>{ended=true;break;}
+                    Err(mpsc::TryRecvError::Disconnected)=>{if !ended&&!w.stop.load(Ordering::Acquire){self.reconnect.failed(std::time::Instant::now());self.status="Signaling worker exited.".into();}ended=true;break;}
                 }
             }
         }

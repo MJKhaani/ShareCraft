@@ -3,11 +3,12 @@ use sharecraft::{diagnostics::{self,Event},manager::Phase};
 use std::{sync::{Arc,atomic::{AtomicU8,AtomicU64,Ordering},mpsc::{self,SyncSender}},thread,time::{Duration,Instant}};
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Notice{Review,Finished,Test}
+enum Notice{Review,Invitation,Finished,Test}
 impl Notice{
     fn text(self)->(&'static str,&'static str){
         match self{
             Self::Review=>("ShareCraft — review required","Open ShareCraft to review a pending transfer."),
+            Self::Invitation=>("ShareCraft — remote invitation","Open Devices to review an incoming remote invitation."),
             Self::Finished=>("ShareCraft — transfer update","Open Transfers to review the result."),
             Self::Test=>("ShareCraft — test notification","Native notifications are enabled."),
         }
@@ -26,7 +27,7 @@ fn notice_for(phase:Phase)->Option<Notice>{
 struct Request{notice:Notice,generation:u64}
 pub struct Notifier{
     tx:Option<SyncSender<Request>>,generation:Arc<AtomicU64>,status:Arc<AtomicU8>,
-    review:bool,finished:bool,next:Instant,
+    review:bool,invitation:bool,finished:bool,next:Instant,
 }
 impl Notifier{
     pub fn new(enabled:bool)->Self{
@@ -43,17 +44,21 @@ impl Notifier{
             }
         });
         let tx=if worker.is_ok(){Some(tx)}else{status.store(3,Ordering::Release);None};
-        Self{tx,generation,status,review:false,finished:false,next:Instant::now()}
+        Self{tx,generation,status,review:false,invitation:false,finished:false,next:Instant::now()}
     }
     pub fn set_enabled(&mut self,enabled:bool){
         let current=self.generation.load(Ordering::Acquire);
         if (current%2==1)!=enabled{self.generation.fetch_add(1,Ordering::AcqRel);}
-        if !enabled{self.review=false;self.finished=false;}
+        if !enabled{self.review=false;self.invitation=false;self.finished=false;}
     }
     pub fn observe(&mut self,phase:Phase){
         if self.generation.load(Ordering::Acquire)%2==0{return;}
         match notice_for(phase){Some(Notice::Review)=>self.review=true,Some(Notice::Finished)=>self.finished=true,_=>{}}
     }
+    #[cfg(feature="remote-connectivity")]
+    pub fn observe_invitation(&mut self){if self.generation.load(Ordering::Acquire)%2==1{self.invitation=true;}}
+    #[cfg(feature="remote-connectivity")]
+    pub fn clear_invitation(&mut self){self.invitation=false;}
     fn enqueue(&mut self,notice:Notice)->bool{
         let now=Instant::now();
         let generation=self.generation.load(Ordering::Acquire);
@@ -66,6 +71,8 @@ impl Notifier{
         if !has_pending{self.review=false;}
         if self.review{
             if self.enqueue(Notice::Review){self.review=false;}
+        }else if self.invitation{
+            if self.enqueue(Notice::Invitation){self.invitation=false;}
         }else if self.finished&&self.enqueue(Notice::Finished){self.finished=false;}
     }
     pub fn test(&mut self)->bool{self.enqueue(Notice::Test)}
@@ -129,6 +136,7 @@ mod tests{
     }
     #[test]fn messages_are_fixed_and_generic(){
         assert_eq!(Notice::Review.text().1,"Open ShareCraft to review a pending transfer.");
+        assert_eq!(Notice::Invitation.text().1,"Open Devices to review an incoming remote invitation.");
         assert_eq!(Notice::Finished.text().1,"Open Transfers to review the result.");
     }
 }
