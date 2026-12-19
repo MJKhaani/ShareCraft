@@ -240,3 +240,6 @@
 ## Milestone 48 — repeatable remote desktop preview builds
 - Milestone 47 standard CI 50529912785 completed successfully. Added a separate main-only preview workflow that tests the remote-enabled GPUI desktop and archives its binary alongside the same revision's TLS signaling executable, dependency resolutions, build metadata and checksums. The native preview targets Linux x86_64, Windows x86_64 and both macOS architectures; ordinary tag publication remains unchanged.
 - Added a two-profile private acceptance checklist for invitation rejection, content approval, exact file/text transfer and reconnect/disconnect. Native preview workflow, actual two-desktop behavior, and Windows 11 Explorer runtime remain unverified. No new protocol capabilities or change to the planning estimates.
+
+## Milestone 49 — Linux graphical preview startup smoke
+- Milestone 48's four native preview builds and standard CI passed. Added an isolated Linux X11 check that starts two separate profiles from the staged remote desktop archive and requires both windows to be visible at once. It uses a private virtual display with TCP disabled. CI runtime pending; identity unlock, invitation and content checks, and native Windows and macOS runtime verification remain separate. No product capability or planning estimate change.
