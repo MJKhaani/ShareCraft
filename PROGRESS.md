@@ -207,3 +207,6 @@
 
 ## Milestone 38 — opt-in remote connectivity settings foundation
 - Added additive schema-1 remote settings, default disabled, explicit numeric endpoint, TLS server name, absolute DER CA path and bounded optional STUN list. Feature-gated connection helper requires opt-in and TLS, no plaintext fallback or startup network requests. TURN credentials deliberately not persisted. Added settings roundtrip, legacy migration and rejection tests. Prior CI 50427400171 in progress at inspection; new code unverified. Desktop controls, TURN secret storage and public deployment still pending. WebRTC estimate 60%; SVG updated.
+
+## Milestone 39 — WebRTC completion race mitigation
+- Linux CI 50427655448 passed real WebRTC encrypted session and signaling orchestration tests, but managed file test failed with generic Failed state. Suspected early sender peer teardown after SCTP enqueue (not proven by existing logs). Added remote-only authenticated publication receipt and acknowledgment, send-buffer drain, queued-message reads before closed-state rejection, and richer test failure context. LAN v2 semantics unchanged. Remote publication can succeed even if receipt exchange fails; no automatic retry. New CI pending. WebRTC estimate unchanged at 60%. Desktop wiring deferred until managed transfer is verified.

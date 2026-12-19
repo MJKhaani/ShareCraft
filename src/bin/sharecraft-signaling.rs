@@ -250,7 +250,7 @@ mod tests{
             loop{
                 let s=m.snapshots().into_iter().find(|s|s.id==id).unwrap();
                 if s.phase==phase{return s;}
-                assert!(!s.phase.terminal()&&Instant::now()<until,"unexpected phase {:?}",s.phase);
+                assert!(!s.phase.terminal()&&Instant::now()<until,"job {id}: expected {:?}, got {:?}, result {:?}",phase,s.phase,s.result);
                 thread::sleep(Duration::from_millis(20));
             }
         }
@@ -281,7 +281,7 @@ mod tests{
         assert_eq!(bm.approval_prompt(bj).unwrap().files.unwrap()[0].filename,"remote.txt");
         assert!(fs::read_dir(root.path()).unwrap().next().is_none());
         bm.approve(bj,true).unwrap();
-        wait(&bm,bj,Phase::Completed);wait(&am,aj,Phase::Completed);
+        wait(&bm,bj,Phase::Completed);assert_eq!(wait(&am,aj,Phase::Completed).result.as_deref(),Some("Remote publication acknowledged"));
         assert_eq!(fs::read(bm.received_directory(bj).unwrap().join("remote.txt")).unwrap(),content);
         relay.join().unwrap();
     }

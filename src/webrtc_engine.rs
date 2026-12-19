@@ -112,8 +112,26 @@ impl BinaryChannel for Channel{
         });
         if result.is_err(){self.failed.store(true,Ordering::Release);}result
     }
+    fn flush_binary(&mut self,until:Instant)->io::Result<()>{
+        self.runtime.block_on(async{
+            timeout(remaining(until)?,async{
+                loop{
+                    self.usable()?;
+                    if self.dc.buffered_amount().await==0{return Ok(());}
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }).await.map_err(|_|io::Error::from(io::ErrorKind::TimedOut))?
+        })
+    }
     fn receive_binary(&mut self,limit:usize,until:Instant)->io::Result<Option<Vec<u8>>>{
         loop{
+            if self.failed.load(Ordering::Acquire){return Err(io::ErrorKind::BrokenPipe.into());}
+            match self.rx.try_recv(){
+                Ok(packet) if packet.len()<=limit=>return Ok(Some(packet)),
+                Ok(_)=>return Err(invalid()),
+                Err(mpsc::error::TryRecvError::Disconnected)=>return Ok(None),
+                Err(mpsc::error::TryRecvError::Empty)=>{}
+            }
             self.usable()?;
             let left=remaining(until)?.min(Duration::from_millis(25));
             match self.runtime.block_on(timeout_on_runtime(&mut self.rx,left)){

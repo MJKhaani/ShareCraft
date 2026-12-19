@@ -270,7 +270,7 @@ impl Manager {
             let plan=transfer::SendPlan::build(&paths)?;
             j.progress(0,plan.request.validate()?);
             let mut s=outbound(address,&peer,"file_send_request",j.clone(),&k,&name)?;
-            send_files_session(&mut s,plan,&j)
+            send_files_session(&mut s,plan,&j,false)
         })
     }
     /// Dedicated authenticated signaling client, explicitly selected recipient.
@@ -296,7 +296,7 @@ impl Manager {
             let s=remote.session();
             verify_session(s,&j)?;
             negotiate_outbound(s,"file_send_request",&name)?;
-            send_files_session(s,plan,&j)
+            send_files_session(s,plan,&j,true)
         })
     }
     /// Caller explicitly authorizes the listed signaling invitation. The actual
@@ -307,7 +307,7 @@ impl Manager {
             let mut remote=crate::remote_session::accept(&mut client,&k,&invitation,servers,&j.remote_cancel)?;
             let s=remote.session();
             verify_session(s,&j)?;
-            incoming_session(s,&root,&j,&name)
+            incoming_session(s,&root,&j,&name,true)
         })
     }
 }
@@ -348,18 +348,27 @@ fn send_text_session<S:Read+Write>(s:&mut Session<S>,text:&str,j:&Job)->io::Resu
     if r["type"]!="ack"||r["data"]["ack"]!=true{return Err(denied());}
     j.progress(text.len() as u64,text.len() as u64);Ok("Text acknowledged".into())
 }
-fn send_files_session<S:Read+Write>(s:&mut Session<S>,plan:transfer::SendPlan,j:&Job)->io::Result<String>{
+fn send_files_session<S:Read+Write>(s:&mut Session<S>,plan:transfer::SendPlan,j:&Job,remote:bool)->io::Result<String>{
     j.check()?;j.phase(Phase::AwaitingPeer);s.send_json(&plan.offer())?;
     let r=s.receive_json()?;
     if r["type"]!="file_send_request_reply"||r["data"]["accept"]!=true||r["data"]["compression"]!="none"{return Err(denied());}
     j.check()?;j.phase(Phase::Transferring);plan.stream(s,|a,b|j.progress(a,b))?;
+    if remote{
+        let receipt=s.receive_json()?;
+        if receipt["type"]!="sharecraft_remote_published"||receipt["data"]["bytes"].as_u64()!=Some(plan.request.validate()?){
+            return Err(error("invalid remote publication receipt"));
+        }
+        s.send_json(&envelope("sharecraft_remote_receipt_ack",json!({})))?;
+        s.flush_transport()?;
+        return Ok("Remote publication acknowledged".into());
+    }
     Ok("Bytes sent; v2 has no final delivery receipt".into())
 }
 fn incoming(stream:TcpStream,root:&Path,j:Arc<Job>,key:&SigningKey,name:&str)->io::Result<String>{
     let mut s=authenticate(stream,j.clone(),key,None,false)?;
-    incoming_session(&mut s,root,&j,name)
+    incoming_session(&mut s,root,&j,name,false)
 }
-fn incoming_session<S:Read+Write>(s:&mut Session<S>,root:&Path,j:&Job,name:&str)->io::Result<String>{
+fn incoming_session<S:Read+Write>(s:&mut Session<S>,root:&Path,j:&Job,name:&str,remote:bool)->io::Result<String>{
     for _ in 0..16{
         j.check()?;
         let r=s.receive_json()?;
@@ -373,6 +382,7 @@ fn incoming_session<S:Read+Write>(s:&mut Session<S>,root:&Path,j:&Job,name:&str)
                     let _=s.send_json(&envelope("ack",json!({"ack":false})));return Err(e);
                 }
                 s.send_json(&envelope("ack",json!({"ack":true})))?;
+                if remote{s.flush_transport()?;}
                 j.progress(text.len() as u64,text.len() as u64);
                 return Ok(format!("Received text: {}",serde_json::to_string(text).unwrap()));
             }
@@ -387,6 +397,12 @@ fn incoming_session<S:Read+Write>(s:&mut Session<S>,root:&Path,j:&Job,name:&str)
                 j.check()?;
                 s.send_json(&transfer::reply(true))?;j.phase(Phase::Transferring);
                 let path=stage.receive(s,|a,b|j.progress(a,b))?;
+                if remote{
+                    s.send_json(&envelope("sharecraft_remote_published",json!({"bytes":total})))?;
+                    s.flush_transport()?;
+                    let ack=s.receive_json()?;
+                    if ack["type"]!="sharecraft_remote_receipt_ack"{return Err(error("invalid remote receipt acknowledgment"));}
+                }
                 j.state.lock().unwrap().received_directory=Some(path.clone());
                 return Ok(format!("Saved to {}",path.display()));
             }

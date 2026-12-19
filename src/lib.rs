@@ -190,6 +190,10 @@ impl<S: Read + Write> Session<S> {
             if flag == 1 { return Ok(data); }
         }
     }
+    pub fn flush_transport(&mut self)->io::Result<()> {
+        if self.failed{return Err(invalid("session closed after error"));}
+        let result=self.stream.flush();if result.is_err(){self.failed=true;}result
+    }
     pub fn send_json(&mut self, value: &Value) -> io::Result<()> {
         self.send(&serde_json::to_vec(value).map_err(io::Error::other)?)
     }

@@ -9,6 +9,7 @@ pub trait BinaryChannel{
     /// Return one complete binary message, or None on orderly closure.
     /// Implementations must bound the allocation before accepting a message.
     fn receive_binary(&mut self,limit:usize,until:Instant)->io::Result<Option<Vec<u8>>>;
+    fn flush_binary(&mut self,_until:Instant)->io::Result<()>{Ok(())}
 }
 pub struct Stream<C>{
     channel:C,
@@ -73,7 +74,11 @@ impl<C:BinaryChannel> Write for Stream<C>{
             Err(e)=>{self.failed=true;Err(e)}
         }
     }
-    fn flush(&mut self)->io::Result<()>{self.deadline().map(|_|())}
+    fn flush(&mut self)->io::Result<()>{
+        let deadline=self.deadline()?;
+        let result=self.channel.flush_binary(deadline);
+        if result.is_err(){self.failed=true;}result
+    }
 }
 #[cfg(test)]
 mod tests{
