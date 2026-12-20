@@ -1315,6 +1315,30 @@ impl Launch{
             let title=if status.pending>0{format!("ShareCraft — {} awaiting review",status.pending)}else if status.invitations>0{format!("ShareCraft — {} incoming invitations",status.invitations)}else{"ShareCraft".into()};
             window.set_window_title(&title);self.last_status=Some(status);
         }
+        // Notification callbacks only navigate, never approve or start a job.
+        for _ in 0..4{
+            let route=desktop.update(cx,|view,_|view.notifier.next_navigation());
+            let Some(route)=route else{break;};
+            let valid=desktop.update(cx,|view,cx|{
+                match route{
+                    notifications::Navigation::Review=>{
+                        if !view.rt.manager.snapshots().iter().any(|s|matches!(s.phase,Phase::Verify|Phase::AwaitingApproval)){return false;}
+                        view.page=Page::Transfers;view.transfer_filter=TransferFilter::Pending;
+                    }
+                    notifications::Navigation::Devices=>{
+                        #[cfg(feature="remote-connectivity")]
+                        {if view.remote_controller.invitations.is_empty(){return false;}}
+                        #[cfg(not(feature="remote-connectivity"))]
+                        {return false;}
+                        #[cfg(feature="remote-connectivity")]
+                        {view.page=Page::Devices;}
+                    }
+                    notifications::Navigation::Transfers=>{view.page=Page::Transfers;view.transfer_filter=TransferFilter::All;}
+                }
+                cx.notify();true
+            });
+            if valid{cx.activate(true);window.activate_window();}
+        }
         if let Some(tray)=self.tray.as_mut(){
             tray.update(status);
             for _ in 0..8{

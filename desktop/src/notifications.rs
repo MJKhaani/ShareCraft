@@ -1,6 +1,6 @@
 //! Opt-in, bounded notification delivery. Never pass peer data to the OS.
 use sharecraft::{diagnostics::{self,Event},manager::Phase};
-use std::{sync::{Arc,atomic::{AtomicU8,AtomicU64,Ordering},mpsc::{self,SyncSender}},thread,time::{Duration,Instant}};
+use std::{sync::{Arc,atomic::{AtomicBool,AtomicU8,AtomicU64,Ordering},mpsc::{self,Receiver,SyncSender}},thread,time::{Duration,Instant}};
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum Notice{Review,Invitation,Finished,Test}
@@ -24,7 +24,19 @@ fn notice_for(phase:Phase)->Option<Notice>{
 // The generation is odd only while enabled. Disabling invalidates queued work,
 // including work queued before a later re-enable. An OS call already in progress
 // cannot be recalled.
+#[derive(Clone,Copy)]
 struct Request{notice:Notice,generation:u64,epoch:u64}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Navigation{Review,Devices,Transfers}
+fn navigation(notice:Notice,action:&str)->Option<Navigation>{
+    if !matches!(action,"default"|"open"){return None;}
+    match notice{Notice::Review=>Some(Navigation::Review),Notice::Invitation=>Some(Navigation::Devices),Notice::Finished=>Some(Navigation::Transfers),Notice::Test=>None}
+}
+fn valid_action(request:&Request,generation:&AtomicU64,review:&AtomicU64,invitation:&AtomicU64)->bool{
+    request.generation%2==1&&generation.load(Ordering::Acquire)==request.generation&&current_notice(request,review,invitation)
+}
+struct WaitSlot(Arc<AtomicBool>);
+impl Drop for WaitSlot{fn drop(&mut self){self.0.store(false,Ordering::Release);}}
 fn current_notice(request:&Request,review:&AtomicU64,invitation:&AtomicU64)->bool{
     match request.notice{
         Notice::Review=>request.epoch==review.load(Ordering::Acquire),
@@ -33,6 +45,7 @@ fn current_notice(request:&Request,review:&AtomicU64,invitation:&AtomicU64)->boo
     }
 }
 pub struct Notifier{
+    actions:Receiver<(Request,Navigation)>,
     tx:Option<SyncSender<Request>>,generation:Arc<AtomicU64>,status:Arc<AtomicU8>,
     review:bool,invitation:bool,finished:bool,next:Instant,
     review_epoch:Arc<AtomicU64>,invitation_epoch:Arc<AtomicU64>,review_live:bool,invitation_live:bool,
@@ -40,6 +53,8 @@ pub struct Notifier{
 impl Notifier{
     pub fn new(enabled:bool)->Self{
         let (tx,rx)=mpsc::sync_channel::<Request>(1);
+        let (action_tx,actions)=mpsc::sync_channel(4);
+        let waiting=Arc::new(AtomicBool::new(false));
         let generation=Arc::new(AtomicU64::new(u64::from(enabled)));
         let status=Arc::new(AtomicU8::new(0));
         let worker_generation=generation.clone();let worker_status=status.clone();
@@ -49,13 +64,33 @@ impl Notifier{
             while let Ok(request)=rx.recv(){
                 if request.generation%2!=1||worker_generation.load(Ordering::Acquire)!=request.generation{continue;}
                 if !current_notice(&request,&worker_review,&worker_invitation){continue;}
-                let success=show(request.notice).is_ok();
+                // At most one OS action waiter. A desktop that never closes
+                // its notification cannot starve passive notification delivery.
+                let interactive=request.notice!=Notice::Test&&waiting.compare_exchange(false,true,Ordering::AcqRel,Ordering::Acquire).is_ok();
+                let slot=interactive.then(||WaitSlot(waiting.clone()));
+                let success=match show(request.notice,interactive){
+                    Ok(handle)=>{
+                        if let Some(slot)=slot{
+                            let tx=action_tx.clone();let generation=worker_generation.clone();let review=worker_review.clone();let invitation=worker_invitation.clone();
+                            let _=thread::Builder::new().name("notification-action".into()).spawn(move||{
+                                let _slot=slot;
+                                handle.wait_for_action(move|action|{
+                                    if valid_action(&request,&generation,&review,&invitation){
+                                        if let Some(route)=navigation(request.notice,action){let _=tx.try_send((request,route));}
+                                    }
+                                });
+                            });
+                        }
+                        true
+                    }
+                    Err(_)=>false
+                };
                 worker_status.store(if success{1}else{2},Ordering::Release);
                 diagnostics::record(if success{Event::NotificationSubmitted}else{Event::NotificationFailed});
             }
         });
         let tx=if worker.is_ok(){Some(tx)}else{status.store(3,Ordering::Release);None};
-        Self{tx,generation,status,review:false,invitation:false,finished:false,next:Instant::now(),review_epoch,invitation_epoch,review_live:false,invitation_live:false}
+        Self{actions,tx,generation,status,review:false,invitation:false,finished:false,next:Instant::now(),review_epoch,invitation_epoch,review_live:false,invitation_live:false}
     }
     pub fn set_enabled(&mut self,enabled:bool){
         let current=self.generation.load(Ordering::Acquire);
@@ -87,6 +122,13 @@ impl Notifier{
             if self.enqueue(Notice::Invitation){self.invitation=false;}
         }else if self.finished&&self.enqueue(Notice::Finished){self.finished=false;}
     }
+    pub fn next_navigation(&self)->Option<Navigation>{
+        for _ in 0..4{
+            let (request,route)=self.actions.try_recv().ok()?;
+            if valid_action(&request,&self.generation,&self.review_epoch,&self.invitation_epoch){return Some(route);}
+        }
+        None
+    }
     pub fn test(&mut self)->bool{self.enqueue(Notice::Test)}
     pub fn label(&self)->&'static str{
         if self.generation.load(Ordering::Acquire)%2==0{return "Notifications disabled";}
@@ -116,10 +158,11 @@ fn packaged_app_id()->std::io::Result<String>{
     if result!=0||len==0||len as usize>buffer.len()||buffer[len as usize-1]!=0{return Err(std::io::Error::other("Windows app identity unavailable"));}
     String::from_utf16(&buffer[..len as usize-1]).map_err(std::io::Error::other)
 }
-fn show(notice:Notice)->std::io::Result<()>{
+fn show(notice:Notice,interactive:bool)->std::io::Result<notify_rust::NotificationHandle>{
     let (summary,body)=notice.text();
     let mut notification=notify_rust::Notification::new();
     notification.summary(summary).body(body);
+    if interactive{notification.action("default","Open ShareCraft").action("open","Open ShareCraft");}
     #[cfg(windows)]{notification.app_id(&packaged_app_id()?);}
     #[cfg(target_os="macos")]{
         // The bundled application owns this identifier; no Terminal/Finder fallback.
@@ -130,7 +173,7 @@ fn show(notice:Notice)->std::io::Result<()>{
         notify_rust::set_application("com.sharecraft.desktop").map_err(|_|std::io::Error::other("macOS notification identity unavailable"))?;
     }
     #[cfg(all(unix,not(target_os="macos")))]{notification.appname("ShareCraft");}
-    notification.show().map(|_|()).map_err(|_|std::io::Error::other("native notification submission failed"))
+    notification.show().map_err(|_|std::io::Error::other("native notification submission failed"))
 }
 #[cfg(test)]
 mod tests{
@@ -163,6 +206,21 @@ mod tests{
         let request=Request{notice:Notice::Invitation,generation:1,epoch:n.invitation_epoch.load(Ordering::Acquire)};
         n.clear_invitation();n.observe_invitation();
         assert!(!current_notice(&request,&n.review_epoch,&n.invitation_epoch));
+    }
+    #[test]fn navigation_only_accepts_open_and_current_generation(){
+        assert_eq!(navigation(Notice::Review,"open"),Some(Navigation::Review));
+        assert_eq!(navigation(Notice::Invitation,"default"),Some(Navigation::Devices));
+        assert_eq!(navigation(Notice::Finished,"open"),Some(Navigation::Transfers));
+        assert_eq!(navigation(Notice::Review,"__closed"),None);
+        assert_eq!(navigation(Notice::Review,"approve"),None);
+        assert_eq!(navigation(Notice::Test,"open"),None);
+        let generation=AtomicU64::new(1);let review=AtomicU64::new(0);let invitation=AtomicU64::new(0);
+        let request=Request{notice:Notice::Review,generation:1,epoch:0};
+        assert!(valid_action(&request,&generation,&review,&invitation));
+        review.store(1,Ordering::Release);assert!(!valid_action(&request,&generation,&review,&invitation));
+        review.store(0,Ordering::Release);generation.store(3,Ordering::Release);
+        assert!(!valid_action(&request,&generation,&review,&invitation));
+        let waiting=Arc::new(AtomicBool::new(true));drop(WaitSlot(waiting.clone()));assert!(!waiting.load(Ordering::Acquire));
     }
     #[test]fn messages_are_fixed_and_generic(){
         assert_eq!(Notice::Review.text().1,"Open ShareCraft to review a pending transfer.");
