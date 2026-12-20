@@ -88,6 +88,19 @@ jobs:
           else
             python3 scripts/package_desktop.py --target "$TARGET" --binary "$binary"
           fi
+      - name: Build and verify macOS disk image preview
+        if: runner.os == 'macOS' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.name }}
+        run: |
+          bash scripts/package_macos_dmg.sh "desktop-dist/sharecraft-desktop-$TARGET.zip" "dmg-dist/sharecraft-desktop-$TARGET.dmg"
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'macOS' && github.ref == 'refs/heads/main'
+        with:
+          name: dmg-preview-${{ matrix.name }}
+          path: dmg-dist/*.dmg
+          if-no-files-found: error
       - name: Build Debian native package preview
         if: runner.os == 'Linux' && github.ref == 'refs/heads/main'
         run: |

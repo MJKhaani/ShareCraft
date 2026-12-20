@@ -284,3 +284,7 @@
 
 ## Milestone 60 — Debian package installation acceptance
 - Milestone 59 standard CI 50598760018 queued and remote preview 50598760060 running at inspection. Added a disposable Ubuntu runner acceptance check using actual apt installation and removal, package version checks, exact installed binary comparison, desktop launcher validation, native headless version invocation and removal of package-owned files. Refuses a pre-existing installed copy; isolated profile sentinel checks that the test profile survives removal. Preview upload now follows this acceptance step. No graphical runtime or upgrade validation yet. Native packages estimate 51%; canonical SVG synchronized. CI pending.
+
+## Milestone 61 — macOS disk image preview
+- Milestone 60 standard CI 50598864423 and remote preview 50598864399 queued at inspection; milestone 59 standard CI was superseded by the newer push, remote preview still running.
+- Added native read-only compressed macOS DMG generation from the existing app ZIP, with Applications link, disk image verification, read-only mount, byte comparison of executable and bundle assets, headless version smoke and clean detach before atomic publication. Main CI produces separate Intel and Apple silicon preview artifacts. No signing, notarization, Finder drag-install verification or change to the twelve tagged release artifacts. Native packages estimate 56%; SVG synchronized. Native CI pending.
