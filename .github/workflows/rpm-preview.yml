@@ -8,6 +8,7 @@ on:
       - 'Cargo.*'
       - 'packaging/rpm/**'
       - 'scripts/package_rpm.sh'
+      - 'scripts/test_rpm_upgrade.sh'
       - 'scripts/package_desktop.py'
       - 'resources/logo.png'
       - '.github/workflows/rpm-preview.yml'
@@ -32,20 +33,14 @@ jobs:
           cargo build --release --manifest-path desktop/Cargo.toml
       - name: Build and validate RPM
         run: bash scripts/package_rpm.sh desktop/target/release/sharecraft-desktop rpm-dist
-      - name: Install and remove package
+      - name: Exercise RPM install, upgrade and removal
         shell: bash
         run: |
           set -euo pipefail
-          ! rpm -q sharecraft-desktop
-          dnf install -y ./rpm-dist/*.rpm
-          rpm -q sharecraft-desktop
-          cmp /usr/bin/sharecraft-desktop desktop/target/release/sharecraft-desktop
-          profile="$(mktemp -d)"
-          trap 'rm -rf -- "$profile"' EXIT
-          HOME="$profile" XDG_CONFIG_HOME="$profile/config" /usr/bin/sharecraft-desktop --version
-          dnf remove -y --noautoremove sharecraft-desktop
-          test ! -e /usr/bin/sharecraft-desktop
-          test ! -e /usr/share/applications/sharecraft.desktop
+          fixture_dir="$(mktemp -d)"
+          trap 'rm -rf -- "$fixture_dir"' EXIT
+          bash scripts/package_rpm.sh desktop/target/release/sharecraft-desktop "$fixture_dir" --upgrade-fixture
+          bash scripts/test_rpm_upgrade.sh rpm-dist/*.rpm "$fixture_dir"/*.rpm
       - uses: actions/upload-artifact@v4
         with:
           name: fedora-x86_64-rpm-preview

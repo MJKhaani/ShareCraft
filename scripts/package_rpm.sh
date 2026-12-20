@@ -1,8 +1,8 @@
 #!/bin/bash
 # Build on a native RPM-based x86_64 host, never from an Ubuntu binary.
 set -euo pipefail
-if [[ $# != 2 || ! -f "$1" ]]; then
-    echo "Usage: package_rpm.sh NATIVE_BINARY OUTPUT_DIRECTORY" >&2
+if [[ $# -lt 2 || $# -gt 3 || ! -f "$1" || ( $# == 3 && "$3" != "--upgrade-fixture" ) ]]; then
+    echo "Usage: package_rpm.sh NATIVE_BINARY OUTPUT_DIRECTORY [--upgrade-fixture]" >&2
     exit 2
 fi
 test "$(uname -m)" = x86_64
@@ -17,12 +17,19 @@ install -m 0755 "$1" "$work/SOURCES/sharecraft-desktop"
 install -m 0644 "$repo/resources/logo.png" "$work/SOURCES/sharecraft.png"
 PYTHONPATH="$repo/scripts" python3 -c 'from package_desktop import DESKTOP_ENTRY; print(DESKTOP_ENTRY, end="")' > "$work/SOURCES/sharecraft.desktop"
 desktop-file-validate "$work/SOURCES/sharecraft.desktop"
-rpmbuild -bb --define "_topdir $work" "$repo/packaging/rpm/sharecraft.spec"
+build_options=(--define "_topdir $work")
+if [[ $# == 3 ]]; then
+    build_options+=(--define "sharecraft_upgrade_fixture 1")
+fi
+rpmbuild -bb "${build_options[@]}" "$repo/packaging/rpm/sharecraft.spec"
 shopt -s nullglob
 packages=("$work"/RPMS/x86_64/*.rpm)
 test "${#packages[@]}" = 1
 candidate="${packages[0]}"
 test "$(rpm -qp --qf '%{NAME} %{ARCH}' "$candidate")" = "sharecraft-desktop x86_64"
+if [[ $# == 3 ]]; then
+    test "$(rpm -qp --qf '%{VERSION}' "$candidate")" = "0.0.0"
+fi
 rpm -qp --requires "$candidate"
 rpm -qpl "$candidate"
 mkdir "$work/extracted"

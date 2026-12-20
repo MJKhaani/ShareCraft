@@ -1,5 +1,10 @@
 Name: sharecraft-desktop
+%if 0%{?sharecraft_upgrade_fixture}
+# Synthetic lower version for disposable package-manager upgrade tests only.
+Version: 0.0.0
+%else
 Version: 0.1.0
+%endif
 Release: 0.alpha.0%{?dist}
 Summary: Private local file and text sharing
 License: LicenseRef-ShareCraft-Unfinalized
