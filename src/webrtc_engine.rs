@@ -23,9 +23,10 @@ impl Peer{
     }
     pub(crate) async fn with_policy(servers:Vec<RTCIceServer>,policy:RTCIceTransportPolicy)->io::Result<Self>{
         if servers.len()>8||servers.iter().any(|s|s.urls.len()>8||s.urls.iter().any(|u|u.len()>1024)){return Err(invalid());}
+        let relay_only=policy==RTCIceTransportPolicy::Relay;
         let api=APIBuilder::new().build();
         let pc=api.new_peer_connection(RTCConfiguration{ice_servers:servers,ice_transport_policy:policy,..Default::default()}).await.map_err(error)?;
-        Ok(Self{pc:Arc::new(pc),relay_only:policy==RTCIceTransportPolicy::Relay})
+        Ok(Self{pc:Arc::new(pc),relay_only})
     }
     pub async fn create_channel(&self)->io::Result<Channel>{
         let dc=self.pc.create_data_channel(LABEL,Some(RTCDataChannelInit{ordered:Some(true),..Default::default()})).await.map_err(error)?;

@@ -6,6 +6,7 @@ use std::{io,net::SocketAddr,path::PathBuf};
 pub struct RemoteConfig{
     pub enabled:bool,
     pub connect_on_startup:bool,
+    pub relay_only:bool,
     pub endpoint:Option<SocketAddr>,
     pub server_name:String,
     pub ca_certificate:Option<PathBuf>,
@@ -15,7 +16,7 @@ pub struct RemoteConfig{
 fn invalid()->io::Error{io::Error::new(io::ErrorKind::InvalidInput,"invalid remote connectivity configuration")}
 impl RemoteConfig{
     pub fn validate(&self)->io::Result<()>{
-        if self.connect_on_startup&&!self.enabled{return Err(invalid());}
+        if (self.connect_on_startup||self.relay_only)&&!self.enabled{return Err(invalid());}
         if self.endpoint.is_some_and(|a|!crate::state::endpoint_ok(a)){return Err(invalid());}
         if self.server_name.len()>253||self.server_name.bytes().any(|b|!(b.is_ascii_alphanumeric()||b==b'.'||b==b'-'||b==b':')){return Err(invalid());}
         if self.ca_certificate.as_ref().is_some_and(|p|!p.is_absolute()||p.as_os_str().len()>4096){return Err(invalid());}
@@ -27,9 +28,10 @@ impl RemoteConfig{
         if self.enabled&&(self.endpoint.is_none()||self.server_name.is_empty()){return Err(invalid());}
         Ok(())
     }
+    /// Relay-only mode requires explicit credential loading and manual connection.
     /// Whether a desktop may schedule a connection after identity unlock.
     /// Loading or validating settings never performs network I/O.
-    pub fn startup_allowed(&self)->bool{self.enabled&&self.connect_on_startup&&self.validate().is_ok()}
+    pub fn startup_allowed(&self)->bool{self.enabled&&self.connect_on_startup&&!self.relay_only&&self.validate().is_ok()}
     /// Caller-initiated connection only, TLS mandatory. Never falls back to plaintext.
     #[cfg(feature="signaling-tls")]
     pub fn connect(&self,key:&k256::ecdsa::SigningKey)->io::Result<crate::signaling_client::Client>{
@@ -101,6 +103,14 @@ mod tests{
         c.endpoint=Some("127.0.0.1:52639".parse().unwrap());c.server_name="localhost".into();
         assert!(c.startup_allowed());
         c.connect_on_startup=false;assert!(c.validate().is_ok());assert!(!c.startup_allowed());
+    }
+    #[test]fn relay_only_is_opt_in_and_requires_manual_start(){
+        let mut c:RemoteConfig=serde_json::from_str("{}").unwrap();
+        assert!(!c.relay_only);c.relay_only=true;assert!(c.validate().is_err());
+        c.enabled=true;c.endpoint=Some("127.0.0.1:52639".parse().unwrap());c.server_name="localhost".into();c.connect_on_startup=true;
+        assert!(c.validate().is_ok());assert!(!c.startup_allowed());
+        let restored:RemoteConfig=serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert!(restored.relay_only);assert!(!restored.startup_allowed());
     }
     #[test]fn rejects_invalid_endpoints_and_paths(){
         let mut c=RemoteConfig::default();c.endpoint=Some("0.0.0.0:52639".parse().unwrap());assert!(c.validate().is_err());

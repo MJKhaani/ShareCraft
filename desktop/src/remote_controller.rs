@@ -7,6 +7,7 @@ fn configured_ice(config:&RemoteConfig,secret:Option<&TurnSecret>)->io::Result<V
     if let Some(secret)=secret{return secret.ice(config);}
     match TurnSecret::from_environment(config)?{
         Some(secret)=>secret.ice(config),
+        None if config.relay_only=>Err(io::Error::new(io::ErrorKind::InvalidInput,"relay-only mode requires TURN credentials")),
         None=>config.ice_servers(),
     }
 }
@@ -35,6 +36,9 @@ impl Controller{
         if self.running(){return Err(io::Error::other("disconnect first"));}
         config.validate()?;
         if !config.enabled{return Err(io::ErrorKind::PermissionDenied.into());}
+        // Validate credentials before starting a worker or opening signaling.
+        drop(configured_ice(&config,turn.as_deref())?);
+        let manager=manager.with_relay_only(config.relay_only);
         let (commands,rx)=mpsc::sync_channel(1);
         let (tx,events)=mpsc::sync_channel(8);
         let stop=Arc::new(AtomicBool::new(false));let flag=stop.clone();
