@@ -2,6 +2,9 @@
 use std::{collections::VecDeque,ops::Range};
 use unicode_segmentation::UnicodeSegmentation;
 const HISTORY_LIMIT:usize=32;
+#[cfg(test)]
+#[path="ime_bridge.rs"]
+mod ime_bridge;
 #[derive(Clone,Default)]
 struct Snapshot{value:String,anchor:usize,cursor:usize}
 #[derive(Default)]
@@ -136,6 +139,21 @@ impl Editor{
         let start=self.current.cursor;
         let end=self.text().grapheme_indices(true).map(|(i,_)|i).find(|i|*i>start).unwrap_or(self.len());
         self.remove(start..end);
+    }
+    #[cfg(test)]
+    fn grapheme_range(&self,range:&Range<usize>)->bool{
+        range.start<=range.end&&range.end<=self.len()&&floor_boundary(self.text(),range.start)==range.start&&floor_boundary(self.text(),range.end)==range.end
+    }
+    #[cfg(test)]
+    fn replace_bytes(&mut self,range:Range<usize>,input:&str,limit:usize,multiline:bool)->Result<(),&'static str>{
+        if !self.grapheme_range(&range){return Err("Invalid grapheme replacement range.");}
+        if range.is_empty()&&input.is_empty(){return Ok(());}
+        let (anchor,cursor)=(self.current.anchor,self.current.cursor);
+        self.current.anchor=range.start;self.current.cursor=range.end;
+        let result=self.insert(input,limit,multiline);
+        if result.is_err(){self.current.anchor=anchor;self.current.cursor=cursor;}
+        else if let Some(previous)=self.undo.back_mut(){previous.anchor=anchor;previous.cursor=cursor;}
+        result
     }
     pub fn insert(&mut self,input:&str,limit:usize,multiline:bool)->Result<(),&'static str>{
         if input.len()>limit.saturating_mul(2){return Err("Text exceeds field size limit.");}
