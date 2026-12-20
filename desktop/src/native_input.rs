@@ -1,6 +1,6 @@
 //! Native GPUI 0.2.2 text input for nonsecret message fields.
 use super::{Desktop,Page};
-use crate::text_edit::{Editor,ime_bridge::{Composition,byte_range,utf16_range}};
+use crate::text_edit::{Editor,ime_bridge::{Composition,adjusted_read_range,byte_range,utf16_range}};
 use gpui::{Bounds,Context,EntityInputHandler,Pixels,Point,UTF16Selection,Window};
 use std::ops::Range;
 #[derive(Default)]
@@ -10,8 +10,7 @@ impl State{
     pub fn cancel(&mut self){self.owner=None;self.composition.cancel();}
     pub fn display(&self,which:u8,editor:&Editor)->Option<String>{
         if !self.active(which){return None;}
-        let (text,marked,_)=self.composition.preview(editor)?;
-        Some(format!("{}⟦{}⟧{}",&text[..marked.start],&text[marked.clone()],&text[marked.end..]))
+        self.composition.display(editor)
     }
 }
 impl Desktop{
@@ -43,7 +42,7 @@ impl Desktop{
 impl EntityInputHandler for Desktop{
     fn text_for_range(&mut self,range:Range<usize>,adjusted:&mut Option<Range<usize>>,window:&mut Window,_:&mut Context<Self>)->Option<String>{
         let (text,_,_,_)=self.input_snapshot(self.input_owner_for_render(window)?);
-        let bytes=byte_range(&text,range.clone())?;*adjusted=Some(range);Some(text[bytes].to_owned())
+        let (bytes,actual)=adjusted_read_range(&text,range)?;*adjusted=Some(actual);Some(text[bytes].to_owned())
     }
     fn selected_text_range(&mut self,_:bool,window:&mut Window,_:&mut Context<Self>)->Option<UTF16Selection>{
         let (text,_,selection,reversed)=self.input_snapshot(self.input_owner_for_render(window)?);
