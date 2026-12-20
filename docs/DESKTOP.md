@@ -107,3 +107,5 @@ Linux CI opens two isolated startup windows and runs a separate two-profile test
 Remove only the disposable profiles and certificates you created after stopping the clients and relay.
 
 Windows MSIX builds validate the version before packaging and publish the output only after successful SDK packaging and, when requested, signing and verification. The previous artifact is preserved on those failures. Installer manifest parsing disallows DTDs and external XML resolution. Windows still enforces package signature and publisher trust during installation.
+
+Portable desktop ZIP and TAR.GZ archives are built in a temporary output-volume directory, validated, and atomically replaced. Validation failure leaves an existing archive untouched. Optional ICNS and MSIX inputs are accepted only for their matching platform. These are build-time safeguards, not installer or signature verification.

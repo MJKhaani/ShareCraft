@@ -3,6 +3,7 @@ from pathlib import Path
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 import xml.etree.ElementTree as ET
 from package_desktop import package, TARGETS
@@ -60,6 +61,39 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(len(tasks), 1)
         self.assertEqual(tasks[0].attrib["TaskId"], "ShareCraftLogin")
         self.assertEqual(tasks[0].attrib["Enabled"], "false")
+    def test_failed_archive_validation_preserves_previous_package(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            binary = root / "binary"
+            binary.write_bytes(b"original")
+            logo = root / "logo.png"
+            logo.write_bytes(b"logo")
+            dist = root / "dist"
+            out = package("windows-x86_64", binary, logo, dist, "0.1.0")
+            previous = out.read_bytes()
+            binary.write_bytes(b"replacement")
+            with patch.object(zipfile.ZipFile, "testzip", return_value="bad-entry"):
+                with self.assertRaises(RuntimeError):
+                    package("windows-x86_64", binary, logo, dist, "0.1.1")
+            self.assertEqual(out.read_bytes(), previous)
+            self.assertEqual(list(dist.iterdir()), [out])
+            package("windows-x86_64", binary, logo, dist, "0.1.1")
+            with zipfile.ZipFile(out) as archive:
+                self.assertEqual(archive.read("ShareCraft/sharecraft-desktop.exe"), b"replacement")
+
+    def test_invalid_package_inputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            binary = root / "binary"
+            binary.write_bytes(b"fixture")
+            for version in ("", ".", "1..2", "1.2.3.4", "1-alpha"):
+                with self.subTest(version=version), self.assertRaises(ValueError):
+                    package("linux-x86_64", binary, binary, root / "dist", version)
+            with self.assertRaises(ValueError):
+                package("linux-x86_64", binary, binary, root / "dist", "1.0", msix=binary)
+            with self.assertRaises(ValueError):
+                package("windows-x86_64", binary, binary, root / "dist", "1.0", icon=binary)
+
     def test_missing_binary_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

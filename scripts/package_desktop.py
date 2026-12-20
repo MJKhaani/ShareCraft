@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Build portable desktop distributions from the already-built native executable."""
 import argparse
+import os
+import re
 import stat
 import plistlib
 from pathlib import Path
@@ -26,12 +28,17 @@ def archive_mode(path, executable):
 def package(target, binary, logo, output, version, icon=None, msix=None):
     if target not in TARGETS or not binary.is_file() or not logo.is_file():
         raise ValueError("missing native binary/logo or unsupported target")
-    if not version or any(c not in "0123456789." for c in version):
-        raise ValueError("bundle version must be numeric")
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){0,2}", version):
+        raise ValueError("bundle version must have one to three numeric components")
+    if msix is not None and (target != "windows-x86_64" or not msix.is_file()):
+        raise ValueError("MSIX requires a Windows target and an existing file")
+    if icon is not None and (not target.startswith("macos-") or not icon.is_file()):
+        raise ValueError("ICNS requires a macOS target and an existing file")
     output.mkdir(parents=True, exist_ok=True)
     name = "sharecraft-desktop-" + target
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory(prefix=".sharecraft-package-", dir=output) as staging:
         root = Path(tmp)
+        staged = Path(staging)
         if target.startswith("macos-"):
             contents = root / "ShareCraft.app" / "Contents"
             executable = contents / "MacOS" / "sharecraft-desktop"
@@ -88,7 +95,8 @@ def package(target, binary, logo, output, version, icon=None, msix=None):
         executable.chmod(0o755)
         if target.startswith(("windows-", "macos-")):
             result = output / (name + ".zip")
-            with zipfile.ZipFile(result, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+            candidate = staged / result.name
+            with zipfile.ZipFile(candidate, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
                 for path in sorted(root.rglob("*")):
                     if path.is_file():
                         # Explicit Unix metadata even when testing on a Windows filesystem.
@@ -99,20 +107,29 @@ def package(target, binary, logo, output, version, icon=None, msix=None):
                         info.compress_type = zipfile.ZIP_DEFLATED
                         with path.open("rb") as source, archive.open(info, "w", force_zip64=True) as dest:
                             shutil.copyfileobj(source, dest)
-            with zipfile.ZipFile(result) as archive:
+            with zipfile.ZipFile(candidate) as archive:
                 if archive.testzip() is not None or executable.relative_to(root).as_posix() not in archive.namelist():
                     raise RuntimeError("invalid ZIP package")
         else:
             result = output / (name + ".tar.gz")
-            with tarfile.open(result, "w:gz") as archive:
+            candidate = staged / result.name
+            with tarfile.open(candidate, "w:gz") as archive:
                 def normalize_mode(info):
                     info.mode = 0o755 if info.isdir() or info.name == "ShareCraft/sharecraft-desktop" else 0o644
                     return info
                 archive.add(root / "ShareCraft", arcname="ShareCraft", filter=normalize_mode)
-            with tarfile.open(result) as archive:
+            with tarfile.open(candidate) as archive:
                 member = archive.getmember("ShareCraft/sharecraft-desktop")
                 if not member.isfile() or not member.mode & 0o111:
                     raise RuntimeError("native executable missing or not executable")
+                # Read each regular file fully so a truncated compressed archive
+                # cannot pass validation just because its headers are readable.
+                for member in archive:
+                    if member.isfile():
+                        with archive.extractfile(member) as source:
+                            while source.read(1024 * 1024):
+                                pass
+        os.replace(candidate, result)
         return result
 
 def main():
