@@ -90,6 +90,11 @@ jobs:
           else
             python3 scripts/package_desktop.py --target "$TARGET" --binary "$binary"
           fi
+      - name: Validate native selection rejection
+        if: runner.os == 'macOS'
+        run: |
+          bash scripts/test_native_selection.sh desktop/target/release/sharecraft-desktop
+          sh -n macos/finder-quick-action.sh
       - name: Build and verify macOS disk image preview
         if: runner.os == 'macOS' && github.ref == 'refs/heads/main'
         shell: bash

@@ -1218,12 +1218,10 @@ impl Launch{
                 cx.notify();
             });
         }else{
-            let mut next=self.initial_paths.clone();
-            for path in paths{
-                if !next.contains(&path){next.push(path);}
-                if next.len()>1024{self.notice="Forwarded selection exceeds 1024 paths; previous selection preserved.".into();cx.notify();return;}
+            match native_open::merge_paths(&self.initial_paths,paths){
+                Ok(next)=>self.initial_paths=next,
+                Err(message)=>{self.notice=message.into();cx.notify();return;}
             }
-            self.initial_paths=next;
             self.notice=format!("{} launch item(s) staged for review after identity unlock.",self.initial_paths.len());
         }
         cx.notify();
@@ -1514,7 +1512,12 @@ fn main(){
         if let Err(e)=integration::cli(&args[1..]){eprintln!("ShareCraft integration: {e}");std::process::exit(2);}
         return;
     }
-    let paths=if args.first().is_some_and(|arg|arg=="--nautilus-selection"){
+    let paths=if args.first().is_some_and(|arg|arg=="--native-selection"){
+        match native_open::service_paths(args[1..].to_vec()){
+            Ok(paths)=>paths,
+            Err(e)=>{eprintln!("ShareCraft native selection: {e}");std::process::exit(2);}
+        }
+    }else if args.first().is_some_and(|arg|arg=="--nautilus-selection"){
         match std::env::var("NAUTILUS_SCRIPT_CURRENT_URI").map_err(std::io::Error::other)
             .and_then(|uri|nautilus::resolve(&uri,args[1..].to_vec())){
             Ok(paths)=>paths,
@@ -1522,7 +1525,7 @@ fn main(){
         }
     }else{
         match launch_args::parse(args,std::env::current_dir()){
-            Ok(launch_args::Action::Help)=>{println!("ShareCraft Desktop\nUsage: sharecraft-desktop [--] [PATH ...]\n  --integration status | enable KIND | disable KIND\nPaths are staged for review; never sent automatically.");return;}
+            Ok(launch_args::Action::Help)=>{println!("ShareCraft Desktop\nUsage: sharecraft-desktop [--] [PATH ...]\n  --integration status | enable KIND | disable KIND\n  --native-selection ABSOLUTE_PATH ...\nPaths are staged for review; never sent automatically.");return;}
             Ok(launch_args::Action::Version)=>{println!("sharecraft-desktop {}",env!("CARGO_PKG_VERSION"));return;}
             Ok(launch_args::Action::Open(paths))=>paths,
             Err(e)=>{eprintln!("ShareCraft Desktop: {e}");std::process::exit(2);}
