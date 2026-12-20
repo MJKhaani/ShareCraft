@@ -43,6 +43,7 @@ jobs:
           cargo test --features webrtc-engine --lib webrtc_engine::tests::encrypted_session_over_real_webrtc
           cargo test --features webrtc-engine --bin sharecraft-signaling signaling_to_webrtc_encrypted_session
           cargo test --features webrtc-engine --bin sharecraft-signaling managed_webrtc_file_approval
+          cargo test --features webrtc-engine --bin sharecraft-signaling managed_webrtc_text_approval
       - run: cargo build --release
       - shell: bash
         run: |

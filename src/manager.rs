@@ -388,7 +388,11 @@ fn incoming_session<S:Read+Write>(s:&mut Session<S>,root:&Path,j:&Job,name:&str,
                     return Err(e);
                 }
                 s.send_json(&envelope("ack",json!({"ack":true})))?;
-                if remote{s.flush_transport()?;}
+                // The approved text is already available locally and the
+                // acknowledgement has been queued. The sender can read it
+                // and close before the adapter finishes draining the channel.
+                // A late flush error must not hide that received text.
+                if remote{let _=s.flush_transport();}
                 j.progress(text.len() as u64,text.len() as u64);
                 return Ok(format!("Received text: {}",serde_json::to_string(text).unwrap()));
             }

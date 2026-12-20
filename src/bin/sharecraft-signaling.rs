@@ -309,7 +309,11 @@ mod tests{
         drop(remote);drop(sender);relay.join().unwrap();
     }
     #[cfg(feature="webrtc-engine")]
-    #[test]fn managed_webrtc_file_approval(){
+    #[test]fn managed_webrtc_file_approval(){managed_webrtc_approval(false);}
+    #[cfg(feature="webrtc-engine")]
+    #[test]fn managed_webrtc_text_approval(){managed_webrtc_approval(true);}
+    #[cfg(feature="webrtc-engine")]
+    fn managed_webrtc_approval(text:bool){
         use sharecraft::manager::{Manager,Phase,Snapshot};
         fn wait(m:&Manager,id:u64,phase:Phase)->Snapshot{
             let until=Instant::now()+Duration::from_secs(120);
@@ -332,7 +336,10 @@ mod tests{
         let am=Manager::new(a,"a".into()).unwrap();let bm=Manager::new(b,"b".into()).unwrap();
         let source=tempfile::tempdir().unwrap();let root=tempfile::tempdir().unwrap();
         let file=source.path().join("remote.txt");let content=vec![17u8;65536];fs::write(&file,&content).unwrap();
-        let aj=am.send_remote_files(sender,bid,vec![file],vec![]).unwrap();
+        let message="Independent remote text: café\nLine two";
+        let aj=if text{
+            am.send_remote_text(sender,bid,message.into(),vec![]).unwrap()
+        }else{am.send_remote_files(sender,bid,vec![file],vec![]).unwrap()};
         let until=Instant::now()+Duration::from_secs(30);
         let invitation=loop{
             assert!(Instant::now()<until);
@@ -344,11 +351,23 @@ mod tests{
         assert_eq!(ac,bc);assert!(bm.approve(bj,true).is_err());
         am.verify(aj,&ac).unwrap();bm.verify(bj,&bc).unwrap();
         wait(&bm,bj,Phase::AwaitingApproval);
-        assert_eq!(bm.approval_prompt(bj).unwrap().files.unwrap()[0].filename,"remote.txt");
+        let prompt=bm.approval_prompt(bj).unwrap();
+        if text{assert!(prompt.files.is_none());}
+        else{assert_eq!(prompt.files.unwrap()[0].filename,"remote.txt");}
         assert!(fs::read_dir(root.path()).unwrap().next().is_none());
         bm.approve(bj,true).unwrap();
-        wait(&bm,bj,Phase::Completed);assert_eq!(wait(&am,aj,Phase::Completed).result.as_deref(),Some("Remote publication acknowledged"));
-        assert_eq!(fs::read(bm.received_directory(bj).unwrap().join("remote.txt")).unwrap(),content);
+        let sent=wait(&am,aj,Phase::Completed);
+        let received=wait(&bm,bj,Phase::Completed);
+        if text{
+            assert_eq!(sent.result.as_deref(),Some("Text acknowledged"));
+            let result=received.result.unwrap();
+            let encoded=result.strip_prefix("Received text: ").unwrap();
+            assert_eq!(serde_json::from_str::<String>(encoded).unwrap(),message);
+            assert!(fs::read_dir(root.path()).unwrap().next().is_none());
+        }else{
+            assert_eq!(sent.result.as_deref(),Some("Remote publication acknowledged"));
+            assert_eq!(fs::read(bm.received_directory(bj).unwrap().join("remote.txt")).unwrap(),content);
+        }
         relay.join().unwrap();
     }
     #[cfg(feature="signaling-tls-tests")]
