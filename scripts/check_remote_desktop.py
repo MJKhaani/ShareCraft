@@ -142,10 +142,17 @@ def field_pixels(window, x, y):
 
 
 def type_passphrase(window, password):
-    x, y = find_text(window, "click here and type passphrase")
-    before = field_pixels(window, x, y)
+    hint = "click here and type passphrase"
     for _ in range(3):
         command("xdotool", "windowraise", window, "windowfocus", "--sync", window)
+        # X11 can report the resized surface before GPUI relays out the
+        # centered form. A stale position can land outside the password box.
+        point = find_text(window, hint)
+        time.sleep(0.25)
+        x, y = find_text(window, hint)
+        if abs(x - point[0]) > 8 or abs(y - point[1]) > 8:
+            continue
+        before = field_pixels(window, x, y)
         click_at(window, x, y)
         # Let GPUI process focus before sending XTEST keystrokes.
         time.sleep(0.25)
