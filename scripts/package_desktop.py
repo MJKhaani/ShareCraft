@@ -62,6 +62,19 @@ def package(target, binary, logo, output, version, icon=None, msix=None):
                 "NSLocalNetworkUsageDescription": "ShareCraft discovers nearby devices and transfers files on your local network.",
             }
             shutil.copyfile(logo, resources / "logo.png")
+            # Ship the native Quick Action source with every macOS bundle.
+            # It is a resource, not an automatically installed service.
+            quick_action = Path(__file__).resolve().parent.parent / "macos/finder-quick-action.sh"
+            shutil.copyfile(quick_action, resources / "finder-quick-action.sh")
+            (resources / "Finder-Quick-Action.txt").write_text(
+                "Install ShareCraft.app before configuring the Finder Quick Action.\n"
+                "In Automator create a Quick Action receiving files or folders in Finder.\n"
+                "Add Run Shell Script, choose /bin/sh and Pass input as arguments.\n"
+                "Paste the contents of the accompanying finder-quick-action.sh.\n"
+                "Save as Share with ShareCraft and enable it in Finder settings if needed.\n"
+                "The action stages selections for review; it never sends files automatically.\n",
+                encoding="utf-8",
+            )
             if icon is not None:
                 shutil.copyfile(icon, resources / "ShareCraft.icns")
                 info["CFBundleIconFile"] = "ShareCraft.icns"

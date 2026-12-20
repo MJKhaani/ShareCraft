@@ -23,6 +23,12 @@ class PackageTests(unittest.TestCase):
                         with zipfile.ZipFile(out) as archive:
                             info = plistlib.loads(archive.read("ShareCraft.app/Contents/Info.plist"))
                             self.assertEqual(info["CFBundleExecutable"], "sharecraft-desktop")
+                            prefix = "ShareCraft.app/Contents/Resources/"
+                            source = Path(__file__).resolve().parent.parent / "macos/finder-quick-action.sh"
+                            self.assertEqual(archive.read(prefix + "finder-quick-action.sh"), source.read_bytes())
+                            instructions = archive.read(prefix + "Finder-Quick-Action.txt")
+                            self.assertIn(b"Pass input as arguments", instructions)
+                            self.assertIn(b"never sends files automatically", instructions)
                             doc_type = info["CFBundleDocumentTypes"][0]
                             self.assertEqual(doc_type["LSHandlerRank"], "Alternate")
                             self.assertEqual(doc_type["LSItemContentTypes"], ["public.data", "public.folder"])

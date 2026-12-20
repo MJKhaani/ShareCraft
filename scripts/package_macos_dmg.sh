@@ -70,6 +70,9 @@ if [[ -n "$identity" ]]; then
 fi
 cmp "$app/Contents/Info.plist" "$mount/ShareCraft.app/Contents/Info.plist"
 cmp "$app/Contents/Resources/logo.png" "$mount/ShareCraft.app/Contents/Resources/logo.png"
+for resource in finder-quick-action.sh Finder-Quick-Action.txt; do
+    cmp "$app/Contents/Resources/$resource" "$mount/ShareCraft.app/Contents/Resources/$resource"
+done
 if [[ -f "$app/Contents/Resources/ShareCraft.icns" ]]; then
     cmp "$app/Contents/Resources/ShareCraft.icns" "$mount/ShareCraft.app/Contents/Resources/ShareCraft.icns"
 fi
