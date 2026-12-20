@@ -65,6 +65,26 @@ def label_matches(tsv, want):
     return lines, matches
 
 
+def verification_code(window):
+    find_text(window, "codes match")
+    png = command("import", "-window", window, "png:-", capture_output=True).stdout
+    for contrast in (("-threshold", "70%"), ()):
+        scaled = command("convert", "png:-", "-colorspace", "Gray", *contrast,
+                         "-negate", "-resize", "200%", "png:-", input=png, capture_output=True).stdout
+        result = command("tesseract", "stdin", "stdout", "--psm", "11",
+                         input=scaled, capture_output=True).stdout.decode()
+        # Only consider an entire line of six digits, not a fragment of a key or path.
+        codes = re.findall(r"^\s*([0-9]{6})\s*$", result, flags=re.MULTILINE)
+        if len(codes) == 1:
+            return codes[0]
+    if location := os.environ.get("SHARECRAFT_GUI_CAPTURE_DIR"):
+        directory = Path(location)
+        directory.mkdir(parents=True, exist_ok=True)
+        # The code belongs to an ephemeral test and is invalid when this job ends.
+        (directory / "verification-code-window.png").write_bytes(png)
+    raise RuntimeError("Could not read one six-digit verification code")
+
+
 def find_text(window, phrase, seconds=25):
     want = phrase.lower().split()
     deadline = time.monotonic() + seconds
@@ -216,6 +236,45 @@ class LoopbackJourney:
         find_text(sender, "listening for invitations")
         print("Receiver declined the file invitation; no files were published and sender reconnected.")
 
+    def review_file_content(self, windows, *, accept):
+        sender, receiver = windows["sender"], windows["receiver"]
+        receive_dir = self.incoming["receiver"]
+        before = set(receive_dir.rglob("*"))
+        command("xdotool", "windowraise", sender, "windowfocus", "--sync", sender)
+        click(sender, "test recipient")
+        click(sender, "send staged files remotely")
+        command("xdotool", "windowraise", receiver, "windowfocus", "--sync", receiver)
+        click(receiver, "accept invitation")
+        # Do not confirm either dialog unless the codes independently read from
+        # both windows match exactly.
+        if verification_code(sender) != verification_code(receiver):
+            raise RuntimeError("Verification codes did not match")
+        for window in (sender, receiver):
+            command("xdotool", "windowraise", window, "windowfocus", "--sync", window)
+            click(window, "codes match")
+        find_text(receiver, "offered files")
+        if set(receive_dir.rglob("*")) != before:
+            raise RuntimeError("Receive directory changed before content approval")
+        if accept:
+            click(receiver, "accept")
+            find_text(sender, "remote publication acknowledged", seconds=45)
+            find_text(receiver, "show received folder in file manager")
+            incoming = list(receive_dir.rglob(self.payload.name))
+            if (len(incoming) != 1 or not incoming[0].is_file()
+                    or incoming[0].read_bytes() != self.payload.read_bytes()):
+                raise RuntimeError("Approved file was not published with identical contents")
+            print("Approved file matched byte for byte and sender confirmed publication.", flush=True)
+        else:
+            click(receiver, "reject")
+            find_text(receiver, "approval declined")
+            if set(receive_dir.rglob("*")) != before:
+                raise RuntimeError("Rejecting the content changed the receive directory")
+            print("Verified codes matched, but receiver rejected content and wrote no files.", flush=True)
+        for window in (sender, receiver):
+            command("xdotool", "windowraise", window, "windowfocus", "--sync", window)
+            click(window, "devices")
+            find_text(window, "listening for invitations")
+
     def run(self, windows):
         if self.relay is None or self.relay.poll() is not None:
             raise RuntimeError("Disposable TLS relay did not start")
@@ -231,6 +290,8 @@ class LoopbackJourney:
             click(window, "start sharecraft")
             find_text(window, "listening for invitations")
         self.decline_file_invitation(windows)
+        self.review_file_content(windows, accept=False)
+        self.review_file_content(windows, accept=True)
         for window in windows.values():
             command("xdotool", "windowraise", window, "windowfocus", "--sync", window)
             click(window, "disconnect stop reconnecting")
