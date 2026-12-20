@@ -382,7 +382,10 @@ fn incoming_session<S:Read+Write>(s:&mut Session<S>,root:&Path,j:&Job,name:&str,
                 let text=r["data"]["text"].as_str().ok_or_else(||error("invalid text"))?;
                 if text.len()>MAX_TEXT {s.send_json(&envelope("ack",json!({"ack":false})))?;return Err(error("managed text limit exceeded"));}
                 if let Err(e)=j.wait(Phase::AwaitingApproval,None,format!("Receive {} bytes of text",text.len())){
-                    let _=s.send_json(&envelope("ack",json!({"ack":false})));return Err(e);
+                    if s.send_json(&envelope("ack",json!({"ack":false}))).is_ok()&&remote{
+                        let _=s.flush_transport();
+                    }
+                    return Err(e);
                 }
                 s.send_json(&envelope("ack",json!({"ack":true})))?;
                 if remote{s.flush_transport()?;}
@@ -394,7 +397,12 @@ fn incoming_session<S:Read+Write>(s:&mut Session<S>,root:&Path,j:&Job,name:&str,
                 let total=req.validate()?;j.progress(0,total);
                 let files:Arc<[transfer::FileInfo]>=req.files.clone().into();
                 if let Err(e)=j.wait_with_files(Phase::AwaitingApproval,None,format!("Receive {} files, {total} bytes",req.files.len()),Some(files)){
-                    let _=s.send_json(&transfer::reply(false));return Err(e);
+                    // Drain the remote denial before dropping the WebRTC channel,
+                    // so the initiating peer can distinguish rejection from a lost connection.
+                    if s.send_json(&transfer::reply(false)).is_ok()&&remote{
+                        let _=s.flush_transport();
+                    }
+                    return Err(e);
                 }
                 let stage=match transfer::Staged::prepare(root,req){Ok(x)=>x,Err(e)=>{s.send_json(&transfer::reply(false))?;return Err(e);}};
                 j.check()?;

@@ -46,7 +46,7 @@ def test_certificates(root):
     openssl("pkcs8", "-topk8", "-nocrypt", "-in", "leaf.key", "-outform", "DER", "-out", "leaf.pk8")
 
 
-def label_matches(tsv, want):
+def label_matches(tsv, want, *, control=False):
     lines = {}
     for row in csv.DictReader(StringIO(tsv), delimiter="\t"):
         word = re.sub(r"[^a-z]", "", (row.get("text") or "").lower())
@@ -59,6 +59,16 @@ def label_matches(tsv, want):
         for i in range(len(line) - len(want) + 1):
             span = line[i:i + len(want)]
             if [word[0] for word in span] == want:
+                if control:
+                    # Extra words with normal inter-word spacing are part of
+                    # prose, not a separate button. Gap is in 2x OCR pixels.
+                    def separated(left, right):
+                        return right[1] - (left[1] + left[3]) >= 30
+                    end = i + len(want)
+                    if (i and not separated(line[i - 1], span[0])) or (
+                        end < len(line) and not separated(span[-1], line[end])
+                    ):
+                        continue
                 _, x, y, _, height = span[0]
                 last = span[-1]
                 matches.append(((x + last[1] + last[3]) // 4, (2 * y + height) // 4))
@@ -66,7 +76,7 @@ def label_matches(tsv, want):
 
 
 def verification_code(window):
-    find_text(window, "codes match", seconds=90)
+    find_text(window, "codes match", seconds=90, control=True)
     png = command("import", "-window", window, "png:-", capture_output=True).stdout
     for contrast in (("-threshold", "70%"), ("-threshold", "50%"), ()):
         scaled = command("convert", "png:-", "-colorspace", "Gray", *contrast,
@@ -85,7 +95,7 @@ def verification_code(window):
     raise RuntimeError("Could not read one six-digit verification code")
 
 
-def find_text(window, phrase, seconds=25):
+def find_text(window, phrase, seconds=25, *, control=False, expected=1):
     want = phrase.lower().split()
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
@@ -99,8 +109,8 @@ def find_text(window, phrase, seconds=25):
                              input=png, capture_output=True).stdout
             result = command("tesseract", "stdin", "stdout", "--psm", "11", "tsv",
                              input=scaled, capture_output=True)
-            lines, matches = label_matches(result.stdout.decode(), want)
-            if len(matches) == 1:
+            lines, matches = label_matches(result.stdout.decode(), want, control=control)
+            if len(matches) == expected:
                 return matches[0]
         time.sleep(0.25)
     if capture_dir := os.environ.get("SHARECRAFT_GUI_CAPTURE_DIR"):
@@ -111,11 +121,11 @@ def find_text(window, phrase, seconds=25):
         (directory / "recognized-labels.txt").write_text("\n".join(
             " ".join(word[0] for word in line) for line in lines.values()
         ))
-    raise RuntimeError(f"Did not find one visible UI label: {phrase}")
+    raise RuntimeError(f"Did not find {expected} visible UI label(s): {phrase}")
 
 
 def click(window, phrase):
-    x, y = find_text(window, phrase)
+    x, y = find_text(window, phrase, control=True)
     click_at(window, x, y)
 
 
@@ -246,8 +256,7 @@ class LoopbackJourney:
         click(sender, "send staged files remotely")
         command("xdotool", "windowraise", receiver, "windowfocus", "--sync", receiver)
         click(receiver, "accept invitation")
-        find_text(receiver, "receiving", seconds=10)
-        print("Receiver accepted invitation; waiting for both verification prompts.", flush=True)
+        print("Waiting for both verification prompts after requesting invitation acceptance.", flush=True)
         # Do not confirm either dialog unless the codes independently read from
         # both windows match exactly.
         if verification_code(sender) != verification_code(receiver):
@@ -270,6 +279,9 @@ class LoopbackJourney:
         else:
             click(receiver, "reject")
             find_text(receiver, "approval declined")
+            # The sender must distinguish a content rejection from transport
+            # failure, in addition to the earlier rejected invitation.
+            find_text(sender, "approval declined", expected=2)
             if set(receive_dir.rglob("*")) != before:
                 raise RuntimeError("Rejecting the content changed the receive directory")
             print("Verified codes matched, but receiver rejected content and wrote no files.", flush=True)
