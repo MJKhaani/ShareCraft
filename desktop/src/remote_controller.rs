@@ -28,21 +28,31 @@ pub struct Controller{
     busy:bool,
     pub reconnect:crate::remote_reconnect::Reconnect,
 }
-struct Worker{commands:SyncSender<Command>,events:Receiver<Event>,stop:Arc<AtomicBool>,contacts:Arc<Mutex<Vec<String>>>,own:String,presence_enabled:bool}
+struct Worker{commands:SyncSender<Command>,events:Receiver<Event>,stop:Arc<AtomicBool>,contacts:Arc<Mutex<Contacts>>,own:String,presence_enabled:bool}
 impl Drop for Worker{fn drop(&mut self){self.stop.store(true,Ordering::Release);}}
 fn normalized_contacts(mut contacts:Vec<String>,own:&str)->Vec<String>{
     contacts.retain(|k|k!=own&&sharecraft::state::key_ok(k));contacts.sort();contacts.dedup();contacts.truncate(64);contacts
 }
-fn contact_snapshot(contacts:&Mutex<Vec<String>>)->io::Result<Vec<String>>{
+#[derive(Clone,Debug,Default,PartialEq,Eq)]
+struct Contacts{queries:Vec<String>,viewers:Vec<String>}
+impl Contacts{
+    fn new(queries:Vec<String>,viewers:Vec<String>,own:&str)->Self{
+        let queries=normalized_contacts(queries,own);
+        // Viewer set is independently capped and may include remembered peers
+        // outside the first 64 query targets.
+        Self{queries,viewers:normalized_contacts(viewers,own)}
+    }
+}
+fn contact_snapshot(contacts:&Mutex<Contacts>)->io::Result<Contacts>{
     contacts.lock().map(|list|list.clone()).map_err(|_|io::Error::other("presence contact state unavailable"))
 }
 impl Controller{
     /// Replace the desired snapshot, not the transfer command queue. Multiple
     /// edits coalesce; a full command queue cannot lose a revocation.
-    pub fn update_contacts(&mut self,contacts:Vec<String>){
+    pub fn update_contacts(&mut self,contacts:Vec<String>,viewers:Vec<String>){
         let Some(w)=self.worker.as_ref()else{return;};
         if !w.presence_enabled||w.stop.load(Ordering::Acquire){return;}
-        let next=normalized_contacts(contacts,&w.own);
+        let next=Contacts::new(contacts,viewers,&w.own);
         match w.contacts.lock(){
             Ok(mut current)=>{if *current!=next{*current=next;self.presence=None;}}
             Err(_)=>{w.stop.store(true,Ordering::Release);self.connected=false;self.presence=None;self.status="Presence state unavailable; disconnecting.".into();}
@@ -58,14 +68,14 @@ impl Controller{
     }
     pub fn running(&self)->bool{self.worker.is_some()}
     pub fn busy(&self)->bool{self.busy}
-    pub fn start(&mut self,config:RemoteConfig,key:Arc<SigningKey>,manager:Manager,root:PathBuf,turn:Option<Arc<TurnSecret>>,contacts:Vec<String>)->io::Result<()>{
+    pub fn start(&mut self,config:RemoteConfig,key:Arc<SigningKey>,manager:Manager,root:PathBuf,turn:Option<Arc<TurnSecret>>,contacts:Vec<String>,viewers:Vec<String>)->io::Result<()>{
         if self.running(){return Err(io::Error::other("disconnect first"));}
         config.validate()?;
         if !config.enabled{return Err(io::ErrorKind::PermissionDenied.into());}
         // Validate credentials before starting a worker or opening signaling.
         drop(configured_ice(&config,turn.as_deref())?);
         let manager=manager.with_relay_only(config.relay_only);
-        let own=manager.public_id();let contacts=Arc::new(Mutex::new(normalized_contacts(contacts,&own)));
+        let own=manager.public_id();let contacts=Arc::new(Mutex::new(Contacts::new(contacts,viewers,&own)));
         let desired=contacts.clone();let presence_enabled=config.advertise_presence||config.query_presence;
         let (commands,rx)=mpsc::sync_channel(1);
         let (tx,events)=mpsc::sync_channel(8);
@@ -77,7 +87,7 @@ impl Controller{
                 let mut client=config.connect(&key)?;
                 if flag.load(Ordering::Acquire){return Ok(());}
                 let mut contacts=contact_snapshot(&desired)?;
-                if config.advertise_presence{client.set_presence_viewers(&contacts)?;}
+                if config.advertise_presence{client.set_presence_viewers(&contacts.viewers)?;}
                 let mut next_presence=Instant::now();
                 tx.try_send(Event::Connected).map_err(|_|io::ErrorKind::BrokenPipe)?;
                 let mut previous=Vec::new();
@@ -88,7 +98,7 @@ impl Controller{
                         if next!=contacts{
                             // A rejected revocation terminates the connection,
                             // rather than continuing with obsolete server grants.
-                            if config.advertise_presence{client.set_presence_viewers(&next)?;}
+                            if config.advertise_presence&&next.viewers!=contacts.viewers{client.set_presence_viewers(&next.viewers)?;}
                             contacts=next;next_presence=Instant::now();
                         }
                     }
@@ -118,8 +128,8 @@ impl Controller{
                         Err(mpsc::RecvTimeoutError::Timeout)=>{
                             if config.query_presence&&Instant::now()>=next_presence&&contact_snapshot(&desired)?==contacts{
                                 let mut online=Vec::new();
-                                for batch in contacts.chunks(32){online.extend(client.presence(batch)?);}
-                                tx.try_send(Event::Presence(contacts.clone(),online,Instant::now())).map_err(|_|io::ErrorKind::BrokenPipe)?;
+                                for batch in contacts.queries.chunks(32){online.extend(client.presence(batch)?);}
+                                tx.try_send(Event::Presence(contacts.queries.clone(),online,Instant::now())).map_err(|_|io::ErrorKind::BrokenPipe)?;
                                 next_presence=Instant::now()+Duration::from_secs(5);
                             }
                             let next=client.invitations()?;
@@ -166,7 +176,7 @@ impl Controller{
             loop{
                 match w.events.try_recv(){
                     Ok(Event::Connected)=>{if !w.stop.load(Ordering::Acquire){self.connected=true;self.reconnect.connected();self.status="Connected · listening for invitations".into();}},
-                    Ok(Event::Presence(queried,online,at))=>{if !w.stop.load(Ordering::Acquire)&&contact_snapshot(&w.contacts).is_ok_and(|current|current==queried){self.presence=Some((queried,online,at));}},
+                    Ok(Event::Presence(queried,online,at))=>{if !w.stop.load(Ordering::Acquire)&&contact_snapshot(&w.contacts).is_ok_and(|current|current.queries==queried){self.presence=Some((queried,online,at));}},
                     Ok(Event::Invitations(list))=>{if !w.stop.load(Ordering::Acquire){self.invitations=list;self.busy=false;}},
                     Ok(Event::Job(id))=>{job=Some(id);self.status=format!("Signaling connection handed to transfer #{id}. Listening resumes after completion if enabled.");self.reconnect.handoff();ended=true;},
                     Ok(Event::Failed(kind))=>{self.status=format!("Signaling disconnected ({kind}).");if !w.stop.load(Ordering::Acquire){self.reconnect.failed(std::time::Instant::now());if !self.reconnect.wanted(){self.status.push_str(" Retry limit reached; connect manually.");}}ended=true;},
@@ -190,13 +200,13 @@ mod tests{
         let b=sharecraft::public_id(&sharecraft::identity());
         let (commands,_)=mpsc::sync_channel(1);
         let (_,events)=mpsc::sync_channel(1);
-        let desired=Arc::new(Mutex::new(vec![a.clone()]));
+        let desired=Arc::new(Mutex::new(Contacts{queries:vec![a.clone()],viewers:vec![a.clone()]}));
         let mut c=Controller::default();c.connected=true;
         c.worker=Some(Worker{commands,events,stop:Arc::new(AtomicBool::new(false)),contacts:desired.clone(),own:own.clone(),presence_enabled:true});
         c.presence=Some((vec![a.clone()],vec![a],Instant::now()));
-        c.update_contacts(vec![own,b.clone(),b.clone(),"invalid".into()]);
-        assert_eq!(contact_snapshot(&desired).unwrap(),vec![b]);assert!(c.presence.is_none());
-        c.update_contacts(vec![]);assert!(contact_snapshot(&desired).unwrap().is_empty());
+        c.update_contacts(vec![own,b.clone(),b.clone(),"invalid".into()],vec![]);
+        assert_eq!(contact_snapshot(&desired).unwrap(),Contacts{queries:vec![b],viewers:vec![]});assert!(c.presence.is_none());
+        c.update_contacts(vec![],vec![]);assert_eq!(contact_snapshot(&desired).unwrap(),Contacts::default());
     }
     #[test]fn presence_is_advisory_and_expires(){
         let mut c=Controller::default();c.connected=true;

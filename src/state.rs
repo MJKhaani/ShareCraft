@@ -66,12 +66,14 @@ pub struct Settings{
     pub native_notifications:bool,
     pub trusted_devices:BTreeMap<String,String>,
     #[serde(default)]
+    pub presence_viewers:std::collections::BTreeSet<String>,
+    #[serde(default)]
     pub saved_endpoints:BTreeMap<String,SocketAddr>,
     #[serde(default)]
     pub remote:crate::remote_config::RemoteConfig,
 }
 impl Default for Settings{
-    fn default()->Self{Self{version:1,device_name:"ShareCraft".into(),listen:"0.0.0.0:52638".parse().unwrap(),discoverable:false,download_dir:None,retain_history:false,dark_theme:true,background_on_close:false,native_notifications:false,trusted_devices:BTreeMap::new(),saved_endpoints:BTreeMap::new(),remote:Default::default()}}
+    fn default()->Self{Self{version:1,device_name:"ShareCraft".into(),listen:"0.0.0.0:52638".parse().unwrap(),discoverable:false,download_dir:None,retain_history:false,dark_theme:true,background_on_close:false,native_notifications:false,trusted_devices:BTreeMap::new(),presence_viewers:Default::default(),saved_endpoints:BTreeMap::new(),remote:Default::default()}}
 }
 impl Settings{
     pub fn validate(&self)->io::Result<()>{
@@ -80,6 +82,7 @@ impl Settings{
         if self.discoverable&&(!self.listen.is_ipv4()||!self.listen.ip().is_unspecified()){return Err(invalid("visible mode requires wildcard IPv4 bind"));}
         if self.trusted_devices.len()>MAX_TRUST||self.trusted_devices.iter().any(|(k,v)|!key_ok(k)||!label_ok(v)){return Err(invalid("invalid trusted device list"));}
         if self.saved_endpoints.len()>MAX_TRUST||self.saved_endpoints.iter().any(|(k,a)|!self.trusted_devices.contains_key(k)||!endpoint_ok(*a)){return Err(invalid("invalid saved endpoint list"));}
+        if self.presence_viewers.len()>64||self.presence_viewers.iter().any(|k|!self.trusted_devices.contains_key(k)){return Err(invalid("invalid presence viewer list"));}
         self.remote.validate()?;
         Ok(())
     }
@@ -106,7 +109,16 @@ impl Settings{
         self.saved_endpoints.insert(key.into(),address);Ok(())
     }
     pub fn remove_endpoint(&mut self,key:&str)->bool{self.saved_endpoints.remove(key).is_some()}
+    pub fn set_presence_viewer(&mut self,key:&str,allow:bool)->io::Result<()>{
+        if !self.trusted_devices.contains_key(key){return Err(invalid("remembered device required"));}
+        if allow{
+            if self.presence_viewers.len()>=64&&!self.presence_viewers.contains(key){return Err(invalid("presence viewer limit reached"));}
+            self.presence_viewers.insert(key.into());
+        }else{self.presence_viewers.remove(key);}
+        Ok(())
+    }
     pub fn forget(&mut self,key:&str)->bool{
+        self.presence_viewers.remove(key);
         self.saved_endpoints.remove(key);self.trusted_devices.remove(key).is_some()
     }
 }
@@ -199,6 +211,20 @@ mod tests{
         old.as_object_mut().unwrap().remove("saved_endpoints");
         fs::write(&path,serde_json::to_vec(&old).unwrap()).unwrap();
         assert!(Settings::load(&path).unwrap().saved_endpoints.is_empty());
+    }
+    #[test]fn presence_viewers_are_explicit_and_removed_on_forget(){
+        let dir=tempfile::tempdir().unwrap();let path=dir.path().join("settings.json");
+        let mut s=Settings::default();let a=crate::public_id(&crate::identity());let b=crate::public_id(&crate::identity());
+        assert!(s.set_presence_viewer(&a,true).is_err());
+        s.trusted_devices.insert(a.clone(),"A".into());s.trusted_devices.insert(b.clone(),"B".into());
+        assert!(s.presence_viewers.is_empty());
+        s.set_presence_viewer(&a,true).unwrap();s.save(&path).unwrap();
+        let mut loaded=Settings::load(&path).unwrap();assert!(loaded.presence_viewers.contains(&a));assert!(!loaded.presence_viewers.contains(&b));
+        loaded.set_presence_viewer(&a,false).unwrap();assert!(loaded.presence_viewers.is_empty());
+        loaded.set_presence_viewer(&a,true).unwrap();assert!(loaded.forget(&a));assert!(loaded.presence_viewers.is_empty());
+        let mut raw:serde_json::Value=serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        raw.as_object_mut().unwrap().remove("presence_viewers");fs::write(&path,serde_json::to_vec(&raw).unwrap()).unwrap();
+        assert!(Settings::load(&path).unwrap().presence_viewers.is_empty());
     }
     #[test]fn invalid_endpoints_and_keys(){
         for bad in ["0.0.0.0:1","127.0.0.1:0","224.0.0.1:123","255.255.255.255:12","[::]:42","[ff02::1]:42"]{
