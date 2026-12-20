@@ -1,17 +1,57 @@
 //! Native GPUI 0.2.2 text input for nonsecret message fields.
 use super::{Desktop,Page};
 use crate::text_edit::{Editor,ime_bridge::{Composition,adjusted_read_range,byte_range,utf16_range}};
-use gpui::{Bounds,Context,EntityInputHandler,Pixels,Point,UTF16Selection,Window};
-use std::ops::Range;
+use gpui::{Bounds,Context,EntityInputHandler,HighlightStyle,Pixels,Point,StyledText,TextLayout,UTF16Selection,UnderlineStyle,Window,px,rgb,size};
+use std::{cell::RefCell,ops::Range,rc::Rc};
+// Layout is captured during paint, after GPUI has shaped and wrapped the text.
+#[derive(Clone)]
+pub(super) struct Geometry{
+    pub owner:u8,
+    pub text:String,
+    pub layout:TextLayout,
+    pub field:Bounds<Pixels>,
+}
+impl Geometry{
+    fn range_bounds(&self,range:Range<usize>)->Option<Bounds<Pixels>>{
+        let start=self.layout.position_for_index(range.start)?;
+        let end=self.layout.position_for_index(range.end)?;
+        // Multi-line ranges cannot be represented by one tight rectangle.
+        // Supply the first caret rectangle rather than spanning unrelated lines.
+        let (origin,width)=if start.y!=end.y{(start,px(1.))}
+            else if end.x<start.x{(end,(start.x-end.x).max(px(1.)))}
+            else{(start,(end.x-start.x).max(px(1.)))};
+        Some(Bounds::new(origin,size(width,self.layout.line_height())))
+    }
+}
+pub(super) fn pointer_index(layout:&TextLayout,text:&str,point:Point<Pixels>)->usize{
+    let index=match layout.index_for_position(point){Ok(i)|Err(i)=>i};
+    index.min(text.len())
+}
+pub(super) fn message_text(text:&str,marked:Option<Range<usize>>,selected:Range<usize>,focused:bool,hint:&str,accent:u32)->StyledText{
+    let mut highlights=Vec::new();
+    if focused{
+        let selection=HighlightStyle{background_color:Some(rgb(accent).into()),color:Some(rgb(0xffffff).into()),..Default::default()};
+        if let Some(marked)=marked{
+            let underline=UnderlineStyle{thickness:px(1.),color:Some(rgb(accent).into()),wavy:false};
+            let preedit=HighlightStyle{underline:Some(underline),..Default::default()};
+            if marked.start<selected.start{highlights.push((marked.start..selected.start,preedit));}
+            if !selected.is_empty(){highlights.push((selected.clone(),HighlightStyle{underline:Some(underline),..selection}));}
+            if selected.end<marked.end{highlights.push((selected.end..marked.end,preedit));}
+        }else if !selected.is_empty(){highlights.push((selected,selection));}
+    }
+    // A trailing display-only space ensures an empty final line has geometry.
+    let visible=if text.is_empty()&&!focused{hint.to_owned()}else if text.is_empty()||text.ends_with('\n'){format!("{text} ")}else{text.to_owned()};
+    StyledText::new(visible).with_highlights(highlights)
+}
 #[derive(Default)]
-pub struct State{owner:Option<u8>,composition:Composition}
+pub struct State{
+    owner:Option<u8>,composition:Composition,
+    pub(super) geometry:Rc<RefCell<Option<Geometry>>>,
+    pub(super) drag_owner:Option<u8>,
+}
 impl State{
     pub fn active(&self,which:u8)->bool{self.owner==Some(which)}
-    pub fn cancel(&mut self){self.owner=None;self.composition.cancel();}
-    pub fn display(&self,which:u8,editor:&Editor)->Option<String>{
-        if !self.active(which){return None;}
-        self.composition.display(editor)
-    }
+    pub fn cancel(&mut self){self.owner=None;self.composition.cancel();self.drag_owner=None;*self.geometry.borrow_mut()=None;}
 }
 impl Desktop{
     pub(super) fn input_owner_for_render(&self,window:&Window)->Option<u8>{
@@ -21,17 +61,17 @@ impl Desktop{
         if self.remote_text_focus.is_focused(window){return Some(11);}
         None
     }
-    fn input_editor(&self,which:u8)->&Editor{
+    pub(super) fn input_editor(&self,which:u8)->&Editor{
         #[cfg(feature="remote-connectivity")]
         if which==11{return &self.remote_text;}
         &self.draft
     }
-    fn input_parts(&mut self,which:u8)->(&mut State,&mut Editor){
+    pub(super) fn input_parts(&mut self,which:u8)->(&mut State,&mut Editor){
         #[cfg(feature="remote-connectivity")]
         if which==11{return (&mut self.ime,&mut self.remote_text);}
         (&mut self.ime,&mut self.draft)
     }
-    fn input_snapshot(&self,which:u8)->(String,Option<Range<usize>>,Range<usize>,bool){
+    pub(super) fn input_snapshot(&self,which:u8)->(String,Option<Range<usize>>,Range<usize>,bool){
         let e=self.input_editor(which);
         if self.ime.active(which){
             if let Some((text,marked,selected))=self.ime.composition.preview(e){return (text,Some(marked),selected,false);}
@@ -91,8 +131,20 @@ impl EntityInputHandler for Desktop{
         cx.notify();
     }
     fn bounds_for_range(&mut self,range:Range<usize>,bounds:Bounds<Pixels>,window:&mut Window,_:&mut Context<Self>)->Option<Bounds<Pixels>>{
-        let (text,_,_,_)=self.input_snapshot(self.input_owner_for_render(window)?);
-        byte_range(&text,range)?;Some(bounds)
+        let which=self.input_owner_for_render(window)?;
+        let (text,_,_,_)=self.input_snapshot(which);
+        let bytes=byte_range(&text,range)?;
+        let slot=self.ime.geometry.borrow();
+        Some(slot.as_ref().filter(|g|g.owner==which&&g.text==text&&g.field==bounds)
+            .and_then(|g|g.range_bounds(bytes)).unwrap_or(bounds))
     }
-    fn character_index_for_point(&mut self,_:Point<Pixels>,_:&mut Window,_:&mut Context<Self>)->Option<usize>{None}
+    fn character_index_for_point(&mut self,point:Point<Pixels>,window:&mut Window,_:&mut Context<Self>)->Option<usize>{
+        let which=self.input_owner_for_render(window)?;
+        let (text,_,_,_)=self.input_snapshot(which);
+        let slot=self.ime.geometry.borrow();
+        let g=slot.as_ref().filter(|g|g.owner==which&&g.text==text&&g.field.contains(&point))?;
+        let mut index=pointer_index(&g.layout,&text,point);
+        while !text.is_char_boundary(index){index-=1;}
+        Some(utf16_range(&text,index..index)?.start)
+    }
 }

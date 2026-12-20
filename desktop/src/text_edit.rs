@@ -48,6 +48,11 @@ impl Editor{
         self.current.cursor=floor_boundary(self.text(),target);
         if !extend{self.current.anchor=self.current.cursor;}
     }
+    // A shaped glyph may map inside an extended cluster. Snap to the
+    // same safe boundaries as keyboard movement, without adding undo entries.
+    pub(crate) fn pointer_select(&mut self,target:usize,extend:bool){
+        self.move_to(target,extend);
+    }
     fn collapse_after_edit(&mut self,at:usize){
         // An edit can join neighboring clusters, so snap to a valid boundary.
         let at=ceil_boundary(self.text(),at);
@@ -241,6 +246,15 @@ mod tests{
         e.vertical(true,false);assert_eq!(&e.text()[e.current.cursor..],"5");
         e.vertical(false,false);e.left(false);e.vertical(false,false);
         assert_eq!(e.current.cursor,0);
+    }
+    #[test]fn pointer_selection_is_grapheme_safe_and_does_not_edit(){
+        let mut e=Editor::new("a\u{301}👩‍💻z".into());
+        e.pointer_select(1,false);assert_eq!(e.selection(),0..0);
+        e.pointer_select(4,true);assert_eq!(e.selected(),"a\u{301}");
+        e.pointer_select(usize::MAX,true);assert_eq!(e.selected(),e.text());
+        e.pointer_select(3,false);e.pointer_select(0,true);
+        assert!(e.reversed());assert_eq!(e.selected(),"a\u{301}");
+        e.undo();assert_eq!(e.text(),"a\u{301}👩‍💻z");
     }
     #[test]fn rendering_never_changes_payload(){
         let mut e=Editor::new("hello".into());e.left(false);

@@ -67,6 +67,7 @@ impl Composition{
         let start=pending.replacement.start;
         Some((text,start..start+pending.preedit.len(),start+pending.selection.start..start+pending.selection.end))
     }
+    #[cfg(test)]
     pub fn display(&self,editor:&Editor)->Option<String>{
         let (text,marked,selected)=self.preview(editor)?;
         let mut result=String::new();

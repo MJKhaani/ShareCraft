@@ -623,19 +623,58 @@ impl Desktop{
         };
         let multiline=matches!(which,0|11);
         let focused=focus.is_focused(window);
-        let native=multiline;
-        let displayed=if native&&focused{self.ime.display(which,editor).unwrap_or_else(||editor.display(focused,hint))}else{editor.display(focused,hint)};
-        let input_focus=focus.clone();let entity=cx.entity();
-        div().id(("edit", u32::from(which))).track_focus(&focus)
+        let mut field=div().id(("edit", u32::from(which))).track_focus(&focus)
             .p_3().rounded_md().border_1().border_color(rgb(if focused{c.accent}else{c.border})).bg(rgb(c.raised))
-            .relative().child(displayed)
-            .child(gpui::canvas(|_,_,_|(),move|bounds,(),window,cx|{
-                if native&&input_focus.is_focused(window){
-                    window.handle_input(&input_focus,gpui::ElementInputHandler::new(bounds,entity),cx);
-                }
-            }).absolute().size_full().top_0().left_0())
-            .on_click(move|_,window,_|window.focus(&focus))
-            .on_key_down(cx.listener(move|this,event:&KeyDownEvent,_,cx|{
+            .relative();
+        if multiline{
+            let (text,marked,selected,_)=self.input_snapshot(which);
+            let styled=native_input::message_text(&text,marked,selected.clone(),focused,hint,c.accent);
+            let layout=styled.layout().clone();
+            let click_layout=layout.clone();let drag_layout=layout.clone();
+            let click_text=text.clone();let drag_text=text.clone();
+            let input_focus=focus.clone();let click_focus=focus.clone();
+            let slot=self.ime.geometry.clone();let entity=cx.entity();
+            field=field.child(styled)
+                .child(gpui::canvas(|_,_,_|(),move|bounds,(),window,cx|{
+                    if input_focus.is_focused(window){
+                        if selected.is_empty(){
+                            if let Some(origin)=layout.position_for_index(selected.start){
+                                window.paint_quad(gpui::fill(Bounds::new(origin,size(px(1.5),layout.line_height())),rgb(c.accent)));
+                            }
+                        }
+                        *slot.borrow_mut()=Some(native_input::Geometry{owner:which,text,layout,field:bounds});
+                        window.handle_input(&input_focus,gpui::ElementInputHandler::new(bounds,entity),cx);
+                    }
+                }).absolute().size_full().top_0().left_0())
+                .on_mouse_down(gpui::MouseButton::Left,cx.listener(move|this,event:&gpui::MouseDownEvent,window,cx|{
+                    window.focus(&click_focus);
+                    // Do not discard an in-progress native composition with a pointer event.
+                    this.ime.drag_owner=None;
+                    if !this.ime.active(which)&&this.input_editor(which).text()==click_text{
+                        let index=native_input::pointer_index(&click_layout,&click_text,event.position);
+                        this.input_parts(which).1.pointer_select(index,event.modifiers.shift);
+                        this.ime.drag_owner=Some(which);
+                    }
+                    cx.notify();
+                }))
+                .on_mouse_move(cx.listener(move|this,event:&gpui::MouseMoveEvent,window,cx|{
+                    if !event.dragging(){if this.ime.drag_owner==Some(which){this.ime.drag_owner=None;}return;}
+                    if this.ime.drag_owner==Some(which)&&this.input_owner_for_render(window)==Some(which)
+                        &&!this.ime.active(which)&&this.input_editor(which).text()==drag_text{
+                        let index=native_input::pointer_index(&drag_layout,&drag_text,event.position);
+                        this.input_parts(which).1.pointer_select(index,true);cx.notify();
+                    }
+                }))
+                .on_mouse_up(gpui::MouseButton::Left,cx.listener(move|this,_,_,_|{
+                    if this.ime.drag_owner==Some(which){this.ime.drag_owner=None;}
+                }))
+                .on_mouse_up_out(gpui::MouseButton::Left,cx.listener(move|this,_,_,_|{
+                    if this.ime.drag_owner==Some(which){this.ime.drag_owner=None;}
+                }));
+        }else{
+            field=field.child(editor.display(focused,hint)).on_click(move|_,window,_|window.focus(&focus));
+        }
+        field.on_key_down(cx.listener(move|this,event:&KeyDownEvent,_,cx|{
                 if multiline&&this.ime.active(which){if event.keystroke.key=="escape"{this.ime.cancel();cx.stop_propagation();cx.notify();}return;}
                 #[cfg(feature="remote-connectivity")]
                 if matches!(which,12|13)&&!this.turn_idle(){return;}
@@ -1250,6 +1289,7 @@ impl Desktop{
 impl Render for Desktop{
     fn render(&mut self,window:&mut Window,cx:&mut Context<Self>)->impl IntoElement{
         if self.ime.active(0)&&self.input_owner_for_render(window)!=Some(0)||self.ime.active(11)&&self.input_owner_for_render(window)!=Some(11){self.ime.cancel();}
+        if self.input_owner_for_render(window).is_none(){self.ime.drag_owner=None;*self.ime.geometry.borrow_mut()=None;}
 
         let c=Colors::new(self.dark);
         let jobs=self.rt.manager.snapshots();
