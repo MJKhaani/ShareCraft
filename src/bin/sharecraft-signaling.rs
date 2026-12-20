@@ -213,8 +213,12 @@ mod tests{
         assert!(y.set_presence_viewers(&[bid.clone()]).is_err());
         assert!(y.set_presence_viewers(&[aid.clone(),aid.clone()]).is_err());
         assert_eq!(x.presence(&query).unwrap(),vec![bid.clone()]);
-        assert!(x.presence(&[aid]).is_err());
+        assert!(x.presence(&[aid.clone()]).is_err());
         assert!(x.presence(&[bid.clone(),bid]).is_err());
+        y.set_presence_viewers(&[]).unwrap();
+        assert!(x.presence(&query).unwrap().is_empty());
+        y.set_presence_viewers(&[aid.clone()]).unwrap();
+        assert_eq!(x.presence(&query).unwrap(),vec![query[0].clone()]);
         y.set_presence(false).unwrap();
         assert!(x.presence(&query).unwrap().is_empty());
         drop(x);drop(y);server.join().unwrap();

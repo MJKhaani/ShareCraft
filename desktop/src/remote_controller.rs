@@ -1,7 +1,7 @@
 //! Worker-owned signaling connection. The UI never performs socket I/O.
 use k256::ecdsa::SigningKey;
 use sharecraft::{manager::Manager,remote_config::RemoteConfig,signaling::relay::Invitation};
-use std::{io,path::PathBuf,sync::{Arc,atomic::{AtomicBool,Ordering},mpsc::{self,Receiver,SyncSender}},thread,time::{Duration,Instant}};
+use std::{io,path::PathBuf,sync::{Arc,Mutex,atomic::{AtomicBool,Ordering},mpsc::{self,Receiver,SyncSender}},thread,time::{Duration,Instant}};
 use crate::turn_secret::TurnSecret;
 fn configured_ice(config:&RemoteConfig,secret:Option<&TurnSecret>)->io::Result<Vec<sharecraft::webrtc_engine::IceServer>>{
     if let Some(secret)=secret{return secret.ice(config);}
@@ -28,9 +28,26 @@ pub struct Controller{
     busy:bool,
     pub reconnect:crate::remote_reconnect::Reconnect,
 }
-struct Worker{commands:SyncSender<Command>,events:Receiver<Event>,stop:Arc<AtomicBool>}
+struct Worker{commands:SyncSender<Command>,events:Receiver<Event>,stop:Arc<AtomicBool>,contacts:Arc<Mutex<Vec<String>>>,own:String,presence_enabled:bool}
 impl Drop for Worker{fn drop(&mut self){self.stop.store(true,Ordering::Release);}}
+fn normalized_contacts(mut contacts:Vec<String>,own:&str)->Vec<String>{
+    contacts.retain(|k|k!=own&&sharecraft::state::key_ok(k));contacts.sort();contacts.dedup();contacts.truncate(64);contacts
+}
+fn contact_snapshot(contacts:&Mutex<Vec<String>>)->io::Result<Vec<String>>{
+    contacts.lock().map(|list|list.clone()).map_err(|_|io::Error::other("presence contact state unavailable"))
+}
 impl Controller{
+    /// Replace the desired snapshot, not the transfer command queue. Multiple
+    /// edits coalesce; a full command queue cannot lose a revocation.
+    pub fn update_contacts(&mut self,contacts:Vec<String>){
+        let Some(w)=self.worker.as_ref()else{return;};
+        if !w.presence_enabled||w.stop.load(Ordering::Acquire){return;}
+        let next=normalized_contacts(contacts,&w.own);
+        match w.contacts.lock(){
+            Ok(mut current)=>{if *current!=next{*current=next;self.presence=None;}}
+            Err(_)=>{w.stop.store(true,Ordering::Release);self.connected=false;self.presence=None;self.status="Presence state unavailable; disconnecting.".into();}
+        }
+    }
     pub fn presence_label(&self,key:&str)->&'static str{
         if let Some((queried,online,at))=&self.presence{
             if self.connected&&at.elapsed()<Duration::from_secs(20)&&queried.iter().any(|k|k==key){
@@ -41,14 +58,15 @@ impl Controller{
     }
     pub fn running(&self)->bool{self.worker.is_some()}
     pub fn busy(&self)->bool{self.busy}
-    pub fn start(&mut self,config:RemoteConfig,key:Arc<SigningKey>,manager:Manager,root:PathBuf,turn:Option<Arc<TurnSecret>>,mut contacts:Vec<String>)->io::Result<()>{
+    pub fn start(&mut self,config:RemoteConfig,key:Arc<SigningKey>,manager:Manager,root:PathBuf,turn:Option<Arc<TurnSecret>>,contacts:Vec<String>)->io::Result<()>{
         if self.running(){return Err(io::Error::other("disconnect first"));}
         config.validate()?;
         if !config.enabled{return Err(io::ErrorKind::PermissionDenied.into());}
         // Validate credentials before starting a worker or opening signaling.
         drop(configured_ice(&config,turn.as_deref())?);
         let manager=manager.with_relay_only(config.relay_only);
-        let own=manager.public_id();contacts.retain(|k|k!=&own&&sharecraft::state::key_ok(k));contacts.sort();contacts.dedup();contacts.truncate(64);
+        let own=manager.public_id();let contacts=Arc::new(Mutex::new(normalized_contacts(contacts,&own)));
+        let desired=contacts.clone();let presence_enabled=config.advertise_presence||config.query_presence;
         let (commands,rx)=mpsc::sync_channel(1);
         let (tx,events)=mpsc::sync_channel(8);
         let stop=Arc::new(AtomicBool::new(false));let flag=stop.clone();
@@ -58,12 +76,22 @@ impl Controller{
                 drop(configured_ice(&config,turn.as_deref())?);
                 let mut client=config.connect(&key)?;
                 if flag.load(Ordering::Acquire){return Ok(());}
+                let mut contacts=contact_snapshot(&desired)?;
                 if config.advertise_presence{client.set_presence_viewers(&contacts)?;}
                 let mut next_presence=Instant::now();
                 tx.try_send(Event::Connected).map_err(|_|io::ErrorKind::BrokenPipe)?;
                 let mut previous=Vec::new();
                 loop{
                     if flag.load(Ordering::Acquire){return Ok(());}
+                    if presence_enabled{
+                        let next=contact_snapshot(&desired)?;
+                        if next!=contacts{
+                            // A rejected revocation terminates the connection,
+                            // rather than continuing with obsolete server grants.
+                            if config.advertise_presence{client.set_presence_viewers(&next)?;}
+                            contacts=next;next_presence=Instant::now();
+                        }
+                    }
                     match rx.recv_timeout(Duration::from_millis(500)){
                         Ok(command)=>{
                             if flag.load(Ordering::Acquire){return Ok(());}
@@ -88,7 +116,7 @@ impl Controller{
                         }
                         Err(mpsc::RecvTimeoutError::Disconnected)=>return Ok(()),
                         Err(mpsc::RecvTimeoutError::Timeout)=>{
-                            if config.query_presence&&Instant::now()>=next_presence{
+                            if config.query_presence&&Instant::now()>=next_presence&&contact_snapshot(&desired)?==contacts{
                                 let mut online=Vec::new();
                                 for batch in contacts.chunks(32){online.extend(client.presence(batch)?);}
                                 tx.try_send(Event::Presence(contacts.clone(),online,Instant::now())).map_err(|_|io::ErrorKind::BrokenPipe)?;
@@ -105,7 +133,7 @@ impl Controller{
             })();
             let _=tx.send(match result{Ok(())=>Event::Disconnected,Err(e)=>Event::Failed(e.kind())});
         })?;
-        self.worker=Some(Worker{commands,events,stop});self.connected=false;self.busy=false;
+        self.worker=Some(Worker{commands,events,stop,contacts,own,presence_enabled});self.connected=false;self.busy=false;
         self.status="Connecting to signaling server…".into();Ok(())
     }
     pub fn disconnect(&mut self){
@@ -138,7 +166,7 @@ impl Controller{
             loop{
                 match w.events.try_recv(){
                     Ok(Event::Connected)=>{if !w.stop.load(Ordering::Acquire){self.connected=true;self.reconnect.connected();self.status="Connected · listening for invitations".into();}},
-                    Ok(Event::Presence(queried,online,at))=>{if !w.stop.load(Ordering::Acquire){self.presence=Some((queried,online,at));}},
+                    Ok(Event::Presence(queried,online,at))=>{if !w.stop.load(Ordering::Acquire)&&contact_snapshot(&w.contacts).is_ok_and(|current|current==queried){self.presence=Some((queried,online,at));}},
                     Ok(Event::Invitations(list))=>{if !w.stop.load(Ordering::Acquire){self.invitations=list;self.busy=false;}},
                     Ok(Event::Job(id))=>{job=Some(id);self.status=format!("Signaling connection handed to transfer #{id}. Listening resumes after completion if enabled.");self.reconnect.handoff();ended=true;},
                     Ok(Event::Failed(kind))=>{self.status=format!("Signaling disconnected ({kind}).");if !w.stop.load(Ordering::Acquire){self.reconnect.failed(std::time::Instant::now());if !self.reconnect.wanted(){self.status.push_str(" Retry limit reached; connect manually.");}}ended=true;},
@@ -156,6 +184,20 @@ impl Controller{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn desired_contacts_coalesce_and_invalidate_cached_presence(){
+        let own=sharecraft::public_id(&sharecraft::identity());
+        let a=sharecraft::public_id(&sharecraft::identity());
+        let b=sharecraft::public_id(&sharecraft::identity());
+        let (commands,_)=mpsc::sync_channel(1);
+        let (_,events)=mpsc::sync_channel(1);
+        let desired=Arc::new(Mutex::new(vec![a.clone()]));
+        let mut c=Controller::default();c.connected=true;
+        c.worker=Some(Worker{commands,events,stop:Arc::new(AtomicBool::new(false)),contacts:desired.clone(),own:own.clone(),presence_enabled:true});
+        c.presence=Some((vec![a.clone()],vec![a],Instant::now()));
+        c.update_contacts(vec![own,b.clone(),b.clone(),"invalid".into()]);
+        assert_eq!(contact_snapshot(&desired).unwrap(),vec![b]);assert!(c.presence.is_none());
+        c.update_contacts(vec![]);assert!(contact_snapshot(&desired).unwrap().is_empty());
+    }
     #[test]fn presence_is_advisory_and_expires(){
         let mut c=Controller::default();c.connected=true;
         c.presence=Some((vec!["a".into(),"b".into()],vec!["a".into()],Instant::now()));

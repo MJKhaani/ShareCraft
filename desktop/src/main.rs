@@ -148,6 +148,7 @@ impl Desktop{
         self.rt.reap_failed_receiver();
         #[cfg(feature="remote-connectivity")]
         {self.poll_remote_test();
+        self.remote_controller.update_contacts(self.rt.settings.trusted_devices.keys().cloned().collect());
         if let Some(id)=self.remote_controller.poll(){self.remote_job=Some(id);self.page=Page::Transfers;self.transfer_filter=TransferFilter::All;self.notice=format!("Remote job #{id} started. Compare verification codes before transferring.");}
         if self.remote_job.is_some_and(|id|!self.rt.manager.snapshots().iter().any(|s|s.id==id&&!s.phase.terminal())){
             self.remote_job=None;self.remote_controller.reconnect.finished(Instant::now());
@@ -501,7 +502,7 @@ impl Desktop{
             .child(button("remote-query",if self.remote_query{"Check remembered peers: On"}else{"Check remembered peers: Off"},c,false,cx.listener(|this,_,_,cx|{
                 if this.remote_enabled{this.remote_query=!this.remote_query;}else{this.notice="Enable remote connectivity first.".into();}cx.notify();
             })))
-            .child(subtitle("Both presence options are off by default. Advertising is visible to authenticated remembered peers granted visibility at connection time. Queries reveal remembered peer keys to the signaling service. Save while disconnected.",c))
+            .child(subtitle("Both presence options are off by default. Advertising grants visibility to up to 64 remembered peers; contact changes update the live connection. Both advertisement and queries disclose remembered peer keys to the signaling service. Save while disconnected.",c))
             .child(subtitle("Signaling server (numeric IP:PORT)",c)).child(self.field(5,c,window,cx))
             .child(subtitle("Expected TLS server name",c)).child(self.field(6,c,window,cx))
             .child(subtitle("Automatic system CA trust (default). Private CA: enter its independently verified SHA-256 fingerprint to retrieve it from the server.",c)).child(self.field(9,c,window,cx))
