@@ -90,6 +90,11 @@ jobs:
           else
             python3 scripts/package_desktop.py --target "$TARGET" --binary "$binary"
           fi
+      - name: Compile and test macOS Share Extension staging foundation
+        if: runner.os == 'macOS'
+        run: |
+          xcrun swiftc -swift-version 5 macos/share-extension/ShareStaging.swift macos/share-extension/ShareStagingTests.swift -o "$RUNNER_TEMP/sharecraft-share-staging-tests"
+          "$RUNNER_TEMP/sharecraft-share-staging-tests"
       - name: Validate native selection rejection
         if: runner.os == 'macOS'
         run: |
