@@ -14,3 +14,4 @@ One canonical document per subject. Current implementation and verification stat
 - [Security requirements](SECURITY.md)
 - [Diagnostics](DIAGNOSTICS.md)
 - [Desktop build and testing](DESKTOP.md)
+- [Desktop release acceptance](ACCEPTANCE.md)
