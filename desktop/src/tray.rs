@@ -5,19 +5,19 @@ use tray_icon::{Icon,TrayIcon,TrayIconBuilder,menu::{Menu,MenuEvent,MenuItem,Men
 use std::io;
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Action{Open,Transfers,Quit}
+pub enum Action{Open,Transfers,Review,Devices,Quit}
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
-pub struct Status{pub active:usize,pub pending:usize,pub queued:usize,pub listening:bool}
+pub struct Status{pub active:usize,pub pending:usize,pub queued:usize,pub listening:bool,pub invitations:usize}
 impl Status{
     pub fn label(self)->String{
-        format!("{} · {} active · {} queued · {} awaiting review",if self.listening{"Receiver running"}else{"Receiver stopped"},self.active,self.queued,self.pending)
+        format!("{} · {} active · {} queued · {} awaiting review · {} invitations",if self.listening{"Receiver running"}else{"Receiver stopped"},self.active,self.queued,self.pending,self.invitations)
     }
 }
 pub fn minimize_on_close(enabled:bool,tray_available:bool,unlocked:bool)->bool{
     enabled&&tray_available&&unlocked
 }
 pub struct Tray{
-    _icon:TrayIcon,status:MenuItem,open:MenuId,transfers:MenuId,quit:MenuId,last:Option<Status>,
+    _icon:TrayIcon,status:MenuItem,open:MenuId,transfers:MenuId,review:MenuItem,devices:MenuItem,quit:MenuId,last:Option<Status>,
 }
 impl Tray{
     pub fn new()->io::Result<Self>{
@@ -30,17 +30,21 @@ impl Tray{
         let status=MenuItem::new("Receiver starting",false,None);
         let open=MenuItem::new("Open ShareCraft",true,None);
         let transfers=MenuItem::new("View transfers",true,None);
+        let review=MenuItem::new("Review pending transfers",false,None);
+        let devices=MenuItem::new("View incoming invitations",false,None);
         let quit=MenuItem::new("Quit and cancel transfers",true,None);
-        for item in [&status,&open,&transfers,&quit]{
+        for item in [&status,&open,&transfers,&review,&devices,&quit]{
             menu.append(item).map_err(|_|io::Error::other("tray menu unavailable"))?;
         }
         let icon=TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("ShareCraft")
             .with_icon(icon).build().map_err(|_|io::Error::other("native tray unavailable"))?;
-        Ok(Self{_icon:icon,status,open:open.id().clone(),transfers:transfers.id().clone(),quit:quit.id().clone(),last:None})
+        Ok(Self{_icon:icon,status,open:open.id().clone(),transfers:transfers.id().clone(),review,devices,quit:quit.id().clone(),last:None})
     }
     pub fn update(&mut self,status:Status){
         if self.last!=Some(status){
             self.status.set_text(status.label());
+            self.review.set_enabled(status.pending>0);
+            self.devices.set_enabled(status.invitations>0);
             self.last=Some(status);
         }
     }
@@ -49,6 +53,8 @@ impl Tray{
             let event=MenuEvent::receiver().try_recv().ok()?;
             if event.id==self.open{return Some(Action::Open);}
             if event.id==self.transfers{return Some(Action::Transfers);}
+            if &event.id==self.review.id()&&self.last.is_some_and(|s|s.pending>0){return Some(Action::Review);}
+            if &event.id==self.devices.id()&&self.last.is_some_and(|s|s.invitations>0){return Some(Action::Devices);}
             if event.id==self.quit{return Some(Action::Quit);}
         }
         None
@@ -63,6 +69,6 @@ mod tests{
         }}}
     }
     #[test]fn status_contains_counts_only(){
-        assert_eq!(Status{active:2,pending:1,queued:3,listening:true}.label(),"Receiver running · 2 active · 3 queued · 1 awaiting review");
+        assert_eq!(Status{active:2,pending:1,queued:3,listening:true,invitations:4}.label(),"Receiver running · 2 active · 3 queued · 1 awaiting review · 4 invitations");
     }
 }

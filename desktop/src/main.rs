@@ -1263,10 +1263,11 @@ impl Launch{
             let jobs=view.rt.manager.snapshots();
             tray::Status{active:jobs.iter().filter(|s|!s.phase.terminal()).count(),
                 pending:jobs.iter().filter(|s|matches!(s.phase,Phase::Verify|Phase::AwaitingApproval)).count(),
-                queued:view.send_queue.len(),listening:view.rt.receiver_running()}
+                queued:view.send_queue.len(),listening:view.rt.receiver_running(),
+                invitations:{#[cfg(feature="remote-connectivity")]{view.remote_controller.invitations.len()}#[cfg(not(feature="remote-connectivity"))]{0}}}
         });
         if self.last_status!=Some(status){
-            let title=if status.pending>0{format!("ShareCraft — {} awaiting review",status.pending)}else{"ShareCraft".into()};
+            let title=if status.pending>0{format!("ShareCraft — {} awaiting review",status.pending)}else if status.invitations>0{format!("ShareCraft — {} incoming invitations",status.invitations)}else{"ShareCraft".into()};
             window.set_window_title(&title);self.last_status=Some(status);
         }
         if let Some(tray)=self.tray.as_mut(){
@@ -1276,6 +1277,14 @@ impl Launch{
                     Some(tray::Action::Open)=>{cx.activate(true);window.activate_window();}
                     Some(tray::Action::Transfers)=>{
                         desktop.update(cx,|view,cx|{view.page=Page::Transfers;view.transfer_filter=TransferFilter::All;cx.notify();});
+                        cx.activate(true);window.activate_window();
+                    }
+                    Some(tray::Action::Review)=>{
+                        desktop.update(cx,|view,cx|{view.page=Page::Transfers;view.transfer_filter=TransferFilter::Pending;cx.notify();});
+                        cx.activate(true);window.activate_window();
+                    }
+                    Some(tray::Action::Devices)=>{
+                        desktop.update(cx,|view,cx|{view.page=Page::Devices;cx.notify();});
                         cx.activate(true);window.activate_window();
                     }
                     Some(tray::Action::Quit)=>{
