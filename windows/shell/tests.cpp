@@ -65,13 +65,43 @@ int check_mixed_selection(IExplorerCommand& handler) {
     std::ifstream recorded(output, std::ios::binary);
     CHECK(recorded.good());
     const std::string actual{std::istreambuf_iterator<char>(recorded), std::istreambuf_iterator<char>()};
-    std::wstring expected;
-    for (const auto& argument : {std::wstring(L"--"), file.wstring(), folder.wstring()}) {
-        expected.append(argument);
+    // Explorer is free to normalize path spelling (including case and
+    // short/long names) and the array defines the actual selection order.
+    // Assert each exact argument against the shell's own filesystem path,
+    // and independently prove that the array represents both fixture items.
+    DWORD selected_count = 0;
+    CHECK(SUCCEEDED(selection->GetCount(&selected_count)) && selected_count == 2);
+    std::wstring expected = L"--";
+    expected.push_back(L'\0');
+    bool found_file = false, found_folder = false;
+    for (DWORD i = 0; i < selected_count; ++i) {
+        ComPtr<IShellItem> item;
+        CHECK(SUCCEEDED(selection->GetItemAt(i, item.GetAddressOf())) && item);
+        PWSTR raw = nullptr;
+        const auto hr = item->GetDisplayName(SIGDN_FILESYSPATH, &raw);
+        std::unique_ptr<void, decltype(&CoTaskMemFree)> owner(raw, CoTaskMemFree);
+        CHECK(SUCCEEDED(hr) && raw && *raw);
+        std::error_code error;
+        if (std::filesystem::equivalent(raw, file, error) && !error) found_file = true;
+        else {
+            error.clear();
+            CHECK(std::filesystem::equivalent(raw, folder, error) && !error);
+            found_folder = true;
+        }
+        expected.append(raw);
         expected.push_back(L'\0');
     }
-    CHECK(actual == std::string(reinterpret_cast<const char*>(expected.data()),
-                                expected.size() * sizeof(wchar_t)));
+    CHECK(found_file && found_folder);
+    const std::string expected_bytes(reinterpret_cast<const char*>(expected.data()),
+                                     expected.size() * sizeof(wchar_t));
+    if (actual != expected_bytes) {
+        size_t mismatch = 0;
+        while (mismatch < actual.size() && mismatch < expected_bytes.size() &&
+               actual[mismatch] == expected_bytes[mismatch]) ++mismatch;
+        std::cerr << "argv byte mismatch at " << mismatch << ", actual size "
+                  << actual.size() << ", expected size " << expected_bytes.size() << "\n";
+    }
+    CHECK(actual == expected_bytes);
     std::cout << "Explorer command staged a real mixed file/folder selection with exact arguments.\n";
     return 0;
 }
