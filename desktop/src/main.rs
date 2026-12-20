@@ -741,9 +741,17 @@ impl Desktop{
         let r=self.rt.save_settings(settings);self.report(r,"Settings saved. Restart ShareCraft to apply service changes.");
     }
     #[cfg(target_os="macos")]
+    fn share_discard_idle(&self)->bool{
+        if self.opening_picker||self.preflight.busy()||!self.pending_files.is_empty()||!self.send_queue.is_empty()
+            ||self.share_inbox.busy()||self.rt.manager.snapshots().iter().any(|s|!s.phase.terminal()){return false;}
+        #[cfg(feature="remote-connectivity")]
+        if self.remote_controller.running()||self.remote_job.is_some()||self.remote_controller.reconnect.wanted(){return false;}
+        true
+    }
+    #[cfg(target_os="macos")]
     fn share_inbox_panel(&self,c:Colors,cx:&mut Context<Self>)->Div{
         let mut card=panel(c).child("macOS Share inbox")
-            .child(subtitle("Review files prepared by the Share Extension. Copies stay in the inbox until explicitly managed; staging never sends them.",c))
+            .child(subtitle("Review files prepared by the Share Extension. Staging never sends them. Discard requires an empty selection, idle transfers and disconnected remote service.",c))
             .child(button("share-inbox-refresh",if self.share_inbox.busy(){"Checking…"}else{"Refresh Share inbox"},c,false,cx.listener(|this,_,_,cx|{
                 if !this.share_inbox.busy(){
                     if this.share_inbox.refresh().is_err(){this.notice="Could not start Share inbox check.".into();}
@@ -756,7 +764,7 @@ impl Desktop{
             Some(Ok(inventory))=>{
                 if inventory.batches.is_empty(){card=card.child(subtitle("No valid published batches.",c));}
                 for batch in &inventory.batches{
-                    let id=batch.id.clone();
+                    let id=batch.id.clone();let discard_id=id.clone();
                     card=card.child(div().flex().items_center().justify_between().gap_2()
                         .child(subtitle(format!("Batch {} · {} file(s) · {} bytes",&batch.id[..8],batch.count,batch.bytes),c))
                         .child(button(format!("share-inbox-stage-{}",batch.id),"Add to selection",c,false,cx.listener(move|this,_,_,cx|{
@@ -764,12 +772,41 @@ impl Desktop{
                                 if this.share_inbox.stage(id.clone()).is_err(){this.notice="Batch unavailable. Refresh Share inbox.".into();}
                                 cx.notify();
                             }
+                        })))
+                        .child(button(format!("share-inbox-discard-{}",batch.id),"Discard copy",c,false,cx.listener(move|this,_,_,cx|{
+                            if this.share_discard_idle(){this.share_inbox.request_discard(discard_id.clone(),false);}
+                            else{this.notice="Clear selection and finish file, queue and remote operations before discarding.".into();}
+                            cx.notify();
+                        }))));
+                }
+                for id in &inventory.partial_ids{
+                    let key=id.clone();
+                    card=card.child(div().flex().items_center().justify_between().gap_2()
+                        .child(subtitle(format!("Incomplete batch {}",&id[..8]),c))
+                        .child(button(format!("share-inbox-partial-{id}"),"Discard incomplete",c,false,cx.listener(move|this,_,_,cx|{
+                            if this.share_discard_idle(){this.share_inbox.request_discard(key.clone(),true);}
+                            else{this.notice="Clear selection and finish file, queue and remote operations before discarding.".into();}
+                            cx.notify();
                         }))));
                 }
                 if inventory.partial>0||inventory.invalid>0{
                     card=card.child(subtitle(format!("{} incomplete · {} invalid or unsupported. Preserved for explicit recovery.",inventory.partial,inventory.invalid),c));
                 }
             }
+        }
+        if let Some((id,partial))=&self.share_inbox.confirm{
+            card=card.child(panel(c).child(format!("Permanently discard {}batch {}?",if *partial{"incomplete "}else{""},&id[..8]))
+                .child(subtitle("Only the private inbox copy will be removed. Original files are not changed.",c))
+                .child(div().flex().gap_2()
+                    .child(button("share-discard-cancel","Keep copy",c,false,cx.listener(|this,_,_,cx|{this.share_inbox.confirm=None;cx.notify();})))
+                    .child(button("share-discard-confirm","Permanently discard",c,false,cx.listener(|this,_,_,cx|{
+                        if !this.share_discard_idle(){this.notice="File or remote operation is active. Discard not performed.".into();}
+                        else{this.notice=match this.share_inbox.discard_confirmed(){
+                            Ok(())=>"Private inbox copy discarded.".into(),
+                            Err(_)=>"Discard incomplete or unavailable. Refresh inbox; unexpected files are preserved.".into(),
+                        };}
+                        cx.notify();
+                    })))));
         }
         card
     }

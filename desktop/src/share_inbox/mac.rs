@@ -66,11 +66,52 @@ fn root()->io::Result<PathBuf>{
     })
 }
 
-enum ResultKind{Scan(io::Result<Inventory>),Stage(io::Result<Vec<PathBuf>>)}
+// One desktop process may use the inbox across configuration roots. Its
+// lease remains held until exit; the extension has its separate writer lock.
+#[derive(Clone)]
+struct Lease{root:PathBuf,_lock:std::sync::Arc<fs::File>}
+fn lock_file(root:&Path,name:&str,create:bool)->io::Result<fs::File>{
+    use std::os::unix::fs::OpenOptionsExt;
+    directory(root)?;
+    let path=root.join(name);
+    match fs::symlink_metadata(&path){
+        Ok(m) if m.file_type().is_file()=>{},
+        Err(e) if create&&e.kind()==io::ErrorKind::NotFound=>{},
+        Err(e)=>return Err(e),
+        _=>return Err(invalid()),
+    }
+    // Darwin O_NOFOLLOW | O_NONBLOCK: fail closed on substituted links/FIFOs.
+    let file=fs::OpenOptions::new().read(true).write(true).create(create).truncate(false)
+        .mode(0o600).custom_flags(0x100|0x4).open(path)?;
+    if !file.metadata()?.is_file(){return Err(invalid());}
+    match file.try_lock(){
+        Ok(())=>Ok(file),
+        Err(fs::TryLockError::WouldBlock)=>Err(io::ErrorKind::WouldBlock.into()),
+        Err(fs::TryLockError::Error(e))=>Err(e),
+    }
+}
+fn scan(existing:Option<Lease>)->io::Result<(Inventory,Option<Lease>)>{
+    let path=root()?;
+    if let Some(lease)=existing{
+        if path!=lease.root{return Err(unavailable());}
+        return Ok((inventory(&path)?,Some(lease)));
+    }
+    match directory(&path){
+        Ok(())=>{},
+        Err(e) if e.kind()==io::ErrorKind::NotFound=>return Ok((Inventory::default(),None)),
+        Err(e)=>return Err(e),
+    }
+    let lease=Lease{_lock:std::sync::Arc::new(lock_file(&path,".desktop.lock",true)?),root:path};
+    Ok((inventory(&lease.root)?,Some(lease)))
+}
+
+enum ResultKind{Scan(io::Result<(Inventory,Option<Lease>)>),Stage(io::Result<Vec<PathBuf>>)}
 #[derive(Default)]
 pub struct Controller{
     worker:Option<mpsc::Receiver<ResultKind>>,
     pub result:Option<Result<Inventory,io::ErrorKind>>,
+    lease:Option<Lease>,
+    pub confirm:Option<(String,bool)>,
 }
 impl Controller{
     pub fn busy(&self)->bool{self.worker.is_some()}
@@ -78,17 +119,41 @@ impl Controller{
         if self.busy(){return Err(io::Error::other("Share inbox already busy"));}
         let(tx,rx)=mpsc::sync_channel(1);
         thread::Builder::new().name("share-inbox".into()).spawn(move||{let _=tx.send(job());})?;
+        self.confirm=None;
         self.worker=Some(rx);
         Ok(())
     }
     pub fn refresh(&mut self)->io::Result<()>{
-        self.start(||ResultKind::Scan(root().and_then(|p|inventory(&p))))
+        let lease=self.lease.clone();
+        self.start(move||ResultKind::Scan(scan(lease)))
     }
     pub fn stage(&mut self,id:String)->io::Result<()>{
         if !self.result.as_ref().and_then(|r|r.as_ref().ok()).is_some_and(|r|r.batches.iter().any(|b|b.id==id)){
             return Err(invalid());
         }
-        self.start(move||ResultKind::Stage(root().and_then(|p|ready_paths(&p,&id).map(|(paths,_)|paths))))
+        let lease=self.lease.clone().ok_or_else(unavailable)?;
+        self.start(move||ResultKind::Stage(root().and_then(|p|{
+            if p!=lease.root{return Err(unavailable());}
+            ready_paths(&p,&id).map(|(paths,_)|paths)
+        })))
+    }
+    pub fn request_discard(&mut self,id:String,partial:bool){
+        if self.busy(){return;}
+        let known=self.result.as_ref().and_then(|r|r.as_ref().ok()).is_some_and(|r|
+            if partial{r.partial_ids.contains(&id)}else{r.batches.iter().any(|b|b.id==id)});
+        if known{self.confirm=Some((id,partial));}
+    }
+    // Synchronous and bounded: no new UI file selection/queue dispatch can
+    // interleave with the destructive operation. Caller must recheck idle.
+    pub fn discard_confirmed(&mut self)->io::Result<()>{
+        if self.busy(){return Err(invalid());}
+        let (id,partial)=self.confirm.take().ok_or_else(invalid)?;
+        let lease=self.lease.as_ref().ok_or_else(unavailable)?;
+        if root()?!=lease.root{return Err(unavailable());}
+        let _writer=lock_file(&lease.root,".writer.lock",false)?;
+        let result=discard(&lease.root,&id,partial);
+        self.result=Some(inventory(&lease.root).map_err(|e|e.kind()));
+        result
     }
     pub fn poll(&mut self)->Option<io::Result<Vec<PathBuf>>>{
         let receiver=self.worker.as_ref()?;
@@ -101,7 +166,8 @@ impl Controller{
         };
         self.worker=None;
         match event{
-            ResultKind::Scan(result)=>{self.result=Some(result.map_err(|e|e.kind()));None},
+            ResultKind::Scan(Ok((result,lease)))=>{self.lease=lease;self.result=Some(Ok(result));None},
+            ResultKind::Scan(Err(e))=>{self.result=Some(Err(e.kind()));None},
             ResultKind::Stage(result)=>Some(result),
         }
     }
@@ -109,6 +175,18 @@ impl Controller{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn exclusive_desktop_and_writer_locks(){
+        let t=tempfile::tempdir().unwrap();
+        let one=lock_file(t.path(),".desktop.lock",true).unwrap();
+        assert_eq!(lock_file(t.path(),".desktop.lock",true).unwrap_err().kind(),io::ErrorKind::WouldBlock);
+        drop(one);
+        assert!(lock_file(t.path(),".desktop.lock",true).is_ok());
+        assert!(lock_file(t.path(),".writer.lock",false).is_err());
+        let writer=lock_file(t.path(),".writer.lock",true).unwrap();
+        assert_eq!(lock_file(t.path(),".writer.lock",false).unwrap_err().kind(),io::ErrorKind::WouldBlock);
+        drop(writer);
+        assert!(lock_file(t.path(),".writer.lock",false).is_ok());
+    }
     #[test]fn explicit_team_group_suffix(){
         assert!(group_name("TESTTEAM01.com.sharecraft.desktop.share"));
         for bad in ["group.com.sharecraft.desktop.share","testteam01.com.sharecraft.desktop.share","TESTTEAM01.com.sharecraft.desktop.share.extra","OTHER.com.sharecraft.desktop.share"]{

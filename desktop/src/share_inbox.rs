@@ -1,6 +1,5 @@
-//! Read-only inspection of the entitled macOS Share Extension inbox.
-//! Published batches remain owned by the inbox; selection/queue/transfer users
-//! may retain paths. Never delete, move, or mark a batch consumed here.
+//! Bounded inspection and explicit recovery of the entitled macOS Share inbox.
+//! Discard requires exclusive desktop ownership, writer exclusion and idle UI.
 use std::{fs,io::{self,Read},path::{Path,PathBuf}};
 
 const MAX_FILES:usize=32;
@@ -11,7 +10,7 @@ const MAX_ENTRIES:usize=32;
 #[derive(Clone,Debug)]
 pub struct Batch{pub id:String,pub count:usize,pub bytes:u64}
 #[derive(Default,Debug)]
-pub struct Inventory{pub batches:Vec<Batch>,pub partial:usize,pub invalid:usize}
+pub struct Inventory{pub batches:Vec<Batch>,pub partial:usize,pub partial_ids:Vec<String>,pub invalid:usize}
 
 fn invalid()->io::Error{io::Error::new(io::ErrorKind::InvalidData,"invalid share inbox batch")}
 fn uuid(id:&str)->bool{
@@ -84,11 +83,75 @@ fn inventory(root:&Path)->io::Result<Inventory>{
                 Err(_)=>out.invalid+=1,
             }
         }else if let Some(id)=name.strip_prefix("partial-"){
-            if uuid(id)&&entry.file_type()?.is_dir(){out.partial+=1;}else{out.invalid+=1;}
-        }else if name!=".writer.lock"{out.invalid+=1;}
+            if uuid(id)&&entry.file_type()?.is_dir(){out.partial+=1;out.partial_ids.push(id.to_owned());}else{out.invalid+=1;}
+        }else if name!=".writer.lock"&&name!=".desktop.lock"{out.invalid+=1;}
     }
-    out.batches.sort_by(|a,b|a.id.cmp(&b.id));
+    out.batches.sort_by(|a,b|a.id.cmp(&b.id));out.partial_ids.sort();
     Ok(out)
+}
+
+
+// Inspect a bounded, flat writer layout before deleting anything. No recursive
+// traversal, links, arbitrary filenames at batch root, or unexpected contents.
+#[cfg(any(target_os="macos",test))]
+fn discard_layout(batch:&Path)->io::Result<(Vec<PathBuf>,Vec<PathBuf>)>{
+    directory(batch)?;
+    let mut files=Vec::new();
+    let mut folders=Vec::new();
+    let mut total=0u64;
+    for (i,entry) in fs::read_dir(batch)?.enumerate(){
+        if i>MAX_FILES{return Err(invalid());}
+        let entry=entry?;
+        let name=entry.file_name();
+        let name=name.to_str().ok_or_else(invalid)?;
+        let path=entry.path();
+        if name=="manifest.json"{
+            let m=fs::symlink_metadata(&path)?;
+            if !m.file_type().is_file()||m.len()>MAX_MANIFEST{return Err(invalid());}
+            files.push(path);continue;
+        }
+        let n=name.parse::<usize>().map_err(|_|invalid())?;
+        if n>=MAX_FILES||name!=n.to_string(){return Err(invalid());}
+        directory(&path)?;
+        for (j,file) in fs::read_dir(&path)?.enumerate(){
+            if j!=0{return Err(invalid());}
+            let file=file?;
+            let m=fs::symlink_metadata(file.path())?;
+            if !m.file_type().is_file(){return Err(invalid());}
+            total=total.checked_add(m.len()).filter(|n|*n<=MAX_BYTES).ok_or_else(invalid)?;
+            files.push(file.path());
+        }
+        folders.push(path);
+    }
+    Ok((files,folders))
+}
+
+// Caller holds the desktop lifetime lease and extension writer lock. Move
+// ready batches out of the published namespace before unlinking their files.
+// A crash or error leaves an incomplete batch, never a half-ready transfer.
+#[cfg(any(target_os="macos",test))]
+fn discard(root:&Path,id:&str,partial:bool)->io::Result<()>{
+    if !root.is_absolute()||!uuid(id){return Err(invalid());}
+    directory(root)?;
+    let target=root.join(format!("partial-{id}"));
+    if !partial{
+        let batch=root.join(format!("ready-{id}"));
+        let (expected,_)=ready_paths(root,id)?;
+        let (files,folders)=discard_layout(&batch)?;
+        if files.len()!=expected.len()+1||folders.len()!=expected.len()||!expected.iter().all(|p|files.contains(p)){
+            return Err(invalid());
+        }
+        match fs::symlink_metadata(&target){
+            Err(e) if e.kind()==io::ErrorKind::NotFound=>{},
+            Err(e)=>return Err(e),
+            Ok(_)=>return Err(invalid()),
+        }
+        fs::rename(batch,&target)?;
+    }
+    let (files,folders)=discard_layout(&target)?;
+    for file in files{fs::remove_file(file)?;}
+    for folder in folders{fs::remove_dir(folder)?;}
+    fs::remove_dir(target)
 }
 
 #[cfg(target_os="macos")]
@@ -140,6 +203,30 @@ mod tests{
         for i in 0..MAX_ENTRIES{fs::write(t.path().join(format!("extra-{i}")),b"").unwrap();}
         assert!(inventory(t.path()).is_err());
     }
+    #[test]fn explicit_discard_preserves_unknown_entries_and_originals(){
+        let t=tempfile::tempdir().unwrap();
+        let batch=fixture(t.path());
+        let original=t.path().join("original");
+        fs::write(&original,b"keep").unwrap();
+        fs::write(batch.join("extra"),b"unknown").unwrap();
+        assert!(discard(t.path(),ID,false).is_err());
+        assert!(batch.join("0/same.txt").is_file());
+        fs::remove_file(batch.join("extra")).unwrap();
+        discard(t.path(),ID,false).unwrap();
+        assert!(!batch.exists());
+        assert_eq!(fs::read(original).unwrap(),b"keep");
+        let partial=t.path().join(format!("partial-{ID}"));
+        fs::create_dir_all(partial.join("0")).unwrap();
+        fs::write(partial.join("0/interrupted"),b"partial").unwrap();
+        assert_eq!(inventory(t.path()).unwrap().partial_ids,vec![ID.to_owned()]);
+        fs::create_dir(partial.join("0/unexpected")).unwrap();
+        assert!(discard(t.path(),ID,true).is_err());
+        assert!(partial.join("0/interrupted").is_file());
+        fs::remove_dir(partial.join("0/unexpected")).unwrap();
+        discard(t.path(),ID,true).unwrap();
+        assert!(!partial.exists());
+        assert!(discard(t.path(),"../outside",true).is_err());
+    }
     #[cfg(unix)]
     #[test]fn reject_symlink_payload_and_directory(){
         use std::os::unix::fs::symlink;
@@ -150,6 +237,8 @@ mod tests{
         fs::remove_file(batch.join("0/same.txt")).unwrap();
         symlink(&outside,batch.join("0/same.txt")).unwrap();
         assert!(ready_paths(t.path(),ID).is_err());
+        assert!(discard(t.path(),ID,false).is_err());
+        assert!(outside.is_file());
         fs::remove_file(batch.join("0/same.txt")).unwrap();
         fs::remove_dir(batch.join("0")).unwrap();
         symlink(batch.join("1"),batch.join("0")).unwrap();
