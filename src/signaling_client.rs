@@ -139,6 +139,17 @@ impl Client{
             _=>self.unexpected(),
         }
     }
+    pub fn set_presence(&mut self,enabled:bool)->io::Result<()>{
+        if matches!(self.call(Request::SetPresence{enabled})?,Reply::Ok){Ok(())}else{self.unexpected()}
+    }
+    pub fn presence(&mut self,peers:&[String])->io::Result<Vec<String>>{
+        let requested:BTreeSet<_>=peers.iter().collect();
+        if peers.len()>32||requested.len()!=peers.len()||peers.iter().any(|p|!key_ok(p)||p==&self.local){return Err(invalid());}
+        let Reply::Presence{online}=self.call(Request::Presence{peers:peers.to_vec()})? else{return self.unexpected();};
+        let returned:BTreeSet<_>=online.iter().collect();
+        if online.len()!=returned.len()||!returned.is_subset(&requested){return self.unexpected();}
+        Ok(online)
+    }
     pub fn ping(&mut self)->io::Result<()>{
         if matches!(self.call(Request::Ping)?,Reply::Ok){Ok(())}else{self.unexpected()}
     }

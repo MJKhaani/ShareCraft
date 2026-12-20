@@ -49,6 +49,8 @@ fn dispatch(login:&Login,request:Request,manual_grants:bool)->io::Result<Reply>{
             None=>Ok(Reply::Empty),
         },
         Request::Ping=>Ok(Reply::Ok),
+        Request::SetPresence{enabled}=>{r.set_presence(&login.handle,enabled)?;Ok(Reply::Ok)}
+        Request::Presence{peers}=>Ok(Reply::Presence{online:r.presence(&login.handle,&peers)?}),
         _=>Err(invalid()),
     }
 }
@@ -187,6 +189,29 @@ mod tests{
     use super::*;
     use sharecraft::{identity,public_id,signaling::{Kind,relay::InvitationStatus},signaling_client::Client,signaling_wire::{FRAME_LIMIT,REQUEST_TIME}};
     use std::io::Write;
+    #[test]fn authenticated_opt_in_presence(){
+        let a=identity();let b=identity();let unknown=public_id(&identity());
+        let aid=public_id(&a);let bid=public_id(&b);
+        let shared=Arc::new(Mutex::new(Relay::new([aid.clone(),bid.clone()].into_iter().collect()).unwrap()));
+        let listener=bind_loopback("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr=listener.local_addr().unwrap();
+        let server=thread::spawn(move||{
+            let mut workers=Vec::new();
+            for _ in 0..2{let (socket,_)=listener.accept().unwrap();let relay=shared.clone();workers.push(thread::spawn(move||{let _=serve(socket,relay);}));}
+            for worker in workers{worker.join().unwrap();}
+        });
+        let mut x=Client::connect_local(addr,&a).unwrap();
+        let mut y=Client::connect_local(addr,&b).unwrap();
+        let query=vec![bid.clone(),unknown];
+        assert!(x.presence(&query).unwrap().is_empty());
+        y.set_presence(true).unwrap();
+        assert_eq!(x.presence(&query).unwrap(),vec![bid.clone()]);
+        assert!(x.presence(&[aid]).is_err());
+        assert!(x.presence(&[bid.clone(),bid]).is_err());
+        y.set_presence(false).unwrap();
+        assert!(x.presence(&query).unwrap().is_empty());
+        drop(x);drop(y);server.join().unwrap();
+    }
     #[test]fn loopback_authenticated_route(){
         let a=identity();let b=identity();
         let shared=Arc::new(Mutex::new(Relay::new([public_id(&a),public_id(&b)].into_iter().collect()).unwrap()));

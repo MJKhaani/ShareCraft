@@ -18,6 +18,8 @@ pub enum Request{
     Route{signal:serde_json::Value},
     Receive,
     Ping,
+    SetPresence{enabled:bool},
+    Presence{peers:Vec<String>},
 }
 #[derive(Serialize,Deserialize)]
 #[serde(tag="op",rename_all="snake_case")]
@@ -30,6 +32,7 @@ pub enum Reply{
     Invitations{invitations:Vec<Invitation>},
     InvitationStatus{status:InvitationStatus},
     Error{code:String},
+    Presence{online:Vec<String>},
 }
 fn read_exact_until(stream:&mut impl Wire,mut output:&mut [u8],until:Instant)->io::Result<()>{
     while !output.is_empty(){
