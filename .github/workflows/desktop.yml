@@ -95,6 +95,9 @@ jobs:
         run: |
           xcrun swiftc -swift-version 5 macos/share-extension/ShareStaging.swift macos/share-extension/ShareStagingTests.swift -o "$RUNNER_TEMP/sharecraft-share-staging-tests"
           "$RUNNER_TEMP/sharecraft-share-staging-tests"
+          xcrun swiftc -swift-version 5 -application-extension macos/share-extension/ShareStaging.swift macos/share-extension/ShareViewController.swift macos/share-extension/ShareControllerTests.swift -o "$RUNNER_TEMP/sharecraft-share-controller-tests"
+          "$RUNNER_TEMP/sharecraft-share-controller-tests"
+          python3 scripts/test_share_metadata.py
       - name: Validate native selection rejection
         if: runner.os == 'macOS'
         run: |
