@@ -50,6 +50,7 @@ fn dispatch(login:&Login,request:Request,manual_grants:bool)->io::Result<Reply>{
         },
         Request::Ping=>Ok(Reply::Ok),
         Request::SetPresence{enabled}=>{r.set_presence(&login.handle,enabled)?;Ok(Reply::Ok)}
+        Request::SetPresenceViewers{viewers}=>{r.set_presence_viewers(&login.handle,&viewers)?;Ok(Reply::Ok)}
         Request::Presence{peers}=>Ok(Reply::Presence{online:r.presence(&login.handle,&peers)?}),
         _=>Err(invalid()),
     }
@@ -202,9 +203,15 @@ mod tests{
         });
         let mut x=Client::connect_local(addr,&a).unwrap();
         let mut y=Client::connect_local(addr,&b).unwrap();
-        let query=vec![bid.clone(),unknown];
+        let query=vec![bid.clone(),unknown.clone()];
         assert!(x.presence(&query).unwrap().is_empty());
-        y.set_presence(true).unwrap();
+        y.set_presence_viewers(&[unknown.clone()]).unwrap();
+        assert!(x.presence(&query).unwrap().is_empty());
+        y.set_presence_viewers(&[aid.clone()]).unwrap();
+        assert_eq!(x.presence(&query).unwrap(),vec![bid.clone()]);
+        assert!(y.presence(&[aid.clone()]).unwrap().is_empty());
+        assert!(y.set_presence_viewers(&[bid.clone()]).is_err());
+        assert!(y.set_presence_viewers(&[aid.clone(),aid.clone()]).is_err());
         assert_eq!(x.presence(&query).unwrap(),vec![bid.clone()]);
         assert!(x.presence(&[aid]).is_err());
         assert!(x.presence(&[bid.clone(),bid]).is_err());

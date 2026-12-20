@@ -19,6 +19,7 @@ pub enum Request{
     Receive,
     Ping,
     SetPresence{enabled:bool},
+    SetPresenceViewers{viewers:Vec<String>},
     Presence{peers:Vec<String>},
 }
 #[derive(Serialize,Deserialize)]

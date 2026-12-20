@@ -294,7 +294,7 @@ pub mod relay {
     #[derive(Clone,Debug,PartialEq,Eq)]
     pub struct Handle {peer:String,epoch:String}
     struct QueuedSignal {session:String,bytes:Vec<u8>}
-    struct Client {epoch:String,until:Instant,queue:VecDeque<QueuedSignal>,advertise_presence:bool}
+    struct Client {epoch:String,until:Instant,queue:VecDeque<QueuedSignal>,presence_viewers:BTreeSet<String>}
     #[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
     pub struct Invitation {pub session:String,pub initiator:String,pub responder:String}
     #[derive(Clone,Copy,Debug,Serialize,Deserialize,PartialEq,Eq)]
@@ -358,7 +358,7 @@ pub mod relay {
             key(&c.peer)?.verify_prehash(&auth_digest(&c.peer,&c.nonce)?,&sig).map_err(|_|invalid("authentication failed"))?;
             if self.clients.contains_key(&c.peer)||self.clients.len()>=MAX_CLIENTS{return Err(invalid("relay admission unavailable"));}
             let epoch=new_session();
-            self.clients.insert(c.peer.clone(),Client{epoch:epoch.clone(),until:Instant::now()+CONNECTION_TTL,queue:VecDeque::new(),advertise_presence:false});
+            self.clients.insert(c.peer.clone(),Client{epoch:epoch.clone(),until:Instant::now()+CONNECTION_TTL,queue:VecDeque::new(),presence_viewers:BTreeSet::new()});
             Ok(Handle{peer:c.peer,epoch})
         }
         fn authorized(&self,h:&Handle)->bool{
@@ -384,14 +384,27 @@ pub mod relay {
             for peer in peers{
                 key(peer)?;
                 if peer==&h.peer||!seen.insert(peer){return Err(invalid("invalid presence query"));}
-                if self.clients.get(peer).is_some_and(|c|c.advertise_presence){online.push(peer.clone());}
+                if self.clients.get(peer).is_some_and(|c|c.presence_viewers.contains(&h.peer)){online.push(peer.clone());}
             }
             Ok(online)
         }
         /// Presence is opt-in per authenticated connection, never persisted.
         pub fn set_presence(&mut self,h:&Handle,enabled:bool)->io::Result<()>{
             self.check_connection(h)?;
-            self.clients.get_mut(&h.peer).ok_or_else(||invalid("relay connection unavailable"))?.advertise_presence=enabled;
+            if enabled{return Err(invalid("scoped presence viewers required"));}
+            self.set_presence_viewers(h,&[])
+        }
+        /// Replace the connection-scoped viewer ACL atomically. Empty withdraws presence.
+        /// Granting visibility does not grant transfer permission or reciprocal visibility.
+        pub fn set_presence_viewers(&mut self,h:&Handle,viewers:&[String])->io::Result<()>{
+            self.check_connection(h)?;
+            if viewers.len()>64{return Err(invalid("presence viewer list too large"));}
+            let mut next=BTreeSet::new();
+            for peer in viewers{
+                key(peer)?;
+                if peer==&h.peer||!next.insert(peer.clone()){return Err(invalid("invalid presence viewer"));}
+            }
+            self.clients.get_mut(&h.peer).ok_or_else(||invalid("relay connection unavailable"))?.presence_viewers=next;
             Ok(())
         }
         /// Authenticated initiator requests a fresh server-generated session.

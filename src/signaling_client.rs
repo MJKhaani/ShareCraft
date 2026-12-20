@@ -142,6 +142,11 @@ impl Client{
     pub fn set_presence(&mut self,enabled:bool)->io::Result<()>{
         if matches!(self.call(Request::SetPresence{enabled})?,Reply::Ok){Ok(())}else{self.unexpected()}
     }
+    pub fn set_presence_viewers(&mut self,viewers:&[String])->io::Result<()>{
+        let unique:BTreeSet<_>=viewers.iter().collect();
+        if viewers.len()>64||unique.len()!=viewers.len()||viewers.iter().any(|p|!key_ok(p)||p==&self.local){return Err(invalid());}
+        if matches!(self.call(Request::SetPresenceViewers{viewers:viewers.to_vec()})?,Reply::Ok){Ok(())}else{self.unexpected()}
+    }
     pub fn presence(&mut self,peers:&[String])->io::Result<Vec<String>>{
         let requested:BTreeSet<_>=peers.iter().collect();
         if peers.len()>32||requested.len()!=peers.len()||peers.iter().any(|p|!key_ok(p)||p==&self.local){return Err(invalid());}

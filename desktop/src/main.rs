@@ -501,7 +501,7 @@ impl Desktop{
             .child(button("remote-query",if self.remote_query{"Check remembered peers: On"}else{"Check remembered peers: Off"},c,false,cx.listener(|this,_,_,cx|{
                 if this.remote_enabled{this.remote_query=!this.remote_query;}else{this.notice="Enable remote connectivity first.".into();}cx.notify();
             })))
-            .child(subtitle("Both presence options are off by default. Advertising is visible to authenticated allowlisted peers who know your public key. Queries reveal remembered peer keys to the signaling service. Save while disconnected.",c))
+            .child(subtitle("Both presence options are off by default. Advertising is visible to authenticated remembered peers granted visibility at connection time. Queries reveal remembered peer keys to the signaling service. Save while disconnected.",c))
             .child(subtitle("Signaling server (numeric IP:PORT)",c)).child(self.field(5,c,window,cx))
             .child(subtitle("Expected TLS server name",c)).child(self.field(6,c,window,cx))
             .child(subtitle("Automatic system CA trust (default). Private CA: enter its independently verified SHA-256 fingerprint to retrieve it from the server.",c)).child(self.field(9,c,window,cx))

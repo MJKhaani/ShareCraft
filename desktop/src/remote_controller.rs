@@ -58,7 +58,7 @@ impl Controller{
                 drop(configured_ice(&config,turn.as_deref())?);
                 let mut client=config.connect(&key)?;
                 if flag.load(Ordering::Acquire){return Ok(());}
-                if config.advertise_presence{client.set_presence(true)?;}
+                if config.advertise_presence{client.set_presence_viewers(&contacts)?;}
                 let mut next_presence=Instant::now();
                 tx.try_send(Event::Connected).map_err(|_|io::ErrorKind::BrokenPipe)?;
                 let mut previous=Vec::new();
@@ -70,17 +70,17 @@ impl Controller{
                             match command{
                                 Command::Decline(i)=>{client.decide(&i,false)?;let invitations=client.invitations()?;tx.try_send(Event::Invitations(invitations.clone())).map_err(|_|io::ErrorKind::BrokenPipe)?;previous=invitations;},
                                 Command::Accept(i)=>{
-                                    if config.advertise_presence{client.set_presence(false)?;}
+                                    if config.advertise_presence{client.set_presence_viewers(&[])?;}
                                     let id=manager.receive_remote(client,i,root,configured_ice(&config,turn.as_deref())?)?;
                                     let _=tx.send(Event::Job(id));return Ok(());
                                 }
                                 Command::Text{peer,text}=>{
-                                    if config.advertise_presence{client.set_presence(false)?;}
+                                    if config.advertise_presence{client.set_presence_viewers(&[])?;}
                                     let id=manager.send_remote_text(client,peer,text,configured_ice(&config,turn.as_deref())?)?;
                                     let _=tx.send(Event::Job(id));return Ok(());
                                 }
                                 Command::Files{peer,paths}=>{
-                                    if config.advertise_presence{client.set_presence(false)?;}
+                                    if config.advertise_presence{client.set_presence_viewers(&[])?;}
                                     let id=manager.send_remote_files(client,peer,paths,configured_ice(&config,turn.as_deref())?)?;
                                     let _=tx.send(Event::Job(id));return Ok(());
                                 }
