@@ -255,3 +255,7 @@
 ## Milestone 52 — native Windows startup, macOS coverage
 - The Windows runner at `48081c4` opened both packaged setup windows from separate processes. Added the same test on Intel and Apple silicon macOS using WindowServer metadata for the two test processes only. This does not request screen capture or exercise transfer, app signing, or OS integrations.
 - A later Linux preview attempt failed negotiating the second invitation before verification; the earlier end-to-end Linux pass remains valid, but intermittent setup failures still need diagnosis.
+
+## Milestone 53 — native transfer-engine checks
+- At `0956b59`, Intel and Apple silicon macOS both opened two packaged setup windows, Windows repeated its startup pass, and Linux repeated exact remote file and text delivery. Windows/macOS desktop transfer UI, Windows 11 Explorer, and peer testing across real devices remain unverified.
+- Required standard CI now runs real WebRTC file and text consent and delivery tests on all four native Linux, Windows and macOS targets. These operate on two managers over loopback with disposable identities, not on the desktop UI or a public signaling server. Native results pending; no planning estimate change.
