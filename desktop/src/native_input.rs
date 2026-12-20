@@ -59,7 +59,7 @@ impl EntityInputHandler for Desktop{
             let (state,e)=self.input_parts(which);
             if state.active(which){
                 if let Some((text,marked,_))=state.composition.preview(e){
-                    let _=state.composition.commit(e,&text[marked],65536,true);
+                    if let Err(message)=state.composition.commit(e,&text[marked],65536,true){self.notice=message.into();}
                 }
             }
         }
@@ -93,7 +93,7 @@ impl EntityInputHandler for Desktop{
     }
     fn bounds_for_range(&mut self,range:Range<usize>,bounds:Bounds<Pixels>,window:&mut Window,_:&mut Context<Self>)->Option<Bounds<Pixels>>{
         let (text,_,_,_)=self.input_snapshot(self.input_owner_for_render(window)?);
-        byterange(&text,_range)?;Some(bounds)
+        byte_range(&text,range)?;Some(bounds)
     }
     fn character_index_for_point(&mut self,_:Point<Pixels>,_:&mut Window,_:&mut Context<Self>)->Option<usize>{None}
 }

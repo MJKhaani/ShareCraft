@@ -474,13 +474,7 @@ impl Desktop{
         let displayed=if self.turn_password.is_empty(){"Click and type relay password".into()}else{masked(&self.turn_password)};
         div().id("turn-password").track_focus(&focus).p_3().rounded_md().border_1()
             .border_color(rgb(if focused{c.accent}else{c.border})).bg(rgb(c.raised))
-            .relative().child(displayed)
-            .child(gpui::canvas(|_,_,_|(),move|bounds,(),window,cx|{
-                if native&&input_focus.is_focused(window){
-                    window.handle_input(&input_focus,gpui::ElementInputHandler::new(bounds,entity),cx);
-                }
-            }).absolute().size_full().top_0().left_0())
-            .on_click(move|_,window,_|window.focus(&focus))
+            .child(displayed).on_click(move|_,window,_|window.focus(&focus))
             .on_key_down(cx.listener(|this,event:&KeyDownEvent,_,cx|{
                 if this.turn_idle(){secret_edit(&mut this.turn_password,event);cx.notify();}
             }))
@@ -622,7 +616,13 @@ impl Desktop{
         let input_focus=focus.clone();let entity=cx.entity();
         div().id(("edit", u32::from(which))).track_focus(&focus)
             .p_3().rounded_md().border_1().border_color(rgb(if focused{c.accent}else{c.border})).bg(rgb(c.raised))
-            .child(displayed).on_click(move|_,window,_|window.focus(&focus))
+            .relative().child(displayed)
+            .child(gpui::canvas(|_,_,_|(),move|bounds,(),window,cx|{
+                if native&&input_focus.is_focused(window){
+                    window.handle_input(&input_focus,gpui::ElementInputHandler::new(bounds,entity),cx);
+                }
+            }).absolute().size_full().top_0().left_0())
+            .on_click(move|_,window,_|window.focus(&focus))
             .on_key_down(cx.listener(move|this,event:&KeyDownEvent,_,cx|{
                 if multiline&&this.ime.active(which){if event.keystroke.key=="escape"{this.ime.cancel();cx.stop_propagation();cx.notify();}return;}
                 #[cfg(feature="remote-connectivity")]
