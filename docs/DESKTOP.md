@@ -105,3 +105,5 @@ Linux CI opens two isolated startup windows and runs a separate two-profile test
 5. Record the two platforms, commit, outcome of each step, and unverified items. A successful feature build and automated tests are not a live two-desktop pass. Windows Explorer primary menu acceptance still requires a separate signed MSIX test on Windows 11.
 
 Remove only the disposable profiles and certificates you created after stopping the clients and relay.
+
+Windows MSIX builds validate the version before packaging and publish the output only after successful SDK packaging and, when requested, signing and verification. The previous artifact is preserved on those failures. Installer manifest parsing disallows DTDs and external XML resolution. Windows still enforces package signature and publisher trust during installation.

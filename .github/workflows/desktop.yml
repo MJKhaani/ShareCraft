@@ -41,6 +41,20 @@ jobs:
         shell: pwsh
         run: |
           ./windows/shell/build-msix.ps1 -Executable desktop/target/release/sharecraft-desktop.exe -Output windows-msix
+      - name: Verify invalid package version preserves existing artifact
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $package = 'windows-msix/ShareCraft-x64.msix'
+          $before = (Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash
+          $rejected = $false
+          try {
+            ./windows/shell/build-msix.ps1 -Executable desktop/target/release/sharecraft-desktop.exe -Output windows-msix -Version 1.65536.0.0
+          } catch {
+            if ($_.Exception.Message -notlike 'MSIX version components*') { throw }
+            $rejected = $true
+          }
+          if (-not $rejected -or (Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash -ne $before) { throw 'Invalid version altered the existing package' }
       - name: Verify installer rejects the unsigned validation package
         if: runner.os == 'Windows'
         shell: pwsh

@@ -267,3 +267,7 @@
 ## Milestone 55 — explicit Windows package status and downgrade prevention
 - Corrected the Windows SDK include needed by the Explorer launch fixture. Windows package installation can now show current-user package version by publisher and refuses an older package without removing the installed build. Existing Windows signature enforcement remains in place.
 - Native packaging CI checks that the unsigned MSIX is rejected without installation. Local packaging and stale-SVG checks passed; Windows CI and real signed installation remain pending. Native packages planning estimate moves from 40% to 42%.
+
+## Milestone 56 — transactional Windows packaging and manifest parsing
+- Milestone 54 CI 50591456386 passed 11 of 12 targets; the Windows graphical job failed compiling the Explorer test because SHParseDisplayName was undeclared. Milestone 55 adds the missing SDK header; its CI 50593694334 was queued and remote preview 50593694328 running at inspection.
+- MSIX build rejects out-of-range version components and stages the candidate privately until SDK packing and optional signing/verification succeed. Publication uses same-volume file replacement, preserving earlier artifacts on build/signing failures. Installer manifest parsing prohibits DTDs/external resolution and bounds XML characters. Added Windows CI regression for invalid version preserving the previous artifact. Native verification pending; signed installation and Explorer runtime still pending. Native packages planning estimate 43%; SVG synchronized.

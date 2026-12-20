@@ -39,7 +39,18 @@ try {
         throw 'Package is unsigned or has no valid manifest. A trusted signature is required.'
     }
     $reader = [IO.StreamReader]::new($entry.Open())
-    try { [xml]$manifest = $reader.ReadToEnd() } finally { $reader.Dispose() }
+    try {
+        $settings = [System.Xml.XmlReaderSettings]::new()
+        $settings.DtdProcessing = [System.Xml.DtdProcessing]::Prohibit
+        $settings.XmlResolver = $null
+        $settings.MaxCharactersInDocument = 65536
+        $xmlReader = [System.Xml.XmlReader]::Create($reader,$settings)
+        try {
+            $manifest = [System.Xml.XmlDocument]::new()
+            $manifest.XmlResolver = $null
+            $manifest.Load($xmlReader)
+        } finally { $xmlReader.Dispose() }
+    } finally { $reader.Dispose() }
     if ($manifest.Package.Identity.Name -cne 'ShareCraft.Desktop' -or
         $manifest.Package.Identity.Publisher -cne $Publisher -or
         $manifest.Package.Identity.ProcessorArchitecture -cne 'x64') {

@@ -14,6 +14,9 @@ function Check-Native { if ($LASTEXITCODE -ne 0) { throw "Native command failed:
 $exe = (Resolve-Path -LiteralPath $Executable).Path
 $logoPath = (Resolve-Path -LiteralPath $Logo).Path
 if ((Split-Path $exe -Leaf) -ine 'sharecraft-desktop.exe') { throw 'Expected native sharecraft-desktop.exe' }
+$parsedVersion = [version]$Version
+if ($parsedVersion.Major -lt 1 -and $parsedVersion.Minor -eq 0 -and $parsedVersion.Build -eq 0 -and $parsedVersion.Revision -eq 0) { throw 'Package version must not be zero' }
+if (@($parsedVersion.Major,$parsedVersion.Minor,$parsedVersion.Build,$parsedVersion.Revision) | Where-Object { $_ -gt 65535 }) { throw 'MSIX version components must be at most 65535' }
 $certificate = $null
 if ($CertificateThumbprint) {
     if ($CertificateThumbprint -notmatch '^[0-9a-fA-F]{40}$') { throw 'Invalid certificate thumbprint' }
@@ -78,17 +81,28 @@ try {
     if (-not $sdk) { throw 'Windows SDK MakeAppx not found' }
     $makeappx = Join-Path $sdk.FullName 'x64/makeappx.exe'
     $package = Join-Path $outputPath 'ShareCraft-x64.msix'
-    & $makeappx pack /d $layout /p $package /o
+    # Build and verify in the private work directory before publishing.
+    $candidate = Join-Path $work 'ShareCraft-x64.msix'
+    & $makeappx pack /d $layout /p $candidate /o
     Check-Native
     # Native SDK validation remains enabled (no /nv).
     if ($certificate) {
         $signtool = Join-Path $sdk.FullName 'x64/signtool.exe'
-        & $signtool sign /sha1 $CertificateThumbprint /fd SHA256 $package
+        & $signtool sign /sha1 $CertificateThumbprint /fd SHA256 $candidate
         Check-Native
-        & $signtool verify /pa $package
+        & $signtool verify /pa $candidate
         Check-Native
     } else {
         Write-Warning 'Unsigned development MSIX. Sign with a trusted publisher certificate before installation.'
+    }
+    # Stage on the output volume; replace only after successful SDK validation/signing.
+    $staged = Join-Path $outputPath ('.ShareCraft-' + [Guid]::NewGuid().ToString('N') + '.msix')
+    try {
+        Copy-Item -LiteralPath $candidate -Destination $staged
+        if ([IO.File]::Exists($package)) { [IO.File]::Replace($staged,$package,$null) }
+        else { [IO.File]::Move($staged,$package) }
+    } finally {
+        if ([IO.File]::Exists($staged)) { [IO.File]::Delete($staged) }
     }
     Write-Output $package
 } finally {
