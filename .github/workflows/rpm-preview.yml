@@ -1,0 +1,53 @@
+name: Fedora native RPM preview
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'desktop/**'
+      - 'src/**'
+      - 'Cargo.*'
+      - 'packaging/rpm/**'
+      - 'scripts/package_rpm.sh'
+      - 'scripts/package_desktop.py'
+      - 'resources/logo.png'
+      - '.github/workflows/rpm-preview.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  rpm:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    container: fedora:44
+    timeout-minutes: 75
+    steps:
+      - name: Install native build dependencies
+        run: |
+          dnf install -y git gcc gcc-c++ clang clang-devel make cmake pkgconf-pkg-config fontconfig-devel freetype-devel wayland-devel libxkbcommon-devel libxkbcommon-x11-devel libxcb-devel libX11-devel vulkan-loader-devel openssl-devel curl-minimal python3 rpm-build cpio desktop-file-utils rust cargo
+      - uses: actions/checkout@v4
+      - name: Build Fedora-native desktop
+        run: |
+          rustc --version
+          cargo test --release --manifest-path desktop/Cargo.toml --bin sharecraft-desktop
+          cargo build --release --manifest-path desktop/Cargo.toml
+      - name: Build and validate RPM
+        run: bash scripts/package_rpm.sh desktop/target/release/sharecraft-desktop rpm-dist
+      - name: Install and remove package
+        shell: bash
+        run: |
+          set -euo pipefail
+          ! rpm -q sharecraft-desktop
+          dnf install -y ./rpm-dist/*.rpm
+          rpm -q sharecraft-desktop
+          cmp /usr/bin/sharecraft-desktop desktop/target/release/sharecraft-desktop
+          profile="$(mktemp -d)"
+          trap 'rm -rf -- "$profile"' EXIT
+          HOME="$profile" XDG_CONFIG_HOME="$profile/config" /usr/bin/sharecraft-desktop --version
+          dnf remove -y --noautoremove sharecraft-desktop
+          test ! -e /usr/bin/sharecraft-desktop
+          test ! -e /usr/share/applications/sharecraft.desktop
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fedora-x86_64-rpm-preview
+          path: rpm-dist/*.rpm
+          if-no-files-found: error
