@@ -259,3 +259,7 @@
 ## Milestone 53 — native transfer-engine checks
 - At `0956b59`, Intel and Apple silicon macOS both opened two packaged setup windows, Windows repeated its startup pass, and Linux repeated exact remote file and text delivery. Windows/macOS desktop transfer UI, Windows 11 Explorer, and peer testing across real devices remain unverified.
 - Required standard CI now runs real WebRTC file and text consent and delivery tests on all four native Linux, Windows and macOS targets. These operate on two managers over loopback with disposable identities, not on the desktop UI or a public signaling server. Native results pending; no planning estimate change.
+
+## Milestone 54 — exercise the Windows Explorer command with real selections
+- Native Windows package CI now invokes the built IExplorerCommand with a real mixed file/folder selection (spaces, percent, ampersand and Unicode). A build-only executable captures the exact staged arguments and proves the COM handler launches the expected adjacent executable with the `--` separator. The probe is not part of the MSIX or desktop ZIP.
+- Native validation is pending. This test is independent of signed Windows 11 installation and primary context menu appearance. No planning estimate change.

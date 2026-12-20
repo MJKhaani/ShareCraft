@@ -4,10 +4,78 @@
 #include <shobjidl.h>
 #include <wrl/client.h>
 #include <iostream>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <memory>
 #include "command_line.h"
 
 using Microsoft::WRL::ComPtr;
 #define CHECK(x) do { if (!(x)) { std::cerr << "failed at line " << __LINE__ << ": " << #x << "\n"; return 1; } } while (0)
+namespace {
+struct Apartment {
+    HRESULT status = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    ~Apartment() { if (SUCCEEDED(status)) CoUninitialize(); }
+};
+struct TemporaryDirectory {
+    std::filesystem::path path;
+    ~TemporaryDirectory() {
+        if (!path.empty()) {
+            std::error_code error;
+            std::filesystem::remove_all(path, error);
+        }
+    }
+};
+struct TestOutput {
+    ~TestOutput() { SetEnvironmentVariableW(L"SHARECRAFT_SHELL_TEST_OUTPUT", nullptr); }
+};
+int check_mixed_selection(IExplorerCommand& handler) {
+    Apartment apartment;
+    CHECK(SUCCEEDED(apartment.status));
+    GUID id{};
+    CHECK(SUCCEEDED(CoCreateGuid(&id)));
+    wchar_t unique[40]{};
+    CHECK(StringFromGUID2(id, unique, 40));
+    TemporaryDirectory temp{std::filesystem::temp_directory_path() / unique};
+    CHECK(std::filesystem::create_directory(temp.path));
+    const auto folder = temp.path / L"folder \u03a9 & space";
+    const auto file = temp.path / L"file % space.txt";
+    CHECK(std::filesystem::create_directory(folder));
+    { std::ofstream stream(file); CHECK(stream.good()); stream << "dummy"; }
+    const auto output = temp.path / L"invocation.bin";
+    CHECK(SetEnvironmentVariableW(L"SHARECRAFT_SHELL_TEST_OUTPUT", output.c_str()));
+    TestOutput reset;
+
+    PIDLIST_ABSOLUTE file_id = nullptr, folder_id = nullptr;
+    auto result = SHParseDisplayName(file.c_str(), nullptr, &file_id, 0, nullptr);
+    std::unique_ptr<void, decltype(&CoTaskMemFree)> file_owner(file_id, CoTaskMemFree);
+    CHECK(SUCCEEDED(result));
+    result = SHParseDisplayName(folder.c_str(), nullptr, &folder_id, 0, nullptr);
+    std::unique_ptr<void, decltype(&CoTaskMemFree)> folder_owner(folder_id, CoTaskMemFree);
+    CHECK(SUCCEEDED(result));
+    PCIDLIST_ABSOLUTE entries[]{file_id, folder_id};
+    ComPtr<IShellItemArray> selection;
+    CHECK(SUCCEEDED(SHCreateShellItemArrayFromIDLists(2, entries, selection.GetAddressOf())));
+    EXPCMDSTATE state{};
+    CHECK(SUCCEEDED(handler.GetState(selection.Get(), FALSE, &state)) && state == ECS_ENABLED);
+    CHECK(SUCCEEDED(handler.Invoke(selection.Get(), nullptr)));
+
+    for (int attempt = 0; attempt < 100 && !std::filesystem::exists(output); ++attempt) Sleep(50);
+    std::ifstream recorded(output, std::ios::binary);
+    CHECK(recorded.good());
+    const std::string actual{std::istreambuf_iterator<char>(recorded), std::istreambuf_iterator<char>()};
+    std::wstring expected;
+    for (const auto& argument : {std::wstring(L"--"), file.wstring(), folder.wstring()}) {
+        expected.append(argument);
+        expected.push_back(L'\0');
+    }
+    CHECK(actual == std::string(reinterpret_cast<const char*>(expected.data()),
+                                expected.size() * sizeof(wchar_t)));
+    std::cout << "Explorer command staged a real mixed file/folder selection with exact arguments.\n";
+    return 0;
+}
+} // namespace
+
 int wmain(int argc, wchar_t** argv) {
     const std::wstring exe = L"C:\\Program Files\\ShareCraft\\sharecraft-desktop.exe";
     const std::vector<std::wstring> paths = {L"C:\\a file.txt", L"C:\\folder\\", L"C:\\Unicode \u03a9.txt",
@@ -53,6 +121,7 @@ int wmain(int argc, wchar_t** argv) {
     EXPCMDSTATE state{};
     CHECK(SUCCEEDED(handler->GetState(nullptr, FALSE, &state)) && state == ECS_HIDDEN);
     CHECK(handler->Invoke(nullptr, nullptr) == E_INVALIDARG);
+    CHECK(check_mixed_selection(*handler.Get()) == 0);
     handler.Reset(); factory.Reset();
     CHECK(unload() == S_OK);
     FreeLibrary(dll);

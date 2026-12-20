@@ -17,5 +17,12 @@ add_executable(shell_tests tests.cpp)
 target_compile_features(shell_tests PRIVATE cxx_std_17)
 target_compile_options(shell_tests PRIVATE /W4 /EHsc /utf-8)
 target_link_libraries(shell_tests PRIVATE shell32 ole32 uuid)
+# The DLL launches the executable beside it. Use a disposable argv recorder
+# in the CMake build directory; build-msix.ps1 copies the real app separately.
+add_executable(shell_launch_probe test_launch_probe.cpp)
+target_compile_features(shell_launch_probe PRIVATE cxx_std_17)
+target_compile_options(shell_launch_probe PRIVATE /W4 /EHsc /utf-8)
+set_target_properties(shell_launch_probe PROPERTIES OUTPUT_NAME "sharecraft-desktop")
+add_dependencies(shell_tests shell_launch_probe)
 enable_testing()
 add_test(NAME shell_contract COMMAND shell_tests "$<TARGET_FILE:ShareCraftCommand>")
