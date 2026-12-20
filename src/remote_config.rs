@@ -53,6 +53,24 @@ impl RemoteConfig{
         };
         crate::signaling_client::Client::connect_tls(address,name,cfg,key)
     }
+    /// Explicit transient TURN credentials. Never serialized or included in errors.
+    /// Supports a single TURN server alongside the configured STUN servers.
+    #[cfg(feature="webrtc-engine")]
+    pub fn ice_servers_with_turn(&self,url:&str,username:&str,password:&str)->io::Result<Vec<webrtc::ice_transport::ice_server::RTCIceServer>>{
+        let mut servers=self.ice_servers()?;
+        let host=url.strip_prefix("turn:").or_else(||url.strip_prefix("turns:")).ok_or_else(invalid)?;
+        let (address,transport)=host.split_once('?').map_or((host,None),|(a,t)|(a,Some(t)));
+        if address.is_empty()||address.len()>253||address.bytes().any(|b|!(b.is_ascii_alphanumeric()||matches!(b,b'.'|b'-'|b':'|b'['|b']')))
+            ||transport.is_some_and(|t|!matches!(t,"transport=udp"|"transport=tcp"))
+            ||(url.starts_with("turns:")&&transport==Some("transport=udp"))
+            ||username.is_empty()||username.len()>512||username.chars().any(char::is_control)
+            ||password.is_empty()||password.len()>1024||password.chars().any(char::is_control)
+            ||servers.len()>=8{return Err(invalid());}
+        servers.push(webrtc::ice_transport::ice_server::RTCIceServer{
+            urls:vec![url.to_owned()],username:username.to_owned(),credential:password.to_owned(),..Default::default()
+        });
+        Ok(servers)
+    }
     #[cfg(feature="webrtc-engine")]
     pub fn ice_servers(&self)->io::Result<Vec<webrtc::ice_transport::ice_server::RTCIceServer>>{
         self.validate()?;
@@ -88,6 +106,22 @@ mod tests{
         let mut c=RemoteConfig::default();c.endpoint=Some("0.0.0.0:52639".parse().unwrap());assert!(c.validate().is_err());
         c.endpoint=None;c.ca_certificate=Some("relative.der".into());assert!(c.validate().is_err());
         c.ca_certificate=None;c.server_name="https://localhost".into();assert!(c.validate().is_err());
+    }
+    #[cfg(feature="webrtc-engine")]
+    #[test]fn transient_turn_credentials_are_validated_and_not_serialized(){
+        let mut c=RemoteConfig::default();
+        assert!(c.ice_servers_with_turn("turn:relay.example.org:3478","user","secret").is_err());
+        c.enabled=true;c.endpoint=Some("127.0.0.1:52639".parse().unwrap());c.server_name="localhost".into();
+        c.stun_servers.push("stun:stun.example.org:3478".into());
+        let servers=c.ice_servers_with_turn("turn:relay.example.org:3478?transport=tcp","user","secret").unwrap();
+        assert_eq!(servers.len(),2);assert_eq!(servers[1].username,"user");assert_eq!(servers[1].credential,"secret");
+        let serialized=serde_json::to_string(&c).unwrap();assert!(!serialized.contains("secret"));assert!(!serialized.contains("relay.example"));
+        for url in ["stun:relay.example.org","turn:user:secret@relay.example.org","turns:relay.example.org?transport=udp","turn:relay.example.org?transport=other","turn:"]{
+            assert!(c.ice_servers_with_turn(url,"user","secret").is_err());
+        }
+        assert!(c.ice_servers_with_turn("turn:relay.example.org","user","").is_err());
+        c.stun_servers=vec!["stun:example.org".into();8];
+        assert!(c.ice_servers_with_turn("turn:relay.example.org","user","secret").is_err());
     }
     #[cfg(feature="signaling-tls")]
     #[test]fn disabled_connection_fails_before_network(){

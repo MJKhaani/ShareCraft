@@ -3,6 +3,7 @@ use crate::data_channel::{BinaryChannel,MAX_PACKET};
 use bytes::Bytes;
 use std::{io,sync::{Arc,atomic::{AtomicBool,Ordering}},time::{Duration,Instant}};
 use tokio::{runtime::Handle,sync::mpsc,time::timeout};
+pub type IceServer=webrtc::ice_transport::ice_server::RTCIceServer;
 use webrtc::{api::APIBuilder,data_channel::{RTCDataChannel,data_channel_message::DataChannelMessage,data_channel_init::RTCDataChannelInit,data_channel_state::RTCDataChannelState},peer_connection::{RTCPeerConnection,configuration::RTCConfiguration,sdp::session_description::RTCSessionDescription},ice_transport::ice_server::RTCIceServer};
 const LABEL:&str="sharecraft_binary_v1";
 const SDP_LIMIT:usize=64*1024;
