@@ -335,3 +335,6 @@
 
 ## Milestone 76 — session-scoped LAN receiver controls
 - Milestone 75 standard CI 50602673477 and remote preview 50602673487 queued; Fedora preview 50602673444 running at inspection. Extracted receiver lifecycle from runtime startup; pause stops TCP admission and LAN discovery, preserves manager and existing jobs, resume rebinds original effective socket and discovery settings, failed listener cleanup, explicit tray pause/resume and diagnostics controls. Session-only; remote signaling and outgoing transfers unaffected. Added loopback stop/rebind regression. Native GUI and CI verification pending. Tray estimate 79%; SVG regenerated.
+
+## Milestone 77 — Unicode word editing and stable vertical navigation
+- Milestone 76 standard CI 50602853477 and remote preview 50602853475 queued; Fedora preview 50602853542 running at inspection. Added Unicode word movement, Shift selection and word deletion across nonsecret desktop fields (Option on macOS, Ctrl elsewhere), grapheme-safe boundaries and preferred logical column across short multiline rows. Undo/redo, horizontal edits and selection reset preferred column. Added regression tests for accented Latin, Arabic, joined emoji and short-line navigation. Full native IME, pointer selection and visual-line navigation remain pending; native CI not yet verified. Graphical text editing estimate 72%; SVG regenerated.

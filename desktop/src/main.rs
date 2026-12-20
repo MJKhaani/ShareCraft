@@ -618,7 +618,17 @@ impl Desktop{
                 let shortcut=(k.modifiers.control||k.modifiers.platform)&&!k.modifiers.alt;
                 let shift=k.modifiers.shift;
                 let mut result=Ok(());
-                if shortcut{
+                // macOS uses Option for word navigation; other targets use Ctrl.
+                let word_modifier=if cfg!(target_os="macos"){k.modifiers.alt&&!k.modifiers.control&&!k.modifiers.platform}else{k.modifiers.control&&!k.modifiers.alt&&!k.modifiers.platform};
+                if word_modifier&&matches!(k.key.as_str(),"left"|"right"|"backspace"|"delete")&&!k.modifiers.function{
+                    match k.key.as_str(){
+                        "left"=>target.word_left(shift),
+                        "right"=>target.word_right(shift),
+                        "backspace"=>target.delete_word_left(),
+                        "delete"=>target.delete_word_right(),
+                        _=>unreachable!(),
+                    }
+                }else if shortcut{
                     match k.key.as_str(){
                         "a"=>target.select_all(),
                         "z" if shift=>target.redo(),

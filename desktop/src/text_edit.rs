@@ -5,7 +5,7 @@ const HISTORY_LIMIT:usize=32;
 #[derive(Clone,Default)]
 struct Snapshot{value:String,anchor:usize,cursor:usize}
 #[derive(Default)]
-pub struct Editor{current:Snapshot,undo:VecDeque<Snapshot>,redo:VecDeque<Snapshot>}
+pub struct Editor{current:Snapshot,undo:VecDeque<Snapshot>,redo:VecDeque<Snapshot>,preferred_column:Option<usize>}
 fn floor_boundary(s:&str,at:usize)->usize{
     if at>=s.len(){return s.len();}
     s.grapheme_indices(true).map(|(i,_)|i).take_while(|i|*i<=at).last().unwrap_or(0)
@@ -26,19 +26,22 @@ impl Editor{
     pub fn clear(&mut self){*self=Self::default();}
     fn selection(&self)->Range<usize>{self.current.anchor.min(self.current.cursor)..self.current.anchor.max(self.current.cursor)}
     pub fn selected(&self)->&str{&self.text()[self.selection()]}
-    pub fn select_all(&mut self){self.current.anchor=0;self.current.cursor=self.len();}
-    fn checkpoint(&mut self){push_bounded(&mut self.undo,self.current.clone());self.redo.clear();}
+    pub fn select_all(&mut self){self.preferred_column=None;self.current.anchor=0;self.current.cursor=self.len();}
+    fn checkpoint(&mut self){self.preferred_column=None;push_bounded(&mut self.undo,self.current.clone());self.redo.clear();}
     pub fn undo(&mut self){
+        self.preferred_column=None;
         if let Some(previous)=self.undo.pop_back(){
             let old=std::mem::replace(&mut self.current,previous);push_bounded(&mut self.redo,old);
         }
     }
     pub fn redo(&mut self){
+        self.preferred_column=None;
         if let Some(next)=self.redo.pop_back(){
             let old=std::mem::replace(&mut self.current,next);push_bounded(&mut self.undo,old);
         }
     }
     fn move_to(&mut self,target:usize,extend:bool){
+        self.preferred_column=None;
         self.current.cursor=floor_boundary(self.text(),target);
         if !extend{self.current.anchor=self.current.cursor;}
     }
@@ -59,6 +62,36 @@ impl Editor{
             else{self.text().grapheme_indices(true).map(|(i,_)|i).find(|i|*i>self.current.cursor).unwrap_or(self.len())};
         self.move_to(next,extend);
     }
+    // Word boundaries use Unicode word segmentation, not ASCII whitespace.
+    // Movement skips separators and punctuation between word segments.
+    fn word_left_target(&self)->usize{
+        let cursor=self.current.cursor;
+        self.text().unicode_word_indices().map(|(i,_)|i).take_while(|i|*i<cursor).last().unwrap_or(0)
+    }
+    fn word_right_target(&self)->usize{
+        let cursor=self.current.cursor;
+        self.text().unicode_word_indices().map(|(i,w)|i+w.len()).find(|i|*i>cursor).unwrap_or(self.len())
+    }
+    pub fn word_left(&mut self,extend:bool){
+        let selection=self.selection();
+        let next=if !extend&&!selection.is_empty(){selection.start}else{self.word_left_target()};
+        self.move_to(next,extend);
+    }
+    pub fn word_right(&mut self,extend:bool){
+        let selection=self.selection();
+        let next=if !extend&&!selection.is_empty(){selection.end}else{ceil_boundary(self.text(),self.word_right_target())};
+        self.move_to(next,extend);
+    }
+    pub fn delete_word_left(&mut self){
+        if self.delete_selection(){return;}
+        let start=floor_boundary(self.text(),self.word_left_target());
+        self.remove(start..self.current.cursor);
+    }
+    pub fn delete_word_right(&mut self){
+        if self.delete_selection(){return;}
+        let end=ceil_boundary(self.text(),self.word_right_target());
+        self.remove(self.current.cursor..end);
+    }
     pub fn home(&mut self,extend:bool,document:bool){
         let next=if document{0}else{self.text()[..self.current.cursor].rfind('\n').map(|i|i+1).unwrap_or(0)};
         self.move_to(next,extend);
@@ -71,7 +104,7 @@ impl Editor{
         let text=self.text();let cursor=self.current.cursor;
         let start=text[..cursor].rfind('\n').map(|i|i+1).unwrap_or(0);
         let end=text[cursor..].find('\n').map(|i|cursor+i).unwrap_or(text.len());
-        let column=text[start..cursor].graphemes(true).count();
+        let column=self.preferred_column.unwrap_or_else(||text[start..cursor].graphemes(true).count());
         let (other_start,other_end)=if down{
             if end==text.len(){return;}
             let next=end+1;
@@ -84,6 +117,7 @@ impl Editor{
         let next=text[other_start..other_end].grapheme_indices(true).nth(column)
             .map(|(i,_)|other_start+i).unwrap_or(other_end);
         self.move_to(next,extend);
+        self.preferred_column=Some(column);
     }
     fn remove(&mut self,range:Range<usize>)->bool{
         if range.is_empty(){return false;}
@@ -171,6 +205,26 @@ mod tests{
         assert_eq!(&e.text()[e.current.cursor..],"c\nx");
         e.vertical(true,false);assert_eq!(e.current.cursor,e.len());
         e.vertical(false,false);assert_eq!(&e.text()[e.current.cursor..],"c\nx");
+    }
+    #[test]fn word_navigation_and_deletion_are_unicode_safe(){
+        let mut e=Editor::new("café, سلام world".into());
+        e.word_left(true);assert_eq!(e.selected(),"world");
+        e.delete_word_left();assert_eq!(e.text(),"café, سلام ");
+        e.delete_word_left();assert_eq!(e.text(),"café, ");
+        e.undo();assert_eq!(e.text(),"café, سلام ");
+        e.home(false,true);e.word_right(true);assert_eq!(e.selected(),"café");
+        e.delete_word_right();assert_eq!(e.text(),", سلام ");
+        let mut e=Editor::new("a\u{301} 👩‍💻 b".into());
+        e.home(false,true);e.word_right(false);assert_eq!(&e.text()[..e.current.cursor],"a\u{301}");
+        e.delete_word_right();assert_eq!(e.text(),"a\u{301}");
+    }
+    #[test]fn vertical_navigation_preserves_preferred_column(){
+        let mut e=Editor::new("abcde\nx\n12345".into());
+        e.home(false,true);for _ in 0..4{e.right(false);}
+        e.vertical(true,false);assert_eq!(&e.text()[e.current.cursor..],"\n12345");
+        e.vertical(true,false);assert_eq!(&e.text()[e.current.cursor..],"5");
+        e.vertical(false,false);e.left(false);e.vertical(false,false);
+        assert_eq!(e.current.cursor,0);
     }
     #[test]fn rendering_never_changes_payload(){
         let mut e=Editor::new("hello".into());e.left(false);
