@@ -93,7 +93,7 @@ final class ShareBatchWriter {
             guard files.count < limits.files else { throw ShareStageError.limit }
             let name = source.lastPathComponent
             guard source.isFileURL, !name.isEmpty, name != ".", name != "..",
-                  !name.contains("/"), !name.contains("\0"), name.utf8.count <= 255 else {
+                  !name.contains("/"), !name.contains("\\"), !name.contains("\0"), name.utf8.count <= 255 else {
                 throw ShareStageError.invalidFile
             }
             // O_NONBLOCK prevents a selected FIFO from blocking before fstat;

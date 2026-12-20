@@ -6,6 +6,8 @@ mod tray;
 mod notifications;
 mod native_input;
 mod native_open;
+#[cfg(any(target_os="macos",test))]
+mod share_inbox;
 mod integration;
 mod nautilus;
 mod text_edit;
@@ -85,6 +87,8 @@ struct Desktop{
     send_queue:send_queue::Queue,
     review_pages:HashMap<u64,usize>,
     recovery:recovery::Recovery,
+    #[cfg(target_os="macos")]
+    share_inbox:share_inbox::Controller,
     direct_draft:Editor,direct_focus:FocusHandle,label_draft:Editor,label_focus:FocusHandle,
     remote_enabled:bool,remote_startup:bool,remote_relay_only:bool,remote_advertise:bool,remote_query:bool,remote_fields:[Editor;5],remote_focus:[FocusHandle;5],
     #[cfg(feature="remote-connectivity")]
@@ -142,7 +146,7 @@ impl Desktop{
             }
             controller
         };
-        Self{remote_enabled,remote_startup,remote_relay_only,remote_advertise,remote_query,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]turn_secret:None,#[cfg(feature="remote-connectivity")]turn_keychain_busy:false,#[cfg(feature="remote-connectivity")]turn_url:Editor::default(),#[cfg(feature="remote-connectivity")]turn_user:Editor::default(),#[cfg(feature="remote-connectivity")]turn_password:Zeroizing::new(Vec::new()),#[cfg(feature="remote-connectivity")]turn_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_controller,#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_text:Editor::default(),#[cfg(feature="remote-connectivity")]remote_text_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,dark,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,ime:Default::default(),integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
+        Self{remote_enabled,remote_startup,remote_relay_only,remote_advertise,remote_query,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]turn_secret:None,#[cfg(feature="remote-connectivity")]turn_keychain_busy:false,#[cfg(feature="remote-connectivity")]turn_url:Editor::default(),#[cfg(feature="remote-connectivity")]turn_user:Editor::default(),#[cfg(feature="remote-connectivity")]turn_password:Zeroizing::new(Vec::new()),#[cfg(feature="remote-connectivity")]turn_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_controller,#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_text:Editor::default(),#[cfg(feature="remote-connectivity")]remote_text_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,dark,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,ime:Default::default(),integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),#[cfg(target_os="macos")]share_inbox:Default::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
     }
     fn tick(&mut self){
         self.rt.reap_failed_receiver();
@@ -163,6 +167,13 @@ impl Desktop{
         self.integration.poll();
         self.preflight.poll();
         self.recovery.poll();
+        #[cfg(target_os="macos")]
+        if let Some(result)=self.share_inbox.poll(){
+            match result{
+                Ok(paths)=>{self.page=Page::Devices;self.stage_files(paths);},
+                Err(_)=>self.notice="Share inbox batch unavailable or changed. Refresh and review again.".into(),
+            }
+        }
         self.dispatch_queue();
         self.poll_scan();
         if self.auto_scan&&self.page==Page::Devices&&self.scan.is_none()&&Instant::now()>=self.next_scan{self.refresh();}
@@ -729,6 +740,39 @@ impl Desktop{
     fn save(&mut self,settings:Settings){
         let r=self.rt.save_settings(settings);self.report(r,"Settings saved. Restart ShareCraft to apply service changes.");
     }
+    #[cfg(target_os="macos")]
+    fn share_inbox_panel(&self,c:Colors,cx:&mut Context<Self>)->Div{
+        let mut card=panel(c).child("macOS Share inbox")
+            .child(subtitle("Review files prepared by the Share Extension. Copies stay in the inbox until explicitly managed; staging never sends them.",c))
+            .child(button("share-inbox-refresh",if self.share_inbox.busy(){"Checking…"}else{"Refresh Share inbox"},c,false,cx.listener(|this,_,_,cx|{
+                if !this.share_inbox.busy(){
+                    if this.share_inbox.refresh().is_err(){this.notice="Could not start Share inbox check.".into();}
+                    cx.notify();
+                }
+            })));
+        match &self.share_inbox.result{
+            None=>{},
+            Some(Err(_))=>{card=card.child(subtitle("Share inbox unavailable. Requires a signed app with its matching App Group entitlement.",c));},
+            Some(Ok(inventory))=>{
+                if inventory.batches.is_empty(){card=card.child(subtitle("No valid published batches.",c));}
+                for batch in &inventory.batches{
+                    let id=batch.id.clone();
+                    card=card.child(div().flex().items_center().justify_between().gap_2()
+                        .child(subtitle(format!("Batch {} · {} file(s) · {} bytes",&batch.id[..8],batch.count,batch.bytes),c))
+                        .child(button(format!("share-inbox-stage-{}",batch.id),"Add to selection",c,false,cx.listener(move|this,_,_,cx|{
+                            if !this.share_inbox.busy(){
+                                if this.share_inbox.stage(id.clone()).is_err(){this.notice="Batch unavailable. Refresh Share inbox.".into();}
+                                cx.notify();
+                            }
+                        }))));
+                }
+                if inventory.partial>0||inventory.invalid>0{
+                    card=card.child(subtitle(format!("{} incomplete · {} invalid or unsupported. Preserved for explicit recovery.",inventory.partial,inventory.invalid),c));
+                }
+            }
+        }
+        card
+    }
     fn devices(&self,c:Colors,window:&Window,cx:&mut Context<Self>)->Div{
         let mut list=div().flex().flex_col().gap_2()
             .child(title("Nearby devices"))
@@ -783,6 +827,8 @@ impl Desktop{
             }
             list=list.child(selected);
         }
+        #[cfg(target_os="macos")]
+        {list=list.child(self.share_inbox_panel(c,cx));}
         list=list.child(panel(c).child("Prepare files and folders")
             .child(div().id("external-file-drop").p_5().rounded_lg().border_1().border_color(rgb(c.accent))
                 .bg(rgb(c.raised)).child("Drop files or folders here")
