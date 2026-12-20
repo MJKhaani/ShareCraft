@@ -79,7 +79,7 @@
     {
       "feature": "Native share-menu integration",
       "label": "Native share menus",
-      "percent": 96
+      "percent": 97
     },
     {
       "feature": "WebRTC connectivity",
@@ -89,7 +89,7 @@
     {
       "feature": "Native installation packages",
       "label": "Native packages",
-      "percent": 68
+      "percent": 70
     },
     {
       "feature": "System integration manager",

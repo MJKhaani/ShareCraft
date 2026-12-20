@@ -19,6 +19,8 @@ def metadata(team, version):
         "CFBundleDisplayName": "Share with ShareCraft",
         "CFBundleExecutable": "ShareCraftShare",
         "CFBundlePackageType": "XPC!",
+        "CFBundleSupportedPlatforms": ["MacOSX"],
+        "LSMinimumSystemVersion": "13.0",
         "CFBundleVersion": version,
         "CFBundleShortVersionString": version,
         "ShareCraftAppGroup": group,

@@ -9,6 +9,11 @@ fi
 # Neither certificates nor passwords are imported by this script.
 identity="${SHARECRAFT_MACOS_SIGN_IDENTITY:-}"
 notary="${SHARECRAFT_MACOS_NOTARY_PROFILE:-}"
+share_team="${SHARECRAFT_MACOS_SHARE_TEAM_ID:-}"
+if [[ -n "$share_team" ]] && { [[ ! "$share_team" =~ ^[A-Z0-9]{10}$ ]] || [[ -z "$identity" || -z "$notary" ]]; }; then
+    echo "Share Extension requires an explicit Team ID, Developer ID signing identity and notarization profile" >&2
+    exit 2
+fi
 if [[ -n "$notary" && -z "$identity" ]]; then
     echo "Notarization requires an explicit Developer ID signing identity" >&2
     exit 2
@@ -37,13 +42,41 @@ binary="$app/Contents/MacOS/sharecraft-desktop"
 test -x "$binary"
 test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist")" = com.sharecraft.desktop
 if [[ -n "$identity" ]]; then
-    # The current bundle has a single native executable and no nested code.
     # Refuse unexpected nested code rather than applying blanket --deep signing.
     if [[ -d "$app/Contents/Frameworks" || -d "$app/Contents/PlugIns" || -d "$app/Contents/XPCServices" ]]; then
         echo "Nested code requires an explicit signing order" >&2
         exit 1
     fi
-    codesign --force --options runtime --timestamp --sign "$identity" "$app"
+    if [[ -n "$share_team" ]]; then
+        repo="$(cd "$(dirname "$0")/.." && pwd)"
+        version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$app/Contents/Info.plist")"
+        bash "$repo/scripts/build_macos_share_extension.sh" "$binary" "$share_team" "$version" "$work/share-build"
+        mkdir "$app/Contents/PlugIns"
+        appex="$app/Contents/PlugIns/ShareCraftShare.appex"
+        metadata="$work/share-build/metadata"
+        mv "$work/share-build/ShareCraftShare.appex" "$appex"
+        # Explicit inside-out signing: each executable has only its own entitlements.
+        codesign --force --options runtime --timestamp --sign "$identity" --entitlements "$metadata/ShareExtension.entitlements" "$appex"
+        codesign --verify --strict --verbose=2 "$appex"
+        codesign --force --options runtime --timestamp --sign "$identity" --entitlements "$metadata/Host-AppGroup.entitlements" "$app"
+        for bundle in "$appex" "$app"; do
+            details="$(codesign -d --verbose=4 "$bundle" 2>&1)"
+            grep -Fx "TeamIdentifier=$share_team" <<<"$details" >/dev/null
+            grep '^Authority=Developer ID Application:' <<<"$details" >/dev/null
+        done
+        codesign -d --entitlements - "$appex" > "$work/extension-entitlements.plist"
+        codesign -d --entitlements - "$app" > "$work/host-entitlements.plist"
+        python3 - "$metadata" "$work/extension-entitlements.plist" "$work/host-entitlements.plist" <<'PY'
+import plistlib, sys
+from pathlib import Path
+metadata = Path(sys.argv[1])
+for expected, actual in (("ShareExtension.entitlements", sys.argv[2]), ("Host-AppGroup.entitlements", sys.argv[3])):
+    if plistlib.loads((metadata / expected).read_bytes()) != plistlib.loads(Path(actual).read_bytes()):
+        raise SystemExit("Signed entitlement mismatch: " + expected)
+PY
+    else
+        codesign --force --options runtime --timestamp --sign "$identity" "$app"
+    fi
     codesign --verify --strict --deep --verbose=2 "$app"
 fi
 ln -s /Applications "$work/layout/Applications"
@@ -67,6 +100,14 @@ test -x "$mount/ShareCraft.app/Contents/MacOS/sharecraft-desktop"
 cmp "$binary" "$mount/ShareCraft.app/Contents/MacOS/sharecraft-desktop"
 if [[ -n "$identity" ]]; then
     codesign --verify --strict --deep --verbose=2 "$mount/ShareCraft.app"
+fi
+if [[ -n "$share_team" ]]; then
+    mounted_appex="$mount/ShareCraft.app/Contents/PlugIns/ShareCraftShare.appex"
+    test -x "$mounted_appex/Contents/MacOS/ShareCraftShare"
+    cmp "$appex/Contents/MacOS/ShareCraftShare" "$mounted_appex/Contents/MacOS/ShareCraftShare"
+    cmp "$appex/Contents/Info.plist" "$mounted_appex/Contents/Info.plist"
+else
+    test ! -e "$mount/ShareCraft.app/Contents/PlugIns"
 fi
 cmp "$app/Contents/Info.plist" "$mount/ShareCraft.app/Contents/Info.plist"
 cmp "$app/Contents/Resources/logo.png" "$mount/ShareCraft.app/Contents/Resources/logo.png"

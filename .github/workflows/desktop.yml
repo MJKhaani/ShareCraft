@@ -98,6 +98,21 @@ jobs:
           xcrun swiftc -swift-version 5 -application-extension macos/share-extension/ShareStaging.swift macos/share-extension/ShareViewController.swift macos/share-extension/ShareControllerTests.swift -o "$RUNNER_TEMP/sharecraft-share-controller-tests"
           "$RUNNER_TEMP/sharecraft-share-controller-tests"
           python3 scripts/test_share_metadata.py
+      - name: Build native Share Extension bundle fixture (not distributed)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture="$(mktemp -d)"
+          trap 'rm -rf -- "$fixture"' EXIT
+          bash scripts/build_macos_share_extension.sh desktop/target/release/sharecraft-desktop TESTTEAM01 0.1.0 "$fixture/extension"
+          test -x "$fixture/extension/ShareCraftShare.appex/Contents/MacOS/ShareCraftShare"
+          printf 'keep existing artifact\n' > "$fixture/existing.dmg"
+          if SHARECRAFT_MACOS_SHARE_TEAM_ID=TESTTEAM01 SHARECRAFT_MACOS_SIGN_IDENTITY= SHARECRAFT_MACOS_NOTARY_PROFILE= bash scripts/package_macos_dmg.sh "desktop-dist/sharecraft-desktop-${{ matrix.name }}.zip" "$fixture/existing.dmg"; then
+            echo "Unsigned Share Extension packaging was not rejected" >&2
+            exit 1
+          fi
+          test "$(cat "$fixture/existing.dmg")" = "keep existing artifact"
       - name: Validate native selection rejection
         if: runner.os == 'macOS'
         run: |

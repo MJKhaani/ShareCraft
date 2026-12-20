@@ -11,6 +11,8 @@ class MetadataTests(unittest.TestCase):
         host = files["Host-AppGroup.entitlements"]
         group = "TESTTEAM01.com.sharecraft.desktop.share"
         self.assertEqual(info["ShareCraftAppGroup"], group)
+        self.assertEqual(info["CFBundleSupportedPlatforms"], ["MacOSX"])
+        self.assertEqual(info["LSMinimumSystemVersion"], "13.0")
         self.assertEqual(extension["com.apple.security.application-groups"], [group])
         self.assertEqual(host["com.apple.security.application-groups"], [group])
         self.assertTrue(extension["com.apple.security.app-sandbox"])
