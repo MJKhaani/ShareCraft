@@ -92,6 +92,10 @@ struct Desktop{
     #[cfg(feature="remote-connectivity")]
     remote_peer_focus:FocusHandle,
     #[cfg(feature="remote-connectivity")]
+    remote_text:Editor,
+    #[cfg(feature="remote-connectivity")]
+    remote_text_focus:FocusHandle,
+    #[cfg(feature="remote-connectivity")]
     remote_job:Option<u64>,
     #[cfg(feature="remote-connectivity")]
     remote_seen:std::collections::BTreeSet<String>,
@@ -120,7 +124,7 @@ impl Desktop{
             }
             controller
         };
-        Self{remote_enabled,remote_startup,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]remote_controller,#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,dark,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
+        Self{remote_enabled,remote_startup,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]remote_controller,#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_text:Editor::default(),#[cfg(feature="remote-connectivity")]remote_text_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,dark,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
     }
     fn tick(&mut self){
         #[cfg(feature="remote-connectivity")]
@@ -421,11 +425,12 @@ impl Desktop{
             let k=key.clone();
             body=body.child(button(format!("remote-peer-{key}"),label.clone(),c,false,cx.listener(move|this,_,_,cx|{this.remote_peer=Editor::new(k.clone());cx.notify();})));
         }
-        body=body.child(subtitle("Send the currently staged files or the current text draft from the Devices page. The recipient must accept the invitation, compare codes, and approve content.",c))
-            .child(button("remote-send-text","Send text draft remotely",c,false,cx.listener(|this,_,_,cx|{
+        body=body.child(subtitle("Send the files staged on this page or compose a remote message below. The recipient must accept the invitation, compare codes, and approve content.",c))
+            .child(self.field(11,c,window,cx))
+            .child(button("remote-send-text","Send text remotely",c,false,cx.listener(|this,_,_,cx|{
                 let key=this.remote_peer.text().trim().to_owned();
                 if key==this.rt.manager.public_id(){this.notice="Cannot send to your own identity.".into();return;}
-                let result=this.remote_controller.text(key,this.draft.text().to_owned());
+                let result=this.remote_controller.text(key,this.remote_text.text().to_owned());
                 this.report(result,"Remote text request queued; draft retained.");cx.notify();
             })))
             .child(button("remote-send-files","Send staged files remotely",c,false,cx.listener(|this,_,_,cx|{
@@ -454,16 +459,19 @@ impl Desktop{
             3=>(self.direct_focus.clone(),&self.direct_draft,"IP:PORT PUBLIC_KEY",512),
             #[cfg(feature="remote-connectivity")]
             10=>(self.remote_peer_focus.clone(),&self.remote_peer,"Recipient public key",128),
+            #[cfg(feature="remote-connectivity")]
+            11=>(self.remote_text_focus.clone(),&self.remote_text,"Type a remote message",65536),
             5..=9=>{let i=usize::from(which-5);(self.remote_focus[i].clone(),&self.remote_fields[i],["127.0.0.1:52639","localhost","Optional CA file","stun:example.org:3478","Optional private CA SHA-256 fingerprint"][i],[128,253,4096,4096,95][i])},
             _=>(self.label_focus.clone(),&self.label_draft,"Remembered device label",256),
         };
+        let multiline=matches!(which,0|11);
         let focused=focus.is_focused(window);
         let displayed=editor.display(focused,hint);
         div().id(("edit", u32::from(which))).track_focus(&focus)
             .p_3().rounded_md().border_1().border_color(rgb(if focused{c.accent}else{c.border})).bg(rgb(c.raised))
             .child(displayed).on_click(move|_,window,_|window.focus(&focus))
             .on_key_down(cx.listener(move|this,event:&KeyDownEvent,_,cx|{
-                let target=match which{0=>&mut this.draft,1=>&mut this.name_draft,2=>&mut this.listen_draft,3=>&mut this.direct_draft,5..=9=>&mut this.remote_fields[usize::from(which-5)],#[cfg(feature="remote-connectivity")]10=>&mut this.remote_peer,_=>&mut this.label_draft};
+                let target=match which{0=>&mut this.draft,1=>&mut this.name_draft,2=>&mut this.listen_draft,3=>&mut this.direct_draft,5..=9=>&mut this.remote_fields[usize::from(which-5)],#[cfg(feature="remote-connectivity")]10=>&mut this.remote_peer,#[cfg(feature="remote-connectivity")]11=>&mut this.remote_text,_=>&mut this.label_draft};
                 let k=&event.keystroke;
                 let shortcut=(k.modifiers.control||k.modifiers.platform)&&!k.modifiers.alt;
                 let shift=k.modifiers.shift;
@@ -482,7 +490,7 @@ impl Desktop{
                         }
                         "v"=>{
                             if let Some(text)=cx.read_from_clipboard().and_then(|item|item.text()){
-                                result=target.insert(&text,limit,which==0);
+                                result=target.insert(&text,limit,multiline);
                             }
                         }
                         "home"=>target.home(shift,true),
@@ -494,15 +502,15 @@ impl Desktop{
                     match k.key.as_str(){
                         "left"=>target.left(shift),
                         "right"=>target.right(shift),
-                        "up" if which==0=>target.vertical(false,shift),
-                        "down" if which==0=>target.vertical(true,shift),
+                        "up" if multiline=>target.vertical(false,shift),
+                        "down" if multiline=>target.vertical(true,shift),
                         "home"=>target.home(shift,false),
                         "end"=>target.end(shift,false),
                         "backspace"=>target.backspace(),
                         "delete"=>target.delete(),
-                        "enter" if which==0=>result=target.insert("\n",limit,true),
+                        "enter" if multiline=>result=target.insert("\n",limit,true),
                         _=>{
-                            if let Some(text)=&k.key_char{result=target.insert(text,limit,which==0);}
+                            if let Some(text)=&k.key_char{result=target.insert(text,limit,multiline);}
                             else{return;}
                         }
                     }

@@ -243,3 +243,7 @@
 
 ## Milestone 49 — Linux graphical preview startup smoke
 - Milestone 48's four native preview builds and standard CI passed. Added an isolated Linux X11 check that starts two separate profiles from the staged remote desktop archive and requires both windows to be visible at once. It uses a private virtual display with TCP disabled. CI runtime pending; identity unlock, invitation and content checks, and native Windows and macOS runtime verification remain separate. No product capability or planning estimate change.
+
+## Milestone 50 — remote desktop file verification and text composition
+- Standard CI and the four native previews passed at `2b1a33f`. The packaged two-profile Linux test verified both invitation and content refusal, no rejected file publication, a byte-identical approved file and sender receipt, reconnect, and explicit disconnect.
+- Remote Devices now has its own editable message draft and no longer requires a LAN device selection to compose a remote message. The packaged Linux smoke also checks separate consent, exact copied received text, sender acknowledgement, and reconnect. The extended test and native platform acceptance are pending. No planning estimate change.

@@ -1,4 +1,4 @@
-"""Linux GUI acceptance of authenticated connection, invitation decline, and disconnect.
+"""Linux GUI acceptance of authenticated connection, file and text consent, and disconnect.
 
 Run from a staged preview under a private Xvfb. No real profiles, passwords,
 files, keychain entries, or network endpoints are used.
@@ -290,6 +290,37 @@ class LoopbackJourney:
             click(window, "devices")
             find_text(window, "listening for invitations")
 
+    def send_remote_text(self, windows):
+        sender, receiver = windows["sender"], windows["receiver"]
+        body = "ShareCraft remote message fixture"
+        command("xdotool", "windowraise", sender, "windowfocus", "--sync", sender)
+        click(sender, "test recipient")
+        x, y = find_text(sender, "type a remote message")
+        click_at(sender, x, y)
+        time.sleep(0.25)
+        command("xdotool", "type", "--delay", "30", "--clearmodifiers", "--", body)
+        find_text(sender, body)
+        click(sender, "send text remotely")
+        command("xdotool", "windowraise", receiver, "windowfocus", "--sync", receiver)
+        click(receiver, "accept invitation")
+        if verification_code(sender) != verification_code(receiver):
+            raise RuntimeError("Text transfer verification codes did not match")
+        for window in (sender, receiver):
+            command("xdotool", "windowraise", window, "windowfocus", "--sync", window)
+            click(window, "codes match")
+        find_text(receiver, "bytes of text")
+        click(receiver, "accept")
+        find_text(sender, "text acknowledged", seconds=45)
+        click(receiver, "copy received text")
+        contents = command("xclip", "-selection", "clipboard", "-out", capture_output=True).stdout
+        if contents != body.encode("utf-8"):
+            raise RuntimeError("Received remote message did not match the sent text")
+        for window in (sender, receiver):
+            command("xdotool", "windowraise", window, "windowfocus", "--sync", window)
+            click(window, "devices")
+            find_text(window, "listening for invitations")
+        print("Approved text matched exactly on the receiver, sender acknowledged, and both reconnected.", flush=True)
+
     def run(self, windows):
         if self.relay is None or self.relay.poll() is not None:
             raise RuntimeError("Disposable TLS relay did not start")
@@ -308,6 +339,7 @@ class LoopbackJourney:
         try:
             self.review_file_content(windows, accept=False)
             self.review_file_content(windows, accept=True)
+            self.send_remote_text(windows)
         except Exception:
             if location := os.environ.get("SHARECRAFT_GUI_CAPTURE_DIR"):
                 directory = Path(location)
