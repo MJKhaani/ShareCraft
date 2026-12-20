@@ -4,6 +4,7 @@ mod launch_args;
 mod instance;
 mod tray;
 mod notifications;
+mod native_input;
 mod native_open;
 mod integration;
 mod nautilus;
@@ -78,6 +79,7 @@ struct Desktop{
     name_draft:Editor,listen_draft:Editor,name_focus:FocusHandle,listen_focus:FocusHandle,
     tray_ready:bool,close_policy:Rc<Cell<bool>>,
     notifier:notifications::Notifier,
+    ime:native_input::State,
     integration:integration::Controller,
     rates:rates::Rates,preflight:preflight::Preflight,transfer_filter:TransferFilter,
     send_queue:send_queue::Queue,
@@ -140,7 +142,7 @@ impl Desktop{
             }
             controller
         };
-        Self{remote_enabled,remote_startup,remote_relay_only,remote_advertise,remote_query,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]turn_secret:None,#[cfg(feature="remote-connectivity")]turn_keychain_busy:false,#[cfg(feature="remote-connectivity")]turn_url:Editor::default(),#[cfg(feature="remote-connectivity")]turn_user:Editor::default(),#[cfg(feature="remote-connectivity")]turn_password:Zeroizing::new(Vec::new()),#[cfg(feature="remote-connectivity")]turn_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_controller,#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_text:Editor::default(),#[cfg(feature="remote-connectivity")]remote_text_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,dark,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
+        Self{remote_enabled,remote_startup,remote_relay_only,remote_advertise,remote_query,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]turn_secret:None,#[cfg(feature="remote-connectivity")]turn_keychain_busy:false,#[cfg(feature="remote-connectivity")]turn_url:Editor::default(),#[cfg(feature="remote-connectivity")]turn_user:Editor::default(),#[cfg(feature="remote-connectivity")]turn_password:Zeroizing::new(Vec::new()),#[cfg(feature="remote-connectivity")]turn_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_controller,#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_text:Editor::default(),#[cfg(feature="remote-connectivity")]remote_text_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,dark,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,ime:Default::default(),integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
     }
     fn tick(&mut self){
         self.rt.reap_failed_receiver();
@@ -271,6 +273,7 @@ impl Desktop{
         }
     }
     fn enqueue_selected(&mut self,files:bool){
+        if !files&&self.ime.active(0){self.notice="Finish or cancel text composition before queueing.".into();return;}
         let Some(peer)=self.selected_peer()else{self.notice="Select a recipient first.".into();return;};
         let recipient=send_queue::Recipient{address:peer.address,key:peer.key,label:peer.name};
         let payload=if files{send_queue::Payload::Files(self.pending_files.paths().to_vec())}
@@ -300,6 +303,7 @@ impl Desktop{
         self.report(result,"File job started. Compare codes with the recipient.");
     }
     fn send_draft(&mut self){
+        if self.ime.active(0){self.notice="Finish or cancel text composition before sending.".into();return;}
         let Some(peer)=self.selected_peer()else{self.notice="Select a recipient first.".into();return;};
         if self.draft.is_empty(){self.notice="Enter text before sending.".into();return;}
         let result=self.rt.manager.send_text(peer.address,peer.key,self.draft.text().to_owned());
@@ -470,7 +474,13 @@ impl Desktop{
         let displayed=if self.turn_password.is_empty(){"Click and type relay password".into()}else{masked(&self.turn_password)};
         div().id("turn-password").track_focus(&focus).p_3().rounded_md().border_1()
             .border_color(rgb(if focused{c.accent}else{c.border})).bg(rgb(c.raised))
-            .child(displayed).on_click(move|_,window,_|window.focus(&focus))
+            .relative().child(displayed)
+            .child(gpui::canvas(|_,_,_|(),move|bounds,(),window,cx|{
+                if native&&input_focus.is_focused(window){
+                    window.handle_input(&input_focus,gpui::ElementInputHandler::new(bounds,entity),cx);
+                }
+            }).absolute().size_full().top_0().left_0())
+            .on_click(move|_,window,_|window.focus(&focus))
             .on_key_down(cx.listener(|this,event:&KeyDownEvent,_,cx|{
                 if this.turn_idle(){secret_edit(&mut this.turn_password,event);cx.notify();}
             }))
@@ -566,6 +576,7 @@ impl Desktop{
             .child(button("remote-send-text","Send text remotely",c,false,cx.listener(|this,_,_,cx|{
                 let key=this.remote_peer.text().trim().to_owned();
                 if key==this.rt.manager.public_id(){this.notice="Cannot send to your own identity.".into();return;}
+                if this.ime.active(11){this.notice="Finish or cancel text composition before sending.".into();cx.notify();return;}
                 let result=this.remote_controller.text(key,this.remote_text.text().to_owned());
                 this.report(result,"Remote text request queued; draft retained.");cx.notify();
             })))
@@ -606,11 +617,14 @@ impl Desktop{
         };
         let multiline=matches!(which,0|11);
         let focused=focus.is_focused(window);
-        let displayed=editor.display(focused,hint);
+        let native=multiline;
+        let displayed=if native&&focused{self.ime.display(which,editor).unwrap_or_else(||editor.display(focused,hint))}else{editor.display(focused,hint)};
+        let input_focus=focus.clone();let entity=cx.entity();
         div().id(("edit", u32::from(which))).track_focus(&focus)
             .p_3().rounded_md().border_1().border_color(rgb(if focused{c.accent}else{c.border})).bg(rgb(c.raised))
             .child(displayed).on_click(move|_,window,_|window.focus(&focus))
             .on_key_down(cx.listener(move|this,event:&KeyDownEvent,_,cx|{
+                if multiline&&this.ime.active(which){if event.keystroke.key=="escape"{this.ime.cancel();cx.stop_propagation();cx.notify();}return;}
                 #[cfg(feature="remote-connectivity")]
                 if matches!(which,12|13)&&!this.turn_idle(){return;}
                 let target=match which{0=>&mut this.draft,1=>&mut this.name_draft,2=>&mut this.listen_draft,3=>&mut this.direct_draft,5..=9=>&mut this.remote_fields[usize::from(which-5)],#[cfg(feature="remote-connectivity")]10=>&mut this.remote_peer,#[cfg(feature="remote-connectivity")]11=>&mut this.remote_text,#[cfg(feature="remote-connectivity")]12=>&mut this.turn_url,#[cfg(feature="remote-connectivity")]13=>&mut this.turn_user,_=>&mut this.label_draft};
@@ -662,6 +676,7 @@ impl Desktop{
                         "delete"=>target.delete(),
                         "enter" if multiline=>result=target.insert("\n",limit,true),
                         _=>{
+                            if multiline{return;}
                             if let Some(text)=&k.key_char{result=target.insert(text,limit,multiline);}
                             else{return;}
                         }
@@ -1139,6 +1154,8 @@ impl Desktop{
 }
 impl Render for Desktop{
     fn render(&mut self,window:&mut Window,cx:&mut Context<Self>)->impl IntoElement{
+        if self.ime.active(0)&&self.input_owner_for_render(window)!=Some(0)||self.ime.active(11)&&self.input_owner_for_render(window)!=Some(11){self.ime.cancel();}
+
         let c=Colors::new(self.dark);
         let jobs=self.rt.manager.snapshots();
         let pending=jobs.iter().filter(|s|matches!(s.phase,Phase::Verify|Phase::AwaitingApproval)).count();

@@ -50,6 +50,7 @@ impl Composition{
         Some((text,start..start+pending.preedit.len(),start+pending.selection.start..start+pending.selection.end))
     }
     pub fn cancel(&mut self){self.pending=None;}
+    pub fn replacement(&self,editor:&Editor)->Option<Range<usize>>{let p=self.pending.as_ref()?;if p.baseline!=editor.text(){return None;}utf16_range(editor.text(),p.replacement.clone())}
     pub fn commit(&mut self,editor:&mut Editor,input:&str,limit:usize,multiline:bool)->Result<(),&'static str>{
         let pending=self.pending.as_ref().ok_or("No active composition.")?;
         if pending.baseline!=editor.text(){self.cancel();return Err("Composition no longer matches the document.");}

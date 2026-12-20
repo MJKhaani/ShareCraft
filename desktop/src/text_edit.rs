@@ -2,9 +2,8 @@
 use std::{collections::VecDeque,ops::Range};
 use unicode_segmentation::UnicodeSegmentation;
 const HISTORY_LIMIT:usize=32;
-#[cfg(test)]
 #[path="ime_bridge.rs"]
-mod ime_bridge;
+pub(crate) mod ime_bridge;
 #[derive(Clone,Default)]
 struct Snapshot{value:String,anchor:usize,cursor:usize}
 #[derive(Default)]
@@ -27,7 +26,8 @@ impl Editor{
     pub fn is_empty(&self)->bool{self.current.value.is_empty()}
     // Discard history after explicit clear or successful send.
     pub fn clear(&mut self){*self=Self::default();}
-    fn selection(&self)->Range<usize>{self.current.anchor.min(self.current.cursor)..self.current.anchor.max(self.current.cursor)}
+    pub(crate) fn selection(&self)->Range<usize>{self.current.anchor.min(self.current.cursor)..self.current.anchor.max(self.current.cursor)}
+    pub(crate) fn reversed(&self)->bool{self.current.cursor<self.current.anchor}
     pub fn selected(&self)->&str{&self.text()[self.selection()]}
     pub fn select_all(&mut self){self.preferred_column=None;self.current.anchor=0;self.current.cursor=self.len();}
     fn checkpoint(&mut self){self.preferred_column=None;push_bounded(&mut self.undo,self.current.clone());self.redo.clear();}
@@ -140,12 +140,10 @@ impl Editor{
         let end=self.text().grapheme_indices(true).map(|(i,_)|i).find(|i|*i>start).unwrap_or(self.len());
         self.remove(start..end);
     }
-    #[cfg(test)]
     fn grapheme_range(&self,range:&Range<usize>)->bool{
         range.start<=range.end&&range.end<=self.len()&&floor_boundary(self.text(),range.start)==range.start&&floor_boundary(self.text(),range.end)==range.end
     }
-    #[cfg(test)]
-    fn replace_bytes(&mut self,range:Range<usize>,input:&str,limit:usize,multiline:bool)->Result<(),&'static str>{
+    pub(crate) fn replace_bytes(&mut self,range:Range<usize>,input:&str,limit:usize,multiline:bool)->Result<(),&'static str>{
         if !self.grapheme_range(&range){return Err("Invalid grapheme replacement range.");}
         if range.is_empty()&&input.is_empty(){return Ok(());}
         let (anchor,cursor)=(self.current.anchor,self.current.cursor);
