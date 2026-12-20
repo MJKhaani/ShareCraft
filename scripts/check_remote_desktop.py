@@ -123,6 +123,13 @@ def type_passphrase(window, password):
             if field_pixels(window, x, y) != before:
                 return
             time.sleep(0.1)
+    if location := os.environ.get("SHARECRAFT_GUI_CAPTURE_DIR"):
+        directory = Path(location)
+        directory.mkdir(parents=True, exist_ok=True)
+        command("import", "-window", window, str(directory / "passphrase-input.png"))
+        focus = command("xdotool", "getwindowfocus", capture_output=True, text=True).stdout.strip()
+        pointer = command("xdotool", "getmouselocation", capture_output=True, text=True).stdout.strip()
+        (directory / "input-state.txt").write_text(f"Target window: {window}; keyboard focus: {focus}\nPointer: {pointer}\n")
     raise RuntimeError("Passphrase field did not redraw after entering disposable input")
 
 
@@ -212,11 +219,14 @@ class LoopbackJourney:
     def run(self, windows):
         if self.relay is None or self.relay.poll() is not None:
             raise RuntimeError("Disposable TLS relay did not start")
-        for name, window in windows.items():
-            # GPUI's default 720px height can clip the last startup action.
-            command("xdotool", "windowmove", window, "20", "20")
+        # Keep the two X11 windows physically separate: no click or hover can
+        # land on the overlapping peer, even if it repaints during focus.
+        for index, window in enumerate(windows.values()):
             command("xdotool", "windowsize", "--sync", window, "1360", "1080")
+            command("xdotool", "windowmove", "--sync", window, str(20 + 1400 * index), "20")
+        for name, window in windows.items():
             command("xdotool", "windowraise", window, "windowfocus", "--sync", window)
+            print(f"Unlocking disposable {name} profile.", flush=True)
             type_passphrase(window, self.passwords[name])
             click(window, "start sharecraft")
             find_text(window, "listening for invitations")

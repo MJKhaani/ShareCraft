@@ -84,7 +84,7 @@ jobs:
           unpacked="$(mktemp -d)"
           trap 'rm -rf "$unpacked"' EXIT
           unzip -q remote-preview-dist/*.zip -d "$unpacked"
-          env -u WAYLAND_DISPLAY xvfb-run -a -s '-screen 0 1600x1200x24 -nolisten tcp' \
+          env -u WAYLAND_DISPLAY xvfb-run -a -s '-screen 0 2800x1200x24 -nolisten tcp' \
             /usr/bin/python3 scripts/check_remote_desktop.py "$unpacked/sharecraft-desktop"
       - name: Save disposable GUI failure evidence
         if: failure() && steps.remote-gui.outcome == 'failure'
