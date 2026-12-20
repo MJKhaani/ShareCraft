@@ -66,9 +66,13 @@ impl Notifier{
                 if !current_notice(&request,&worker_review,&worker_invitation){continue;}
                 // At most one OS action waiter. A desktop that never closes
                 // its notification cannot starve passive notification delivery.
+                #[cfg(windows)]
+                let success=show_windows(request.notice).is_ok();
+                #[cfg(not(windows))]
+                let success={
                 let interactive=request.notice!=Notice::Test&&waiting.compare_exchange(false,true,Ordering::AcqRel,Ordering::Acquire).is_ok();
                 let slot=interactive.then(||WaitSlot(waiting.clone()));
-                let success=match show(request.notice,interactive){
+                match show(request.notice,interactive){
                     Ok(handle)=>{
                         if let Some(slot)=slot{
                             let tx=action_tx.clone();let generation=worker_generation.clone();let review=worker_review.clone();let invitation=worker_invitation.clone();
@@ -84,6 +88,7 @@ impl Notifier{
                         true
                     }
                     Err(_)=>false
+                }
                 };
                 worker_status.store(if success{1}else{2},Ordering::Release);
                 diagnostics::record(if success{Event::NotificationSubmitted}else{Event::NotificationFailed});
@@ -158,12 +163,47 @@ fn packaged_app_id()->std::io::Result<String>{
     if result!=0||len==0||len as usize>buffer.len()||buffer[len as usize-1]!=0{return Err(std::io::Error::other("Windows app identity unavailable"));}
     String::from_utf16(&buffer[..len as usize-1]).map_err(std::io::Error::other)
 }
+// The package family is supplied by Windows, then constrained before XML
+// insertion. Restrict protocol activation to this exact installed package.
+#[cfg(any(windows,test))]
+fn toast_xml(notice:Notice,aumid:&str)->Option<String>{
+    let (family,app)=aumid.split_once('!')?;
+    if app!="ShareCraft"||!family.starts_with("ShareCraft.Desktop_")||family.len()>255
+        ||!family.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'.'|b'_'|b'-')){return None;}
+    let (title,body)=notice.text();
+    let uri=crate::launch_args::NOTIFICATION_URI;
+    // Text is fixed by Notice::text; no interpolated peer, file or user data.
+    Some(format!(r#"<toast activationType="protocol" launch="{uri}" protocolActivationTargetApplicationPfn="{family}"><visual><binding template="ToastGeneric"><text>{title}</text><text>{body}</text></binding></visual><actions><action content="Open ShareCraft" arguments="{uri}" activationType="protocol" protocolActivationTargetApplicationPfn="{family}"/></actions></toast>"#))
+}
+#[cfg(windows)]
+fn show_windows(notice:Notice)->std::io::Result<()>{
+    use windows::{core::HSTRING,Data::Xml::Dom::XmlDocument,UI::Notifications::{ToastNotification,ToastNotificationManager},
+        Win32::System::WinRT::{RoInitialize,RoUninitialize,RO_INIT_MULTITHREADED}};
+    let aumid=packaged_app_id()?;
+    let xml=toast_xml(notice,&aumid).ok_or_else(||std::io::Error::other("unexpected package identity"))?;
+    let fail=|_|std::io::Error::other("native notification submission failed");
+    // The delivery worker is a dedicated thread; balance every successful
+    // WinRT initialization, including S_FALSE, after its objects are dropped.
+    unsafe{RoInitialize(RO_INIT_MULTITHREADED)}.map_err(fail)?;
+    struct Apartment;
+    impl Drop for Apartment{fn drop(&mut self){unsafe{RoUninitialize();}}}
+    let _apartment=Apartment;
+    let doc=XmlDocument::new().map_err(fail)?;
+    doc.LoadXml(&HSTRING::from(xml)).map_err(fail)?;
+    let toast=ToastNotification::CreateToastNotification(&doc).map_err(fail)?;
+    let tag=match notice{Notice::Review=>"review",Notice::Invitation=>"invitation",Notice::Finished=>"result",Notice::Test=>"test"};
+    toast.SetGroup(&HSTRING::from("sharecraft")).map_err(fail)?;
+    toast.SetTag(&HSTRING::from(tag)).map_err(fail)?;
+    toast.SetExpiresOnReboot(true).map_err(fail)?;
+    ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(aumid)).map_err(fail)?.Show(&toast).map_err(fail)
+}
+
+#[cfg(not(windows))]
 fn show(notice:Notice,interactive:bool)->std::io::Result<notify_rust::NotificationHandle>{
     let (summary,body)=notice.text();
     let mut notification=notify_rust::Notification::new();
     notification.summary(summary).body(body);
     if interactive{notification.action("default","Open ShareCraft").action("open","Open ShareCraft");}
-    #[cfg(windows)]{notification.app_id(&packaged_app_id()?);}
     #[cfg(target_os="macos")]{
         // The bundled application owns this identifier; no Terminal/Finder fallback.
         let exe=std::env::current_exe()?;
@@ -221,6 +261,16 @@ mod tests{
         review.store(0,Ordering::Release);generation.store(3,Ordering::Release);
         assert!(!valid_action(&request,&generation,&review,&invitation));
         let waiting=Arc::new(AtomicBool::new(true));drop(WaitSlot(waiting.clone()));assert!(!waiting.load(Ordering::Acquire));
+    }
+    #[test]fn windows_protocol_toast_is_generic_and_package_bound(){
+        let aumid="ShareCraft.Desktop_abc123!ShareCraft";
+        for notice in [Notice::Review,Notice::Invitation,Notice::Finished,Notice::Test]{
+            let xml=toast_xml(notice,aumid).unwrap();
+            assert_eq!(xml.matches(crate::launch_args::NOTIFICATION_URI).count(),2);
+            assert_eq!(xml.matches("protocolActivationTargetApplicationPfn=\"ShareCraft.Desktop_abc123\"").count(),2);
+            assert!(!xml.contains("approve")&&!xml.contains("decline"));
+        }
+        for bad in ["Other.App_abc!ShareCraft","ShareCraft.Desktop_abc!Other","ShareCraft.Desktop_\"x!ShareCraft"]{assert!(toast_xml(Notice::Review,bad).is_none());}
     }
     #[test]fn messages_are_fixed_and_generic(){
         assert_eq!(Notice::Review.text().1,"Open ShareCraft to review a pending transfer.");

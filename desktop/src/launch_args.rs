@@ -1,8 +1,16 @@
 //! Local launch arguments. No URLs, shell expansion, identity bypass or implicit send.
 use std::{ffi::OsString,io,path::PathBuf};
+pub const NOTIFICATION_URI:&str="sharecraft-notification://open/";
 pub enum Action{Help,Version,Open(Vec<PathBuf>)}
 pub fn parse(args:impl IntoIterator<Item=OsString>,cwd:io::Result<PathBuf>)->io::Result<Action>{
     let mut args=args.into_iter().peekable();
+    // Protocol input is untrusted. Only the fixed open-window URI is accepted;
+    // it is an empty activation, never a path, transfer or credential operation.
+    if args.peek().is_some_and(|s|s=="--notification-activate"){
+        args.next();
+        if args.next().is_some_and(|s|s==NOTIFICATION_URI)&&args.next().is_none(){return Ok(Action::Open(Vec::new()));}
+        return Err(io::Error::other("invalid notification activation"));
+    }
     if args.peek().is_some_and(|s|s=="--help"||s=="-h"){
         args.next();if args.next().is_none(){return Ok(Action::Help);}
         return Err(io::Error::other("help must be used alone"));
@@ -36,6 +44,15 @@ mod tests{
         assert!(matches!(parse(args(&["--help"]),Err(io::Error::other("unused"))).unwrap(),Action::Help));
         assert!(matches!(parse(args(&["--version"]),std::env::current_dir()).unwrap(),Action::Version));
         assert!(parse(args(&["--help","file"]),std::env::current_dir()).is_err());
+    }
+    #[test]fn notification_activation_is_exact_and_never_stages_paths(){
+        let Action::Open(paths)=parse(args(&["--notification-activate",NOTIFICATION_URI]),Err(io::Error::other("unused"))).unwrap()else{panic!("expected activation")};
+        assert!(paths.is_empty());
+        for invalid in ["sharecraft-notification://approve/","sharecraft-notification://open/?file=x","sharecraft-notification://open/#send","file:///secret","https://example.com/","sharecraft-notification://open/%2e%2e"]{
+            assert!(parse(args(&["--notification-activate",invalid]),std::env::current_dir()).is_err());
+        }
+        assert!(parse(args(&["--notification-activate",NOTIFICATION_URI,"file"]),std::env::current_dir()).is_err());
+        assert!(parse(args(&["--notification-activate"]),std::env::current_dir()).is_err());
     }
     #[test]fn local_paths_only_and_dedup(){
         let cwd=std::env::current_dir().unwrap();

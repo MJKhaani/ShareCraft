@@ -1,12 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+ xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
  xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
  xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
  xmlns:desktop5="http://schemas.microsoft.com/appx/manifest/desktop/windows10/5"
  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
- IgnorableNamespaces="uap com desktop desktop4 desktop5 rescap">
+ IgnorableNamespaces="uap uap3 com desktop desktop4 desktop5 rescap">
  <Identity Name="ShareCraft.Desktop" Publisher="@PUBLISHER@" Version="@VERSION@" ProcessorArchitecture="x64"/>
  <Properties>
   <DisplayName>ShareCraft</DisplayName>
@@ -23,6 +24,9 @@
     BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png"
     Square44x44Logo="Assets\Square44x44Logo.png"/>
    <Extensions>
+    <uap3:Extension Category="windows.protocol">
+     <uap3:Protocol Name="sharecraft-notification" Parameters="--notification-activate &quot;%1&quot;"/>
+    </uap3:Extension>
     <desktop:Extension Category="windows.startupTask" Executable="sharecraft-desktop.exe" EntryPoint="Windows.FullTrustApplication">
      <desktop:StartupTask TaskId="ShareCraftLogin" Enabled="false" DisplayName="ShareCraft"/>
     </desktop:Extension>

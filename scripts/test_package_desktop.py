@@ -67,6 +67,17 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(len(tasks), 1)
         self.assertEqual(tasks[0].attrib["TaskId"], "ShareCraftLogin")
         self.assertEqual(tasks[0].attrib["Enabled"], "false")
+    def test_msix_notification_protocol_is_fixed(self):
+        manifest = Path(__file__).resolve().parent.parent / "windows/shell/Package.appxmanifest.in"
+        root = ET.parse(manifest).getroot()
+        ns = {"uap3": "http://schemas.microsoft.com/appx/manifest/uap/windows10/3"}
+        extensions = root.findall(".//uap3:Extension", ns)
+        matches = [e for e in extensions if e.attrib.get("Category") == "windows.protocol"]
+        self.assertEqual(len(matches), 1)
+        protocols = matches[0].findall("uap3:Protocol", ns)
+        self.assertEqual(len(protocols), 1)
+        self.assertEqual(protocols[0].attrib, {"Name": "sharecraft-notification", "Parameters": '--notification-activate "%1"'})
+
     def test_failed_archive_validation_preserves_previous_package(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
