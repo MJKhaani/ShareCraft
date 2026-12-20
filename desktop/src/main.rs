@@ -143,6 +143,7 @@ impl Desktop{
         Self{remote_enabled,remote_startup,remote_relay_only,remote_advertise,remote_query,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]turn_secret:None,#[cfg(feature="remote-connectivity")]turn_keychain_busy:false,#[cfg(feature="remote-connectivity")]turn_url:Editor::default(),#[cfg(feature="remote-connectivity")]turn_user:Editor::default(),#[cfg(feature="remote-connectivity")]turn_password:Zeroizing::new(Vec::new()),#[cfg(feature="remote-connectivity")]turn_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_controller,#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_text:Editor::default(),#[cfg(feature="remote-connectivity")]remote_text_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,dark,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
     }
     fn tick(&mut self){
+        self.rt.reap_failed_receiver();
         #[cfg(feature="remote-connectivity")]
         {self.poll_remote_test();
         if let Some(id)=self.remote_controller.poll(){self.remote_job=Some(id);self.page=Page::Transfers;self.transfer_filter=TransferFilter::All;self.notice=format!("Remote job #{id} started. Compare verification codes before transferring.");}
@@ -1106,6 +1107,11 @@ impl Desktop{
         div().flex().flex_col().gap_3().child(title("Diagnostics"))
             .child(panel(c).child(format!("ShareCraft Desktop {} · {} {}",env!("CARGO_PKG_VERSION"),std::env::consts::OS,std::env::consts::ARCH))
                 .child(subtitle(format!("TCP listener: {} · {}",self.rt.listen,if self.rt.receiver_running(){"Running"}else{"Stopped"}),c))
+                .child(button("pause-resume-receiver",if self.rt.receiver_running(){"Pause LAN receiver"}else{"Resume LAN receiver"},c,false,cx.listener(|this,_,_,cx|{
+                    if this.rt.receiver_running(){this.rt.pause_receiver();this.notice="LAN receiver and discovery paused. Existing transfers and remote signaling are unchanged.".into();}
+                    else{let result=this.rt.resume_receiver();this.report(result,"LAN receiver resumed using the original listener configuration.");}
+                    cx.notify();
+                })))
                 .child(subtitle(self.rt.discovery_status.clone(),c))
                 .child(subtitle(if self.tray_ready{"Tray registered (visibility depends on the desktop shell)"}else{"Native tray unavailable"},c))
                 .child(subtitle(self.notifier.label(),c))
@@ -1286,6 +1292,16 @@ impl Launch{
                     Some(tray::Action::Devices)=>{
                         desktop.update(cx,|view,cx|{view.page=Page::Devices;cx.notify();});
                         cx.activate(true);window.activate_window();
+                    }
+                    Some(tray::Action::PauseReceiver)=>{
+                        desktop.update(cx,|view,cx|{
+                            view.rt.pause_receiver();view.notice="LAN receiver and discovery paused. Existing transfers and remote signaling are unchanged.".into();cx.notify();
+                        });
+                    }
+                    Some(tray::Action::ResumeReceiver)=>{
+                        desktop.update(cx,|view,cx|{
+                            let result=view.rt.resume_receiver();view.report(result,"LAN receiver resumed using the original listener configuration.");cx.notify();
+                        });
                     }
                     Some(tray::Action::Quit)=>{
                         self.close_policy.set(false);

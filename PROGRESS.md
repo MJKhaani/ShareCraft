@@ -332,3 +332,6 @@
 
 ## Milestone 75 — actionable tray review and invitation navigation
 - Milestone 74 standard CI 50602520758 and remote preview 50602520741 queued; Fedora preview 50602520703 running at inspection. Added generic incoming invitation counts to tray status and window title; dedicated Review pending transfers and View incoming invitations actions enabled only when relevant, stale event guards, direct navigation to Needs review filter or Devices, window activation. No approval, acceptance or transfer from tray. Native click notification callbacks deferred because blocking response listeners require bounded cancellation. Added count regression assertion. Native CI pending. Tray estimate 76%; SVG regenerated.
+
+## Milestone 76 — session-scoped LAN receiver controls
+- Milestone 75 standard CI 50602673477 and remote preview 50602673487 queued; Fedora preview 50602673444 running at inspection. Extracted receiver lifecycle from runtime startup; pause stops TCP admission and LAN discovery, preserves manager and existing jobs, resume rebinds original effective socket and discovery settings, failed listener cleanup, explicit tray pause/resume and diagnostics controls. Session-only; remote signaling and outgoing transfers unaffected. Added loopback stop/rebind regression. Native GUI and CI verification pending. Tray estimate 79%; SVG regenerated.

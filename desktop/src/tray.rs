@@ -5,7 +5,7 @@ use tray_icon::{Icon,TrayIcon,TrayIconBuilder,menu::{Menu,MenuEvent,MenuItem,Men
 use std::io;
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Action{Open,Transfers,Review,Devices,Quit}
+pub enum Action{Open,Transfers,Review,Devices,PauseReceiver,ResumeReceiver,Quit}
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
 pub struct Status{pub active:usize,pub pending:usize,pub queued:usize,pub listening:bool,pub invitations:usize}
 impl Status{
@@ -17,7 +17,7 @@ pub fn minimize_on_close(enabled:bool,tray_available:bool,unlocked:bool)->bool{
     enabled&&tray_available&&unlocked
 }
 pub struct Tray{
-    _icon:TrayIcon,status:MenuItem,open:MenuId,transfers:MenuId,review:MenuItem,devices:MenuItem,quit:MenuId,last:Option<Status>,
+    _icon:TrayIcon,status:MenuItem,open:MenuId,transfers:MenuId,review:MenuItem,devices:MenuItem,pause:MenuItem,resume:MenuItem,quit:MenuId,last:Option<Status>,
 }
 impl Tray{
     pub fn new()->io::Result<Self>{
@@ -32,19 +32,22 @@ impl Tray{
         let transfers=MenuItem::new("View transfers",true,None);
         let review=MenuItem::new("Review pending transfers",false,None);
         let devices=MenuItem::new("View incoming invitations",false,None);
+        let pause=MenuItem::new("Pause LAN receiver",false,None);
+        let resume=MenuItem::new("Resume LAN receiver",false,None);
         let quit=MenuItem::new("Quit and cancel transfers",true,None);
-        for item in [&status,&open,&transfers,&review,&devices,&quit]{
+        for item in [&status,&open,&transfers,&review,&devices,&pause,&resume,&quit]{
             menu.append(item).map_err(|_|io::Error::other("tray menu unavailable"))?;
         }
         let icon=TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("ShareCraft")
             .with_icon(icon).build().map_err(|_|io::Error::other("native tray unavailable"))?;
-        Ok(Self{_icon:icon,status,open:open.id().clone(),transfers:transfers.id().clone(),review,devices,quit:quit.id().clone(),last:None})
+        Ok(Self{_icon:icon,status,open:open.id().clone(),transfers:transfers.id().clone(),review,devices,pause,resume,quit:quit.id().clone(),last:None})
     }
     pub fn update(&mut self,status:Status){
         if self.last!=Some(status){
             self.status.set_text(status.label());
             self.review.set_enabled(status.pending>0);
             self.devices.set_enabled(status.invitations>0);
+            self.pause.set_enabled(status.listening);self.resume.set_enabled(!status.listening);
             self.last=Some(status);
         }
     }
@@ -55,6 +58,8 @@ impl Tray{
             if event.id==self.transfers{return Some(Action::Transfers);}
             if &event.id==self.review.id()&&self.last.is_some_and(|s|s.pending>0){return Some(Action::Review);}
             if &event.id==self.devices.id()&&self.last.is_some_and(|s|s.invitations>0){return Some(Action::Devices);}
+            if &event.id==self.pause.id()&&self.last.is_some_and(|s|s.listening){return Some(Action::PauseReceiver);}
+            if &event.id==self.resume.id()&&self.last.is_some_and(|s|!s.listening){return Some(Action::ResumeReceiver);}
             if event.id==self.quit{return Some(Action::Quit);}
         }
         None

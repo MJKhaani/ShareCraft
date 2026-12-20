@@ -17,6 +17,7 @@ pub struct Runtime {
     stop:Arc<AtomicBool>,
     listener:Option<thread::JoinHandle<()>>,
     _responder:Option<discovery::Responder>,
+    receiver_name:String,receiver_discoverable:bool,
 }
 impl Runtime {
     pub fn start(key:SigningKey,persistent_identity:bool)->io::Result<Self>{
@@ -34,11 +35,51 @@ impl Runtime {
         let history=if settings.retain_history{Some(History::open(config.join("history.json"))?)}else{None};
         let mut manager=Manager::new(key.clone(),settings.device_name.clone())?;
         if let Some(h)=history.clone(){manager=manager.with_history(h);}
-        let listener=TcpListener::bind(settings.listen)?;
+        let (listen,responder,discovery_status,stop,worker)=start_receiver(settings.listen,&key,&settings.device_name,settings.discoverable,&manager,&root)?;
+        let receiver_name=settings.device_name.clone();let receiver_discoverable=settings.discoverable;
+        Ok(Self{manager,settings,settings_path,root,history,listen,discovery_status,persistent_identity,key:Arc::new(key),stop,listener:Some(worker),_responder:responder,receiver_name,receiver_discoverable})
+    }
+    pub fn receiver_running(&self)->bool{!self.stop.load(Ordering::Acquire)}
+    /// Stop new LAN admissions and discovery; existing jobs retain their manager.
+    pub fn pause_receiver(&mut self){
+        self.stop.store(true,Ordering::Release);
+        self._responder.take();
+        if let Some(worker)=self.listener.take(){let _=worker.join();}
+        self.discovery_status="LAN receiver paused; discovery stopped".into();
+    }
+    /// Resume the original effective listener configuration. No settings mutation.
+    pub fn resume_receiver(&mut self)->io::Result<()>{
+        if self.receiver_running(){return Ok(());}
+        self.pause_receiver();
+        let (listen,responder,status,stop,worker)=start_receiver(self.listen,&self.key,&self.receiver_name,self.receiver_discoverable,&self.manager,&self.root)?;
+        self.listen=listen;self._responder=responder;self.discovery_status=status;self.stop=stop;self.listener=Some(worker);
+        Ok(())
+    }
+    pub fn reap_failed_receiver(&mut self){
+        if !self.receiver_running()&&self.listener.is_some(){self.pause_receiver();self.discovery_status="LAN receiver stopped after failure; resume to retry".into();}
+    }
+    pub fn save_settings(&mut self,settings:Settings)->io::Result<()>{
+        let result=settings.save(&self.settings_path);
+        diagnostics::record(if result.is_ok(){Event::SettingsSaved}else{Event::SettingsFailed});
+        result?;self.settings=settings;Ok(())
+    }
+}
+impl Drop for Runtime {
+    fn drop(&mut self){
+        self.pause_receiver();
+        self.manager.cancel_all();
+        diagnostics::record(Event::DesktopStopped);
+        // No unbounded GUI-thread wait; abandoned .partial batches remain recoverable.
+    }
+}
+
+type ReceiverParts=(SocketAddr,Option<discovery::Responder>,String,Arc<AtomicBool>,thread::JoinHandle<()>);
+fn start_receiver(address:SocketAddr,key:&SigningKey,name:&str,discoverable:bool,manager:&Manager,root:&std::path::Path)->io::Result<ReceiverParts>{
+        let listener=TcpListener::bind(address)?;
         listener.set_nonblocking(true)?;
         let listen=listener.local_addr()?;
-        let (responder,discovery_status)=if settings.discoverable{
-            match discovery::start_responder(&key,&settings.device_name,listen.port()){
+        let (responder,discovery_status)=if discoverable{
+            match discovery::start_responder(key,name,listen.port()){
                 Ok(r)=>(Some(r),"Visible on LAN".into()),
                 Err(e)=>{eprintln!("Discovery startup failed: {}",e.kind());(None,"Discovery unavailable; direct IP works".into())}
             }
@@ -46,10 +87,11 @@ impl Runtime {
         let stop=Arc::new(AtomicBool::new(false));
         let flag=stop.clone();
         let worker_manager=manager.clone();
-        let worker_root=root.clone();
+        let worker_root=root.to_path_buf();
         let worker=thread::Builder::new().name("desktop-receiver".into()).spawn(move||{
             while !flag.load(Ordering::Acquire){
                 for _ in 0..8{
+                    if flag.load(Ordering::Acquire){break;}
                     match listener.accept(){
                         Ok((socket,_))=>{let _=worker_manager.receive(socket,worker_root.clone());}
                         Err(e) if e.kind()==io::ErrorKind::WouldBlock=>break,
@@ -60,22 +102,19 @@ impl Runtime {
                 thread::sleep(Duration::from_millis(25));
             }
         })?;
-        Ok(Self{manager,settings,settings_path,root,history,listen,discovery_status,persistent_identity,key:Arc::new(key),stop,listener:Some(worker),_responder:responder})
-    }
-    pub fn receiver_running(&self)->bool{!self.stop.load(Ordering::Acquire)}
-    pub fn save_settings(&mut self,settings:Settings)->io::Result<()>{
-        let result=settings.save(&self.settings_path);
-        diagnostics::record(if result.is_ok(){Event::SettingsSaved}else{Event::SettingsFailed});
-        result?;self.settings=settings;Ok(())
-    }
+        Ok((listen,responder,discovery_status,stop,worker))
 }
-impl Drop for Runtime {
-    fn drop(&mut self){
-        self.stop.store(true,Ordering::Release);
-        if let Some(worker)=self.listener.take(){let _=worker.join();}
-        self._responder.take();
-        self.manager.cancel_all();
-        diagnostics::record(Event::DesktopStopped);
-        // No unbounded GUI-thread wait; abandoned .partial batches remain recoverable.
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn listener_can_stop_and_rebind_without_replacing_manager(){
+        let key=sharecraft::identity();let manager=Manager::new(key.clone(),"test".into()).unwrap();
+        let dir=tempfile::tempdir().unwrap();
+        let (addr,responder,_,stop,worker)=start_receiver("127.0.0.1:0".parse().unwrap(),&key,"test",false,&manager,dir.path()).unwrap();
+        assert!(responder.is_none());
+        stop.store(true,Ordering::Release);worker.join().unwrap();
+        let (again,_,_,stop,worker)=start_receiver(addr,&key,"test",false,&manager,dir.path()).unwrap();
+        assert_eq!(again,addr);stop.store(true,Ordering::Release);worker.join().unwrap();
+        assert!(manager.snapshots().is_empty());
     }
 }
