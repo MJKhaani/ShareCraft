@@ -786,6 +786,7 @@ impl Desktop{
         list=list.child(panel(c).child("Prepare files and folders")
             .child(div().id("external-file-drop").p_5().rounded_lg().border_1().border_color(rgb(c.accent))
                 .bg(rgb(c.raised)).child("Drop files or folders here")
+                .child(subtitle("Files are staged for review. No transfer starts from a drop. Up to 1024 items and 1 MiB of path data.",c))
                 .on_drop(cx.listener(|this,paths:&ExternalPaths,_,cx|{this.stage_files(paths.paths().to_vec());cx.notify();})))
             .child(div().flex().flex_wrap().gap_2()
                 .child(button("files","Choose files",c,false,cx.listener(|this,_,_,cx|{this.choose_files(false,cx);cx.notify();})))
