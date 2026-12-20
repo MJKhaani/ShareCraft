@@ -291,3 +291,7 @@
 
 ## Milestone 62 — Fedora native RPM preview
 - Milestone 61 standard CI 50598993842 and remote preview 50598993841 queued at inspection; milestone 60 standard CI superseded. Added independent Fedora 44 x86_64 container build, native RPM spec with automatic ELF dependencies, system launcher/icon, exact extracted-file checks and package-manager install/remove acceptance. No maintainer scripts, automatic startup or signing. Separate main-only preview workflow avoids changing tagged release assets. Fedora build and runtime validation pending; RHEL and other RPM distributions not certified. Native packages estimate 61%; SVG synchronized.
+
+## Milestone 63 — opt-in macOS Developer ID signing and notarization
+- Milestone 62 Fedora CI 50599137412 running, standard CI 50599137408 and remote preview 50599137399 queued at inspection.
+- Added explicit optional Developer ID signing for the staged macOS app and DMG, hardened runtime, secure timestamp, strict bundle verification, optional notarytool submission through a preconfigured keychain profile, Accepted-status gate and stapled-ticket validation before atomic publication. Mounted signed app is verified again. Refuse nested-code layouts until an explicit signing order is implemented. Default unsigned preview unchanged; no credentials or trust-store changes. Native signed/notarized execution requires developer credentials and remains unverified. Native packages estimate 64%; SVG synchronized.
