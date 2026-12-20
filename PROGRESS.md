@@ -251,3 +251,7 @@
 ## Milestone 51 — remote desktop text delivery and Windows startup check
 - At `14257e7`, standard CI and four native previews passed. The packaged Linux desktop test verified separate file consent, exact file and text receipt, the copied message, sender acknowledgement, and reconnect/disconnect. Post-acknowledgement channel closure no longer hides approved text on the receiver.
 - Added a Windows preview check that extracts the published test ZIP and verifies visible native startup windows owned by two different disposable ShareCraft processes. This is not a transfer or signed Windows 11 Explorer test. Native runtime result pending; no planning estimate change.
+
+## Milestone 52 — native Windows startup, macOS coverage
+- The Windows runner at `48081c4` opened both packaged setup windows from separate processes. Added the same test on Intel and Apple silicon macOS using WindowServer metadata for the two test processes only. This does not request screen capture or exercise transfer, app signing, or OS integrations.
+- A later Linux preview attempt failed negotiating the second invitation before verification; the earlier end-to-end Linux pass remains valid, but intermittent setup failures still need diagnosis.

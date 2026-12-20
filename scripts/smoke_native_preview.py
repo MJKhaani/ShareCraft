@@ -1,6 +1,6 @@
-"""Check visible, separately owned setup windows from the staged Windows ZIP.
+"""Check visible, separately owned setup windows from the staged desktop ZIP.
 
-Run in an interactive Windows session. This does not unlock identities or
+Run in an interactive Windows or macOS session. This does not unlock identities or
 validate transfers, packaged Explorer registration, or signing.
 """
 import ctypes as C
@@ -14,7 +14,7 @@ import time
 import zipfile
 
 
-def setup_windows(pids):
+def windows_pids(pids):
     user32 = C.WinDLL("user32", use_last_error=True)
     enum_callback = C.WINFUNCTYPE(W.BOOL, W.HWND, W.LPARAM)
     user32.EnumWindows.argtypes = (enum_callback, W.LPARAM)
@@ -46,13 +46,57 @@ def setup_windows(pids):
     return owners
 
 
+MAC_PROBE = r"""
+import CoreGraphics
+import Foundation
+
+let wanted = Set(CommandLine.arguments.dropFirst().compactMap { Int($0) })
+guard let snapshot = CGWindowListCopyWindowInfo([.optionOnScreenOnly,
+                                                .excludeDesktopElements],
+                                               kCGNullWindowID) as? [[String: Any]] else {
+    exit(2)
+}
+var visible = Set<Int>()
+for item in snapshot {
+    guard let pid = item[kCGWindowOwnerPID as String] as? Int, wanted.contains(pid),
+          let layer = item[kCGWindowLayer as String] as? Int, layer == 0,
+          let bounds = item[kCGWindowBounds as String] as? [String: Any],
+          let width = bounds["Width"] as? NSNumber, width.intValue >= 320,
+          let height = bounds["Height"] as? NSNumber, height.intValue >= 240
+    else { continue }
+    visible.insert(pid)
+}
+for pid in visible.sorted() { print(pid) }
+"""
+
+
+def mac_probe(root):
+    source = root / "WindowProbe.swift"
+    source.write_text(MAC_PROBE, encoding="utf-8")
+    executable = root / "window-probe"
+    subprocess.run(["xcrun", "swiftc", str(source), "-o", str(executable)],
+                   timeout=90, check=True)
+
+    def mac_pids(pids):
+        result = subprocess.run([str(executable), *(str(pid) for pid in sorted(pids))],
+                                capture_output=True, text=True, timeout=5, check=True)
+        return {int(pid) for pid in result.stdout.split()}
+
+    return mac_pids
+
+
 def smoke(archive):
-    with tempfile.TemporaryDirectory(prefix="sharecraft-windows-preview-") as directory:
+    with tempfile.TemporaryDirectory(prefix="sharecraft-native-preview-") as directory:
         root = Path(directory)
         unpacked = root / "preview"
         with zipfile.ZipFile(archive) as bundle:
             bundle.extractall(unpacked)
-        binary = (unpacked / "sharecraft-desktop.exe").resolve(strict=True)
+        windows = sys.platform == "win32"
+        platform = "Windows" if windows else "macOS"
+        binary = (unpacked / ("sharecraft-desktop.exe" if windows else "sharecraft-desktop")).resolve(strict=True)
+        if not windows:
+            binary.chmod(0o700)  # Python ZIP extraction does not restore POSIX mode bits.
+        visible_pids = windows_pids if windows else mac_probe(root)
         children = []
         logs = []
         try:
@@ -75,8 +119,8 @@ def smoke(archive):
                 if any(child.poll() is not None for child in children):
                     raise RuntimeError(f"Desktop exited before both windows opened: "
                                        f"{[child.returncode for child in children]}")
-                if setup_windows(pids) == pids:
-                    print("Two isolated Windows ShareCraft startup windows are visible.")
+                if visible_pids(pids) == pids:
+                    print(f"Two isolated {platform} ShareCraft startup windows are visible.")
                     return
                 time.sleep(0.25)
             raise RuntimeError("Expected a visible ShareCraft setup window for each of the two PIDs")
@@ -93,6 +137,6 @@ def smoke(archive):
 
 
 if __name__ == "__main__":
-    if sys.platform != "win32" or len(sys.argv) != 2:
-        sys.exit("Usage on Windows: smoke_windows_preview.py PATH_TO_PREVIEW_ZIP")
+    if sys.platform not in ("win32", "darwin") or len(sys.argv) != 2:
+        sys.exit("Usage on Windows or macOS: smoke_native_preview.py PATH_TO_PREVIEW_ZIP")
     smoke(Path(sys.argv[1]).resolve(strict=True))
