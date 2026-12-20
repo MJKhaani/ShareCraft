@@ -84,7 +84,7 @@ struct Desktop{
     review_pages:HashMap<u64,usize>,
     recovery:recovery::Recovery,
     direct_draft:Editor,direct_focus:FocusHandle,label_draft:Editor,label_focus:FocusHandle,
-    remote_enabled:bool,remote_startup:bool,remote_relay_only:bool,remote_fields:[Editor;5],remote_focus:[FocusHandle;5],
+    remote_enabled:bool,remote_startup:bool,remote_relay_only:bool,remote_advertise:bool,remote_query:bool,remote_fields:[Editor;5],remote_focus:[FocusHandle;5],
     #[cfg(feature="remote-connectivity")]
     remote_test:Option<mpsc::Receiver<std::io::Result<()>>>,
     #[cfg(feature="remote-connectivity")]
@@ -130,6 +130,7 @@ impl Desktop{
         let remote_fields=Self::remote_editors(&rt.settings.remote);
         let remote_startup=rt.settings.remote.connect_on_startup;
         let remote_relay_only=rt.settings.remote.relay_only;
+        let remote_advertise=rt.settings.remote.advertise_presence;let remote_query=rt.settings.remote.query_presence;
         #[cfg(feature="remote-connectivity")]
         let remote_controller={
             let mut controller=remote_controller::Controller::default();
@@ -139,7 +140,7 @@ impl Desktop{
             }
             controller
         };
-        Self{remote_enabled,remote_startup,remote_relay_only,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]turn_secret:None,#[cfg(feature="remote-connectivity")]turn_keychain_busy:false,#[cfg(feature="remote-connectivity")]turn_url:Editor::default(),#[cfg(feature="remote-connectivity")]turn_user:Editor::default(),#[cfg(feature="remote-connectivity")]turn_password:Zeroizing::new(Vec::new()),#[cfg(feature="remote-connectivity")]turn_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_controller,#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_text:Editor::default(),#[cfg(feature="remote-connectivity")]remote_text_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,dark,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
+        Self{remote_enabled,remote_startup,remote_relay_only,remote_advertise,remote_query,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]turn_secret:None,#[cfg(feature="remote-connectivity")]turn_keychain_busy:false,#[cfg(feature="remote-connectivity")]turn_url:Editor::default(),#[cfg(feature="remote-connectivity")]turn_user:Editor::default(),#[cfg(feature="remote-connectivity")]turn_password:Zeroizing::new(Vec::new()),#[cfg(feature="remote-connectivity")]turn_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_controller,#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_text:Editor::default(),#[cfg(feature="remote-connectivity")]remote_text_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,dark,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
     }
     fn tick(&mut self){
         #[cfg(feature="remote-connectivity")]
@@ -327,6 +328,7 @@ impl Desktop{
             enabled:self.remote_enabled,
             connect_on_startup:self.remote_startup,
             relay_only:self.remote_relay_only,
+            advertise_presence:self.remote_advertise,query_presence:self.remote_query,
             endpoint:if endpoint.is_empty(){None}else{Some(endpoint.parse::<SocketAddr>().map_err(|_|Error::new(ErrorKind::InvalidInput,"Use numeric IP:PORT for signaling."))?)},
             server_name:self.remote_fields[1].text().trim().to_owned(),
             ca_certificate:if ca.is_empty(){None}else{Some(PathBuf::from(ca))},
@@ -475,7 +477,7 @@ impl Desktop{
     fn remote_settings(&self,c:Colors,window:&Window,cx:&mut Context<Self>)->Div{
         let body=panel(c).child("Remote connectivity")
             .child(subtitle("Experimental, opt-in. Configure a trusted signaling service; saving never connects.",c))
-            .child(button("remote-enable",if self.remote_enabled{"Remote connectivity: On"}else{"Remote connectivity: Off"},c,false,cx.listener(|this,_,_,cx|{this.remote_enabled=!this.remote_enabled;if !this.remote_enabled{this.remote_startup=false;this.remote_relay_only=false;}cx.notify();})))
+            .child(button("remote-enable",if self.remote_enabled{"Remote connectivity: On"}else{"Remote connectivity: Off"},c,false,cx.listener(|this,_,_,cx|{this.remote_enabled=!this.remote_enabled;if !this.remote_enabled{this.remote_startup=false;this.remote_relay_only=false;this.remote_advertise=false;this.remote_query=false;}cx.notify();})))
             .child(button("remote-startup",if self.remote_startup{"Connect after unlock: On"}else{"Connect after unlock: Off"},c,false,cx.listener(|this,_,_,cx|{
                 if this.remote_enabled&&!this.remote_relay_only{this.remote_startup=!this.remote_startup;}
                 else{this.notice="Enable remote connectivity and disable relay-only mode to use startup connections.".into();}
@@ -488,6 +490,13 @@ impl Desktop{
                 cx.notify();
             })))
             .child(subtitle("Relay-only mode suppresses direct ICE candidates and requires valid TURN credentials. It does not affect LAN sharing.",c))
+            .child(button("remote-advertise",if self.remote_advertise{"Advertise remote presence: On"}else{"Advertise remote presence: Off"},c,false,cx.listener(|this,_,_,cx|{
+                if this.remote_enabled{this.remote_advertise=!this.remote_advertise;}else{this.notice="Enable remote connectivity first.".into();}cx.notify();
+            })))
+            .child(button("remote-query",if self.remote_query{"Check remembered peers: On"}else{"Check remembered peers: Off"},c,false,cx.listener(|this,_,_,cx|{
+                if this.remote_enabled{this.remote_query=!this.remote_query;}else{this.notice="Enable remote connectivity first.".into();}cx.notify();
+            })))
+            .child(subtitle("Both presence options are off by default. Advertising is visible to authenticated allowlisted peers who know your public key. Queries reveal remembered peer keys to the signaling service. Save while disconnected.",c))
             .child(subtitle("Signaling server (numeric IP:PORT)",c)).child(self.field(5,c,window,cx))
             .child(subtitle("Expected TLS server name",c)).child(self.field(6,c,window,cx))
             .child(subtitle("Automatic system CA trust (default). Private CA: enter its independently verified SHA-256 fingerprint to retrieve it from the server.",c)).child(self.field(9,c,window,cx))
@@ -497,7 +506,7 @@ impl Desktop{
             .child(subtitle("Leave both CA fields empty to use system trust. Fingerprint and manual file are mutually exclusive. TLS verification is mandatory.",c))
             .child(div().flex().flex_wrap().gap_2()
                 .child(button("remote-save","Save remote settings",c,true,cx.listener(|this,_,_,cx|{this.save_remote();cx.notify();})))
-                .child(button("remote-reset","Reset unsaved remote edits",c,false,cx.listener(|this,_,_,cx|{this.remote_enabled=this.rt.settings.remote.enabled;this.remote_startup=this.rt.settings.remote.connect_on_startup;this.remote_relay_only=this.rt.settings.remote.relay_only;this.remote_fields=Self::remote_editors(&this.rt.settings.remote);cx.notify();}))));
+                .child(button("remote-reset","Reset unsaved remote edits",c,false,cx.listener(|this,_,_,cx|{this.remote_enabled=this.rt.settings.remote.enabled;this.remote_startup=this.rt.settings.remote.connect_on_startup;this.remote_relay_only=this.rt.settings.remote.relay_only;this.remote_advertise=this.rt.settings.remote.advertise_presence;this.remote_query=this.rt.settings.remote.query_presence;this.remote_fields=Self::remote_editors(&this.rt.settings.remote);cx.notify();}))));
         #[cfg(feature="remote-connectivity")]
         let body=body.child(button("remote-test",if self.remote_test.is_some(){"Testing…"}else{"Test TLS connection"},c,false,cx.listener(|this,_,_,cx|{this.test_remote();cx.notify();})));
         #[cfg(feature="remote-connectivity")]
@@ -528,7 +537,7 @@ impl Desktop{
     }
     #[cfg(feature="remote-connectivity")]
     fn start_remote_worker(&mut self){
-        let result=self.remote_controller.start(self.rt.settings.remote.clone(),self.rt.key.clone(),self.rt.manager.clone(),self.rt.root.clone(),self.turn_secret.clone());
+        let result=self.remote_controller.start(self.rt.settings.remote.clone(),self.rt.key.clone(),self.rt.manager.clone(),self.rt.root.clone(),self.turn_secret.clone(),self.rt.settings.trusted_devices.keys().cloned().collect());
         if let Err(ref e)=result{if e.kind()==std::io::ErrorKind::InvalidInput{self.remote_controller.reconnect.disable();self.notice="Invalid remote configuration or missing TURN credentials. Review Settings before connecting.".into();return;}self.remote_controller.reconnect.failed(Instant::now());}
         self.report(result,"Connecting with saved remote settings.");
     }
@@ -548,7 +557,8 @@ impl Desktop{
         body=body.child(subtitle("Recipient public key",c)).child(self.field(10,c,window,cx));
         for (key,label) in &self.rt.settings.trusted_devices{
             let k=key.clone();
-            body=body.child(button(format!("remote-peer-{key}"),label.clone(),c,false,cx.listener(move|this,_,_,cx|{this.remote_peer=Editor::new(k.clone());cx.notify();})));
+            let label=format!("{label} · {}",controller.presence_label(key));
+            body=body.child(button(format!("remote-peer-{key}"),label,c,false,cx.listener(move|this,_,_,cx|{this.remote_peer=Editor::new(k.clone());cx.notify();})));
         }
         body=body.child(subtitle("Send the files staged on this page or compose a remote message below. The recipient must accept the invitation, compare codes, and approve content.",c))
             .child(self.field(11,c,window,cx))

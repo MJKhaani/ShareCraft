@@ -7,6 +7,8 @@ pub struct RemoteConfig{
     pub enabled:bool,
     pub connect_on_startup:bool,
     pub relay_only:bool,
+    pub advertise_presence:bool,
+    pub query_presence:bool,
     pub endpoint:Option<SocketAddr>,
     pub server_name:String,
     pub ca_certificate:Option<PathBuf>,
@@ -16,7 +18,7 @@ pub struct RemoteConfig{
 fn invalid()->io::Error{io::Error::new(io::ErrorKind::InvalidInput,"invalid remote connectivity configuration")}
 impl RemoteConfig{
     pub fn validate(&self)->io::Result<()>{
-        if (self.connect_on_startup||self.relay_only)&&!self.enabled{return Err(invalid());}
+        if (self.connect_on_startup||self.relay_only||self.advertise_presence||self.query_presence)&&!self.enabled{return Err(invalid());}
         if self.endpoint.is_some_and(|a|!crate::state::endpoint_ok(a)){return Err(invalid());}
         if self.server_name.len()>253||self.server_name.bytes().any(|b|!(b.is_ascii_alphanumeric()||b==b'.'||b==b'-'||b==b':')){return Err(invalid());}
         if self.ca_certificate.as_ref().is_some_and(|p|!p.is_absolute()||p.as_os_str().len()>4096){return Err(invalid());}
@@ -103,6 +105,14 @@ mod tests{
         c.endpoint=Some("127.0.0.1:52639".parse().unwrap());c.server_name="localhost".into();
         assert!(c.startup_allowed());
         c.connect_on_startup=false;assert!(c.validate().is_ok());assert!(!c.startup_allowed());
+    }
+    #[test]fn presence_preferences_default_off_and_require_remote(){
+        let mut c:RemoteConfig=serde_json::from_str("{}").unwrap();
+        assert!(!c.advertise_presence&&!c.query_presence);
+        c.query_presence=true;assert!(c.validate().is_err());
+        c.enabled=true;c.endpoint=Some("127.0.0.1:52639".parse().unwrap());c.server_name="localhost".into();
+        c.advertise_presence=true;assert!(c.validate().is_ok());
+        assert_eq!(serde_json::from_str::<RemoteConfig>(&serde_json::to_string(&c).unwrap()).unwrap(),c);
     }
     #[test]fn relay_only_is_opt_in_and_requires_manual_start(){
         let mut c:RemoteConfig=serde_json::from_str("{}").unwrap();
