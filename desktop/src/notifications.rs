@@ -24,10 +24,18 @@ fn notice_for(phase:Phase)->Option<Notice>{
 // The generation is odd only while enabled. Disabling invalidates queued work,
 // including work queued before a later re-enable. An OS call already in progress
 // cannot be recalled.
-struct Request{notice:Notice,generation:u64}
+struct Request{notice:Notice,generation:u64,epoch:u64}
+fn current_notice(request:&Request,review:&AtomicU64,invitation:&AtomicU64)->bool{
+    match request.notice{
+        Notice::Review=>request.epoch==review.load(Ordering::Acquire),
+        Notice::Invitation=>request.epoch==invitation.load(Ordering::Acquire),
+        _=>true,
+    }
+}
 pub struct Notifier{
     tx:Option<SyncSender<Request>>,generation:Arc<AtomicU64>,status:Arc<AtomicU8>,
     review:bool,invitation:bool,finished:bool,next:Instant,
+    review_epoch:Arc<AtomicU64>,invitation_epoch:Arc<AtomicU64>,review_live:bool,invitation_live:bool,
 }
 impl Notifier{
     pub fn new(enabled:bool)->Self{
@@ -35,40 +43,44 @@ impl Notifier{
         let generation=Arc::new(AtomicU64::new(u64::from(enabled)));
         let status=Arc::new(AtomicU8::new(0));
         let worker_generation=generation.clone();let worker_status=status.clone();
+        let review_epoch=Arc::new(AtomicU64::new(0));let invitation_epoch=Arc::new(AtomicU64::new(0));
+        let worker_review=review_epoch.clone();let worker_invitation=invitation_epoch.clone();
         let worker=thread::Builder::new().name("desktop-notifications".into()).spawn(move||{
             while let Ok(request)=rx.recv(){
                 if request.generation%2!=1||worker_generation.load(Ordering::Acquire)!=request.generation{continue;}
+                if !current_notice(&request,&worker_review,&worker_invitation){continue;}
                 let success=show(request.notice).is_ok();
                 worker_status.store(if success{1}else{2},Ordering::Release);
                 diagnostics::record(if success{Event::NotificationSubmitted}else{Event::NotificationFailed});
             }
         });
         let tx=if worker.is_ok(){Some(tx)}else{status.store(3,Ordering::Release);None};
-        Self{tx,generation,status,review:false,invitation:false,finished:false,next:Instant::now()}
+        Self{tx,generation,status,review:false,invitation:false,finished:false,next:Instant::now(),review_epoch,invitation_epoch,review_live:false,invitation_live:false}
     }
     pub fn set_enabled(&mut self,enabled:bool){
         let current=self.generation.load(Ordering::Acquire);
         if (current%2==1)!=enabled{self.generation.fetch_add(1,Ordering::AcqRel);}
-        if !enabled{self.review=false;self.invitation=false;self.finished=false;}
+        if !enabled{self.review=false;self.invitation=false;self.finished=false;self.review_live=false;self.invitation_live=false;self.review_epoch.fetch_add(1,Ordering::AcqRel);self.invitation_epoch.fetch_add(1,Ordering::AcqRel);}
     }
     pub fn observe(&mut self,phase:Phase){
         if self.generation.load(Ordering::Acquire)%2==0{return;}
-        match notice_for(phase){Some(Notice::Review)=>self.review=true,Some(Notice::Finished)=>self.finished=true,_=>{}}
+        match notice_for(phase){Some(Notice::Review)=>{self.review=true;self.review_live=true;},Some(Notice::Finished)=>self.finished=true,_=>{}}
     }
     #[cfg(feature="remote-connectivity")]
-    pub fn observe_invitation(&mut self){if self.generation.load(Ordering::Acquire)%2==1{self.invitation=true;}}
+    pub fn observe_invitation(&mut self){if self.generation.load(Ordering::Acquire)%2==1{self.invitation=true;self.invitation_live=true;}}
     #[cfg(feature="remote-connectivity")]
-    pub fn clear_invitation(&mut self){self.invitation=false;}
+    pub fn clear_invitation(&mut self){self.invitation=false;if self.invitation_live{self.invitation_live=false;self.invitation_epoch.fetch_add(1,Ordering::AcqRel);}}
     fn enqueue(&mut self,notice:Notice)->bool{
         let now=Instant::now();
         let generation=self.generation.load(Ordering::Acquire);
         if generation%2==0||now<self.next{return false;}
-        if self.tx.as_ref().is_some_and(|tx|tx.try_send(Request{notice,generation}).is_ok()){
+        let epoch=match notice{Notice::Review=>self.review_epoch.load(Ordering::Acquire),Notice::Invitation=>self.invitation_epoch.load(Ordering::Acquire),_=>0};
+        if self.tx.as_ref().is_some_and(|tx|tx.try_send(Request{notice,generation,epoch}).is_ok()){
             self.next=now+Duration::from_secs(5);true
         }else{false}
     }
     pub fn flush(&mut self,has_pending:bool){
-        if !has_pending{self.review=false;}
+        if !has_pending{self.review=false;if self.review_live{self.review_live=false;self.review_epoch.fetch_add(1,Ordering::AcqRel);}}
         if self.review{
             if self.enqueue(Notice::Review){self.review=false;}
         }else if self.invitation{
@@ -133,6 +145,24 @@ mod tests{
         let mut n=Notifier::new(false);
         n.observe(Phase::Verify);n.flush(true);
         assert!(!n.review);assert!(!n.test());assert_eq!(n.label(),"Notifications disabled");
+    }
+    #[test]fn stale_pending_notices_are_invalidated(){
+        let mut n=Notifier::new(true);
+        n.observe(Phase::Verify);
+        let request=Request{notice:Notice::Review,generation:1,epoch:n.review_epoch.load(Ordering::Acquire)};
+        assert!(current_notice(&request,&n.review_epoch,&n.invitation_epoch));
+        n.flush(false);
+        assert!(!current_notice(&request,&n.review_epoch,&n.invitation_epoch));
+        n.observe(Phase::Verify);
+        assert!(!current_notice(&request,&n.review_epoch,&n.invitation_epoch));
+        n.set_enabled(false);
+    }
+    #[cfg(feature="remote-connectivity")]
+    #[test]fn withdrawn_invitation_invalidates_queued_notice(){
+        let mut n=Notifier::new(true);n.observe_invitation();
+        let request=Request{notice:Notice::Invitation,generation:1,epoch:n.invitation_epoch.load(Ordering::Acquire)};
+        n.clear_invitation();n.observe_invitation();
+        assert!(!current_notice(&request,&n.review_epoch,&n.invitation_epoch));
     }
     #[test]fn messages_are_fixed_and_generic(){
         assert_eq!(Notice::Review.text().1,"Open ShareCraft to review a pending transfer.");

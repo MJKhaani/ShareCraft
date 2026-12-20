@@ -1038,7 +1038,7 @@ impl Desktop{
                 .child(button("test-notification","Send test notification",c,false,cx.listener(|this,_,_,cx|{
                     this.notice=if this.notifier.test(){"Test queued; check OS notifications.".into()}else{"Enable notifications and allow five seconds between requests.".into()};cx.notify();
                 })))
-                .child(subtitle("Generic review and result alerts only. No file names, device names, content or verification codes. OS notification policy still applies.",c)))
+                .child(subtitle("Generic review and result alerts only. Stale queued review alerts are discarded when no review remains. No file names, device names, content or verification codes. OS notification policy still applies.",c)))
             .child(subtitle("Restart to apply saved service changes. Theme changes take effect immediately.",c))
             .child(title("Remembered devices"));
         if s.trusted_devices.is_empty(){body=body.child(panel(c).child("No remembered devices."));}
