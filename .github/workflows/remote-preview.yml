@@ -11,6 +11,7 @@ on:
       - desktop/**
       - scripts/stage_remote_preview.py
       - scripts/smoke_remote_desktop.py
+      - scripts/smoke_windows_preview.py
       - scripts/check_remote_desktop.py
       - docs/DESKTOP.md
 
@@ -74,6 +75,13 @@ jobs:
           path: remote-preview-dist/*.zip
           if-no-files-found: error
           retention-days: 14
+      - name: Launch two isolated Windows desktop windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $archives = @(Get-ChildItem remote-preview-dist -Filter '*.zip')
+          if ($archives.Count -ne 1) { throw "Expected one staged preview ZIP" }
+          python scripts/smoke_windows_preview.py $archives[0].FullName
       - name: Verify private signaling, file consent, and text delivery
         id: remote-gui
         if: runner.os == 'Linux'

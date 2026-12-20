@@ -247,3 +247,7 @@
 ## Milestone 50 — remote desktop file verification and text composition
 - Standard CI and the four native previews passed at `2b1a33f`. The packaged two-profile Linux test verified both invitation and content refusal, no rejected file publication, a byte-identical approved file and sender receipt, reconnect, and explicit disconnect.
 - Remote Devices now has its own editable message draft and no longer requires a LAN device selection to compose a remote message. The packaged Linux smoke also checks separate consent, exact copied received text, sender acknowledgement, and reconnect. The extended test and native platform acceptance are pending. No planning estimate change.
+
+## Milestone 51 — remote desktop text delivery and Windows startup check
+- At `14257e7`, standard CI and four native previews passed. The packaged Linux desktop test verified separate file consent, exact file and text receipt, the copied message, sender acknowledgement, and reconnect/disconnect. Post-acknowledgement channel closure no longer hides approved text on the receiver.
+- Added a Windows preview check that extracts the published test ZIP and verifies visible native startup windows owned by two different disposable ShareCraft processes. This is not a transfer or signed Windows 11 Explorer test. Native runtime result pending; no planning estimate change.
