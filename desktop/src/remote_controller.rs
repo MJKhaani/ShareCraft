@@ -2,18 +2,12 @@
 use k256::ecdsa::SigningKey;
 use sharecraft::{manager::Manager,remote_config::RemoteConfig,signaling::relay::Invitation};
 use std::{io,path::PathBuf,sync::{Arc,atomic::{AtomicBool,Ordering},mpsc::{self,Receiver,SyncSender}},thread,time::Duration};
-// Environment is an explicit developer-preview input; credentials are never
-// written into desktop settings, logs or UI status. Partial input fails closed.
-fn configured_ice(config:&RemoteConfig)->io::Result<Vec<sharecraft::webrtc_engine::IceServer>>{
-    let read=|name:&str|match std::env::var(name){
-        Ok(value)=>Ok(Some(value)),
-        Err(std::env::VarError::NotPresent)=>Ok(None),
-        Err(_)=>Err(io::Error::new(io::ErrorKind::InvalidInput,"invalid TURN environment")),
-    };
-    match (read("SHARECRAFT_TURN_URL")?,read("SHARECRAFT_TURN_USERNAME")?,read("SHARECRAFT_TURN_PASSWORD")?){
-        (None,None,None)=>config.ice_servers(),
-        (Some(url),Some(user),Some(password))=>config.ice_servers_with_turn(&url,&user,&password),
-        _=>Err(io::Error::new(io::ErrorKind::InvalidInput,"incomplete TURN environment")),
+use crate::turn_secret::TurnSecret;
+fn configured_ice(config:&RemoteConfig,secret:Option<&TurnSecret>)->io::Result<Vec<sharecraft::webrtc_engine::IceServer>>{
+    if let Some(secret)=secret{return secret.ice(config);}
+    match TurnSecret::from_environment(config)?{
+        Some(secret)=>secret.ice(config),
+        None=>config.ice_servers(),
     }
 }
 enum Command{
@@ -37,7 +31,7 @@ impl Drop for Worker{fn drop(&mut self){self.stop.store(true,Ordering::Release);
 impl Controller{
     pub fn running(&self)->bool{self.worker.is_some()}
     pub fn busy(&self)->bool{self.busy}
-    pub fn start(&mut self,config:RemoteConfig,key:Arc<SigningKey>,manager:Manager,root:PathBuf)->io::Result<()>{
+    pub fn start(&mut self,config:RemoteConfig,key:Arc<SigningKey>,manager:Manager,root:PathBuf,turn:Option<Arc<TurnSecret>>)->io::Result<()>{
         if self.running(){return Err(io::Error::other("disconnect first"));}
         config.validate()?;
         if !config.enabled{return Err(io::ErrorKind::PermissionDenied.into());}
@@ -47,7 +41,7 @@ impl Controller{
         thread::Builder::new().name("desktop-signaling".into()).spawn(move||{
             let result=(||->io::Result<()>{
                 // Fail before opening signaling if the explicit TURN input is incomplete.
-                drop(configured_ice(&config)?);
+                drop(configured_ice(&config,turn.as_deref())?);
                 let mut client=config.connect(&key)?;
                 if flag.load(Ordering::Acquire){return Ok(());}
                 tx.try_send(Event::Connected).map_err(|_|io::ErrorKind::BrokenPipe)?;
@@ -60,15 +54,15 @@ impl Controller{
                             match command{
                                 Command::Decline(i)=>{client.decide(&i,false)?;let invitations=client.invitations()?;tx.try_send(Event::Invitations(invitations.clone())).map_err(|_|io::ErrorKind::BrokenPipe)?;previous=invitations;},
                                 Command::Accept(i)=>{
-                                    let id=manager.receive_remote(client,i,root,configured_ice(&config)?)?;
+                                    let id=manager.receive_remote(client,i,root,configured_ice(&config,turn.as_deref())?)?;
                                     let _=tx.send(Event::Job(id));return Ok(());
                                 }
                                 Command::Text{peer,text}=>{
-                                    let id=manager.send_remote_text(client,peer,text,configured_ice(&config)?)?;
+                                    let id=manager.send_remote_text(client,peer,text,configured_ice(&config,turn.as_deref())?)?;
                                     let _=tx.send(Event::Job(id));return Ok(());
                                 }
                                 Command::Files{peer,paths}=>{
-                                    let id=manager.send_remote_files(client,peer,paths,configured_ice(&config)?)?;
+                                    let id=manager.send_remote_files(client,peer,paths,configured_ice(&config,turn.as_deref())?)?;
                                     let _=tx.send(Event::Job(id));return Ok(());
                                 }
                             }

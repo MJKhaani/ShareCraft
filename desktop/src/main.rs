@@ -16,6 +16,8 @@ mod recovery;
 mod direct_peer;
 #[cfg(feature="remote-connectivity")]
 mod remote_controller;
+#[cfg(feature="remote-connectivity")]
+mod turn_secret;
 #[cfg(any(feature="remote-connectivity",test))]
 mod remote_reconnect;
 use text_edit::Editor;
@@ -86,6 +88,10 @@ struct Desktop{
     #[cfg(feature="remote-connectivity")]
     remote_test:Option<mpsc::Receiver<std::io::Result<()>>>,
     #[cfg(feature="remote-connectivity")]
+    turn_secret:Option<std::sync::Arc<turn_secret::TurnSecret>>,
+    #[cfg(feature="remote-connectivity")]
+    turn_keychain_busy:bool,
+    #[cfg(feature="remote-connectivity")]
     remote_controller:remote_controller::Controller,
     #[cfg(feature="remote-connectivity")]
     remote_peer:Editor,
@@ -124,7 +130,7 @@ impl Desktop{
             }
             controller
         };
-        Self{remote_enabled,remote_startup,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]remote_controller,#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_text:Editor::default(),#[cfg(feature="remote-connectivity")]remote_text_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,dark,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
+        Self{remote_enabled,remote_startup,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]turn_secret:None,#[cfg(feature="remote-connectivity")]turn_keychain_busy:false,#[cfg(feature="remote-connectivity")]remote_controller,#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_text:Editor::default(),#[cfg(feature="remote-connectivity")]remote_text_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,dark,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
     }
     fn tick(&mut self){
         #[cfg(feature="remote-connectivity")]
@@ -321,7 +327,7 @@ impl Desktop{
     }
     fn save_remote(&mut self){
         #[cfg(feature="remote-connectivity")]
-        if self.remote_test.is_some()||self.remote_controller.running()||self.remote_controller.reconnect.wanted()||self.remote_job.is_some(){self.notice="Disconnect and finish remote operations before changing settings.".into();return;}
+        if self.turn_keychain_busy||self.remote_test.is_some()||self.remote_controller.running()||self.remote_controller.reconnect.wanted()||self.remote_job.is_some(){self.notice="Disconnect and finish remote operations before changing settings.".into();return;}
         let result=self.remote_draft().and_then(|config|{
             let mut next=self.rt.settings.clone();next.remote=config;
             self.rt.save_settings(next)
@@ -348,7 +354,7 @@ impl Desktop{
     }
     #[cfg(feature="remote-connectivity")]
     fn test_remote(&mut self){
-        if self.remote_test.is_some()||self.remote_controller.running()||self.remote_controller.reconnect.wanted()||self.remote_job.is_some(){self.notice="Finish or disconnect the existing remote connection first.".into();return;}
+        if self.turn_keychain_busy||self.remote_test.is_some()||self.remote_controller.running()||self.remote_controller.reconnect.wanted()||self.remote_job.is_some(){self.notice="Finish or disconnect the existing remote connection first.".into();return;}
         let config=match self.remote_draft(){Ok(c)=>c,Err(e)=>{self.notice=format!("Invalid remote settings: {e}");return;}};
         let key=self.rt.key.clone();
         let(tx,rx)=mpsc::sync_channel(1);
@@ -367,6 +373,71 @@ impl Desktop{
             Ok(result)=>{self.remote_test=None;self.notice=match result{Ok(())=>"TLS and signaling authentication succeeded. No transfer started.".into(),Err(e)=>format!("Remote test failed ({}). Check endpoint, CA, server name and allowlist.",e.kind())};}
             Err(mpsc::TryRecvError::Disconnected)=>{self.remote_test=None;self.notice="Remote test worker exited.".into();}
             Err(mpsc::TryRecvError::Empty)=>{}
+        }
+    }
+    #[cfg(feature="remote-connectivity")]
+    fn turn_idle(&self)->bool{
+        !self.turn_keychain_busy&&!self.remote_controller.running()&&!self.remote_controller.reconnect.wanted()&&self.remote_job.is_none()&&self.remote_test.is_none()
+    }
+    #[cfg(feature="remote-connectivity")]
+    fn turn_keychain(&mut self,action:u8,cx:&mut Context<Self>){
+        if !self.turn_idle(){self.notice="Disconnect and finish remote operations before changing TURN credentials.".into();return;}
+        let slot=turn_secret::slot(&self.rt.manager.public_id());
+        match action{
+            0=>{
+                let secret=match turn_secret::TurnSecret::from_environment(&self.rt.settings.remote){
+                    Ok(Some(secret))=>secret,
+                    _=>{self.notice="Enable and save remote settings, then supply all three valid TURN environment values.".into();return;}
+                };
+                self.turn_keychain_busy=true;
+                let task=cx.write_credentials(&slot,"ShareCraft TURN",secret.bytes());
+                cx.spawn(async move|view,cx|{
+                    let result=task.await;
+                    let _=view.update(cx,|this,cx|{
+                        this.turn_keychain_busy=false;
+                        if result.is_ok(){this.turn_secret=Some(std::sync::Arc::new(secret));this.notice="TURN credentials saved and loaded for this session.".into();}
+                        else{this.notice="Could not save TURN credentials in the OS keychain.".into();}
+                        cx.notify();
+                    });
+                }).detach();
+            }
+            1=>{
+                self.turn_keychain_busy=true;
+                let task=cx.read_credentials(&slot);
+                cx.spawn(async move|view,cx|{
+                    let result=task.await;
+                    let _=view.update(cx,|this,cx|{
+                        this.turn_keychain_busy=false;
+                        match result{
+                            Ok(Some((account,bytes)))=>{
+                                let bytes=Zeroizing::new(bytes);
+                                if account=="ShareCraft TURN"{
+                                    match turn_secret::TurnSecret::decode(bytes,&this.rt.settings.remote){
+                                        Ok(secret)=>{this.turn_secret=Some(std::sync::Arc::new(secret));this.notice="TURN credentials loaded for this session.".into();}
+                                        Err(_)=>this.notice="Saved TURN credentials are invalid for current settings.".into(),
+                                    }
+                                }else{this.notice="Unexpected keychain credential account.".into();}
+                            }
+                            Ok(None)=>this.notice="No saved TURN credentials for this identity.".into(),
+                            Err(_)=>this.notice="OS keychain unavailable or locked.".into(),
+                        }
+                        cx.notify();
+                    });
+                }).detach();
+            }
+            _=>{
+                self.turn_keychain_busy=true;
+                let task=cx.delete_credentials(&slot);
+                cx.spawn(async move|view,cx|{
+                    let result=task.await;
+                    let _=view.update(cx,|this,cx|{
+                        this.turn_keychain_busy=false;
+                        if result.is_ok(){this.turn_secret=None;this.notice="Saved TURN credentials removed. Process environment, if configured, still applies.".into();}
+                        else{this.notice="Could not remove saved TURN credentials.".into();}
+                        cx.notify();
+                    });
+                }).detach();
+            }
         }
     }
     fn remote_settings(&self,c:Colors,window:&Window,cx:&mut Context<Self>)->Div{
@@ -391,20 +462,27 @@ impl Desktop{
                 .child(button("remote-reset","Reset unsaved remote edits",c,false,cx.listener(|this,_,_,cx|{this.remote_enabled=this.rt.settings.remote.enabled;this.remote_startup=this.rt.settings.remote.connect_on_startup;this.remote_fields=Self::remote_editors(&this.rt.settings.remote);cx.notify();}))));
         #[cfg(feature="remote-connectivity")]
         let body=body.child(button("remote-test",if self.remote_test.is_some(){"Testing…"}else{"Test TLS connection"},c,false,cx.listener(|this,_,_,cx|{this.test_remote();cx.notify();})));
+        #[cfg(feature="remote-connectivity")]
+        let body=body.child(subtitle("TURN relay credentials: import from the launch environment into the OS keychain, or explicitly load a saved credential for this identity. Nothing is saved to settings.",c))
+            .child(subtitle(if self.turn_keychain_busy{"Keychain operation in progress…"}else if self.turn_secret.is_some(){"Saved TURN credential loaded for this session"}else{"No saved TURN credential loaded; launch environment may apply"},c))
+            .child(div().flex().flex_wrap().gap_2()
+                .child(button("turn-save","Save environment TURN credentials",c,false,cx.listener(|this,_,_,cx|{this.turn_keychain(0,cx);cx.notify();})))
+                .child(button("turn-load","Load saved TURN credentials",c,false,cx.listener(|this,_,_,cx|{this.turn_keychain(1,cx);cx.notify();})))
+                .child(button("turn-remove","Remove saved TURN credentials",c,false,cx.listener(|this,_,_,cx|{this.turn_keychain(2,cx);cx.notify();}))));
         #[cfg(not(feature="remote-connectivity"))]
         let body=body.child(subtitle("Connection testing requires a build with the remote-connectivity feature.",c));
         body
     }
     #[cfg(feature="remote-connectivity")]
     fn connect_remote(&mut self){
-        if self.remote_test.is_some()||self.remote_job.is_some(){self.notice="Finish the current remote operation first.".into();return;}
+        if self.turn_keychain_busy||self.remote_test.is_some()||self.remote_job.is_some(){self.notice="Finish the current remote operation first.".into();return;}
         if !self.rt.settings.remote.enabled{self.notice="Enable and save remote settings first.".into();return;}
         self.remote_controller.reconnect.enable(Instant::now());
         if self.remote_controller.reconnect.take_due(Instant::now()){self.start_remote_worker();}
     }
     #[cfg(feature="remote-connectivity")]
     fn start_remote_worker(&mut self){
-        let result=self.remote_controller.start(self.rt.settings.remote.clone(),self.rt.key.clone(),self.rt.manager.clone(),self.rt.root.clone());
+        let result=self.remote_controller.start(self.rt.settings.remote.clone(),self.rt.key.clone(),self.rt.manager.clone(),self.rt.root.clone(),self.turn_secret.clone());
         if result.is_err(){self.remote_controller.reconnect.failed(Instant::now());}
         self.report(result,"Connecting with saved remote settings.");
     }
