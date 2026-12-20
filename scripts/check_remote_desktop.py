@@ -68,7 +68,7 @@ def label_matches(tsv, want):
 def verification_code(window):
     find_text(window, "codes match")
     png = command("import", "-window", window, "png:-", capture_output=True).stdout
-    for contrast in (("-threshold", "70%"), ()):
+    for contrast in (("-threshold", "70%"), ("-threshold", "50%"), ()):
         scaled = command("convert", "png:-", "-colorspace", "Gray", *contrast,
                          "-negate", "-resize", "200%", "png:-", input=png, capture_output=True).stdout
         result = command("tesseract", "stdin", "stdout", "--psm", "11",
@@ -91,8 +91,9 @@ def find_text(window, phrase, seconds=25):
     while time.monotonic() < deadline:
         png = command("import", "-window", window, "png:-", capture_output=True).stdout
         # The bright blue primary button can hide its white label from OCR
-        # unless we separate the text from the fill. Try both renderings.
-        for contrast in (("-threshold", "70%"), ()):
+        # unless we separate the text from the fill. A second threshold
+        # preserves dimmed status labels on the main screen.
+        for contrast in (("-threshold", "70%"), ("-threshold", "50%"), ()):
             scaled = command("convert", "png:-", "-colorspace", "Gray", *contrast,
                              "-negate", "-resize", "200%", "png:-",
                              input=png, capture_output=True).stdout
