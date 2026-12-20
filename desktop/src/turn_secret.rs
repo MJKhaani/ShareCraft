@@ -6,6 +6,13 @@ use zeroize::Zeroizing;
 pub struct TurnSecret(Zeroizing<Vec<u8>>);
 fn invalid()->io::Error{io::Error::new(io::ErrorKind::InvalidInput,"invalid TURN credential")}
 impl TurnSecret{
+    pub fn from_input(url:&str,user:&str,password:&[u8],config:&RemoteConfig)->io::Result<Self>{
+        let password=std::str::from_utf8(password).map_err(|_|invalid())?;
+        // Validate before allocating a serialized copy.
+        drop(config.ice_servers_with_turn(url,user,password)?);
+        let bytes=Zeroizing::new(serde_json::to_vec(&[url,user,password]).map_err(|_|invalid())?);
+        Self::decode(bytes,config)
+    }
     pub fn from_environment(config:&RemoteConfig)->io::Result<Option<Self>>{
         let read=|name:&str|match std::env::var(name){
             Ok(value)=>Ok(Some(Zeroizing::new(value))),
@@ -15,8 +22,7 @@ impl TurnSecret{
         match (read("SHARECRAFT_TURN_URL")?,read("SHARECRAFT_TURN_USERNAME")?,read("SHARECRAFT_TURN_PASSWORD")?){
             (None,None,None)=>Ok(None),
             (Some(url),Some(user),Some(password))=>{
-                let bytes=Zeroizing::new(serde_json::to_vec(&[url.as_str(),user.as_str(),password.as_str()]).map_err(|_|invalid())?);
-                Self::decode(bytes,config).map(Some)
+                Self::from_input(&url,&user,password.as_bytes(),config).map(Some)
             }
             _=>Err(invalid()),
         }
@@ -50,6 +56,10 @@ mod tests{
         let secret=TurnSecret::decode(Zeroizing::new(br#"["turn:relay.example.org:3478","user","secret"]"#.to_vec()),&c).unwrap();
         assert_eq!(secret.ice(&c).unwrap()[0].credential,"secret");
         assert!(TurnSecret::decode(Zeroizing::new(b"invalid".to_vec()),&c).is_err());
+        let entered=TurnSecret::from_input("turn:relay.example.org:3478","user",b"secret",&c).unwrap();
+        assert_eq!(entered.ice(&c).unwrap()[0].credential,"secret");
+        assert!(TurnSecret::from_input("turn:relay.example.org","user",b"",&c).is_err());
+        assert!(TurnSecret::from_input("turn:relay.example.org","user",b"\xff",&c).is_err());
         assert!(!serde_json::to_string(&c).unwrap().contains("secret"));
     }
 }

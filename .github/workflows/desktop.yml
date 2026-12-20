@@ -31,6 +31,8 @@ jobs:
       - name: Check experimental remote desktop feature
         if: runner.os == 'Linux'
         run: cargo check --manifest-path desktop/Cargo.toml --features remote-connectivity
+      - name: Test remote desktop credential payload
+        run: cargo test --release --manifest-path desktop/Cargo.toml --features remote-connectivity --bin sharecraft-desktop turn_secret::tests::credential_scope_and_validation
       - run: cargo build --manifest-path desktop/Cargo.toml --release
       - run: python3 scripts/test_package_desktop.py
         if: runner.os != 'Windows'

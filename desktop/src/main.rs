@@ -92,6 +92,14 @@ struct Desktop{
     #[cfg(feature="remote-connectivity")]
     turn_keychain_busy:bool,
     #[cfg(feature="remote-connectivity")]
+    turn_url:Editor,
+    #[cfg(feature="remote-connectivity")]
+    turn_user:Editor,
+    #[cfg(feature="remote-connectivity")]
+    turn_password:Zeroizing<Vec<u8>>,
+    #[cfg(feature="remote-connectivity")]
+    turn_focus:[FocusHandle;3],
+    #[cfg(feature="remote-connectivity")]
     remote_controller:remote_controller::Controller,
     #[cfg(feature="remote-connectivity")]
     remote_peer:Editor,
@@ -130,7 +138,7 @@ impl Desktop{
             }
             controller
         };
-        Self{remote_enabled,remote_startup,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]turn_secret:None,#[cfg(feature="remote-connectivity")]turn_keychain_busy:false,#[cfg(feature="remote-connectivity")]remote_controller,#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_text:Editor::default(),#[cfg(feature="remote-connectivity")]remote_text_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,dark,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
+        Self{remote_enabled,remote_startup,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]turn_secret:None,#[cfg(feature="remote-connectivity")]turn_keychain_busy:false,#[cfg(feature="remote-connectivity")]turn_url:Editor::default(),#[cfg(feature="remote-connectivity")]turn_user:Editor::default(),#[cfg(feature="remote-connectivity")]turn_password:Zeroizing::new(Vec::new()),#[cfg(feature="remote-connectivity")]turn_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_controller,#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_text:Editor::default(),#[cfg(feature="remote-connectivity")]remote_text_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,dark,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
     }
     fn tick(&mut self){
         #[cfg(feature="remote-connectivity")]
@@ -384,11 +392,21 @@ impl Desktop{
         if !self.turn_idle(){self.notice="Disconnect and finish remote operations before changing TURN credentials.".into();return;}
         let slot=turn_secret::slot(&self.rt.manager.public_id());
         match action{
-            0=>{
-                let secret=match turn_secret::TurnSecret::from_environment(&self.rt.settings.remote){
-                    Ok(Some(secret))=>secret,
-                    _=>{self.notice="Enable and save remote settings, then supply all three valid TURN environment values.".into();return;}
+            0|3|4=>{
+                let result=if action==0{
+                    turn_secret::TurnSecret::from_environment(&self.rt.settings.remote).and_then(|v|v.ok_or(std::io::ErrorKind::InvalidInput.into()))
+                }else{
+                    turn_secret::TurnSecret::from_input(self.turn_url.text().trim(),self.turn_user.text(),&self.turn_password,&self.rt.settings.remote)
                 };
+                let secret=match result{
+                    Ok(secret)=>secret,
+                    Err(_)=>{self.notice="Enable and save remote settings, then provide a valid TURN URL, username and password.".into();return;}
+                };
+                self.turn_password.zeroize();self.turn_password.clear();
+                if action==4{
+                    self.turn_secret=Some(std::sync::Arc::new(secret));
+                    self.notice="TURN credentials loaded for this session only.".into();return;
+                }
                 self.turn_keychain_busy=true;
                 let task=cx.write_credentials(&slot,"ShareCraft TURN",secret.bytes());
                 cx.spawn(async move|view,cx|{
@@ -440,6 +458,18 @@ impl Desktop{
             }
         }
     }
+    #[cfg(feature="remote-connectivity")]
+    fn turn_password_field(&self,c:Colors,window:&Window,cx:&mut Context<Self>)->impl IntoElement{
+        let focus=self.turn_focus[2].clone();
+        let focused=focus.is_focused(window);
+        let displayed=if self.turn_password.is_empty(){"Click and type relay password".into()}else{masked(&self.turn_password)};
+        div().id("turn-password").track_focus(&focus).p_3().rounded_md().border_1()
+            .border_color(rgb(if focused{c.accent}else{c.border})).bg(rgb(c.raised))
+            .child(displayed).on_click(move|_,window,_|window.focus(&focus))
+            .on_key_down(cx.listener(|this,event:&KeyDownEvent,_,cx|{
+                if this.turn_idle(){secret_edit(&mut this.turn_password,event);cx.notify();}
+            }))
+    }
     fn remote_settings(&self,c:Colors,window:&Window,cx:&mut Context<Self>)->Div{
         let body=panel(c).child("Remote connectivity")
             .child(subtitle("Experimental, opt-in. Configure a trusted signaling service; saving never connects.",c))
@@ -463,8 +493,16 @@ impl Desktop{
         #[cfg(feature="remote-connectivity")]
         let body=body.child(button("remote-test",if self.remote_test.is_some(){"Testing…"}else{"Test TLS connection"},c,false,cx.listener(|this,_,_,cx|{this.test_remote();cx.notify();})));
         #[cfg(feature="remote-connectivity")]
-        let body=body.child(subtitle("TURN relay credentials: import from the launch environment into the OS keychain, or explicitly load a saved credential for this identity. Nothing is saved to settings.",c))
-            .child(subtitle(if self.turn_keychain_busy{"Keychain operation in progress…"}else if self.turn_secret.is_some(){"Saved TURN credential loaded for this session"}else{"No saved TURN credential loaded; launch environment may apply"},c))
+        let body=body.child(subtitle("TURN relay credentials: enter credentials for this session or save them in the OS keychain. Nothing is saved to settings.",c))
+            .child(subtitle("TURN server URL",c)).child(self.field(12,c,window,cx))
+            .child(subtitle("TURN username",c)).child(self.field(13,c,window,cx))
+            .child(subtitle("TURN password (masked)",c)).child(self.turn_password_field(c,window,cx))
+            .child(div().flex().flex_wrap().gap_2()
+                .child(button("turn-use-session","Use for this session",c,true,cx.listener(|this,_,_,cx|{this.turn_keychain(4,cx);cx.notify();})))
+                .child(button("turn-save-entered","Save in OS keychain",c,false,cx.listener(|this,_,_,cx|{this.turn_keychain(3,cx);cx.notify();})))
+                .child(button("turn-clear-draft","Clear entered credentials",c,false,cx.listener(|this,_,_,cx|{if this.turn_idle(){this.turn_url=Editor::default();this.turn_user=Editor::default();this.turn_password.zeroize();this.turn_password.clear();}cx.notify();})))
+                .child(button("turn-unload","Unload session credentials",c,false,cx.listener(|this,_,_,cx|{if this.turn_idle(){this.turn_secret=None;this.notice="Session TURN credentials unloaded; environment may still apply.".into();}cx.notify();}))))
+            .child(subtitle(if self.turn_keychain_busy{"Keychain operation in progress…"}else if self.turn_secret.is_some(){"TURN credential loaded for this session"}else{"No saved TURN credential loaded; launch environment may apply"},c))
             .child(div().flex().flex_wrap().gap_2()
                 .child(button("turn-save","Save environment TURN credentials",c,false,cx.listener(|this,_,_,cx|{this.turn_keychain(0,cx);cx.notify();})))
                 .child(button("turn-load","Load saved TURN credentials",c,false,cx.listener(|this,_,_,cx|{this.turn_keychain(1,cx);cx.notify();})))
@@ -539,6 +577,10 @@ impl Desktop{
             10=>(self.remote_peer_focus.clone(),&self.remote_peer,"Recipient public key",128),
             #[cfg(feature="remote-connectivity")]
             11=>(self.remote_text_focus.clone(),&self.remote_text,"Type a remote message",65536),
+            #[cfg(feature="remote-connectivity")]
+            12=>(self.turn_focus[0].clone(),&self.turn_url,"turn:relay.example.org:3478",300),
+            #[cfg(feature="remote-connectivity")]
+            13=>(self.turn_focus[1].clone(),&self.turn_user,"Relay username",512),
             5..=9=>{let i=usize::from(which-5);(self.remote_focus[i].clone(),&self.remote_fields[i],["127.0.0.1:52639","localhost","Optional CA file","stun:example.org:3478","Optional private CA SHA-256 fingerprint"][i],[128,253,4096,4096,95][i])},
             _=>(self.label_focus.clone(),&self.label_draft,"Remembered device label",256),
         };
@@ -549,7 +591,9 @@ impl Desktop{
             .p_3().rounded_md().border_1().border_color(rgb(if focused{c.accent}else{c.border})).bg(rgb(c.raised))
             .child(displayed).on_click(move|_,window,_|window.focus(&focus))
             .on_key_down(cx.listener(move|this,event:&KeyDownEvent,_,cx|{
-                let target=match which{0=>&mut this.draft,1=>&mut this.name_draft,2=>&mut this.listen_draft,3=>&mut this.direct_draft,5..=9=>&mut this.remote_fields[usize::from(which-5)],#[cfg(feature="remote-connectivity")]10=>&mut this.remote_peer,#[cfg(feature="remote-connectivity")]11=>&mut this.remote_text,_=>&mut this.label_draft};
+                #[cfg(feature="remote-connectivity")]
+                if matches!(which,12|13)&&!this.turn_idle(){return;}
+                let target=match which{0=>&mut this.draft,1=>&mut this.name_draft,2=>&mut this.listen_draft,3=>&mut this.direct_draft,5..=9=>&mut this.remote_fields[usize::from(which-5)],#[cfg(feature="remote-connectivity")]10=>&mut this.remote_peer,#[cfg(feature="remote-connectivity")]11=>&mut this.remote_text,#[cfg(feature="remote-connectivity")]12=>&mut this.turn_url,#[cfg(feature="remote-connectivity")]13=>&mut this.turn_user,_=>&mut this.label_draft};
                 let k=&event.keystroke;
                 let shortcut=(k.modifiers.control||k.modifiers.platform)&&!k.modifiers.alt;
                 let shift=k.modifiers.shift;
