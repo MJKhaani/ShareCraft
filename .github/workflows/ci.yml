@@ -42,6 +42,15 @@ jobs:
         run: |
           cargo test --features webrtc-engine --lib webrtc_engine::tests::encrypted_session_over_real_webrtc
           cargo test --features webrtc-engine --bin sharecraft-signaling signaling_to_webrtc_encrypted_session
+      - name: Validate transient TURN configuration
+        run: cargo test --locked --features webrtc-engine --lib remote_config::tests::transient_turn_credentials_are_validated_and_not_serialized
+      - name: Encrypted TURN relay-only acceptance
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y coturn
+          sudo systemctl stop coturn || true
+          bash scripts/test_turn_relay.sh
       - name: Native remote file and text interoperability
         run: |
           cargo test --locked --features webrtc-engine --bin sharecraft-signaling managed_webrtc_file_approval

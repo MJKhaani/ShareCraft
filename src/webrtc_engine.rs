@@ -4,7 +4,7 @@ use bytes::Bytes;
 use std::{io,sync::{Arc,atomic::{AtomicBool,Ordering}},time::{Duration,Instant}};
 use tokio::{runtime::Handle,sync::mpsc,time::timeout};
 pub type IceServer=webrtc::ice_transport::ice_server::RTCIceServer;
-use webrtc::{api::APIBuilder,data_channel::{RTCDataChannel,data_channel_message::DataChannelMessage,data_channel_init::RTCDataChannelInit,data_channel_state::RTCDataChannelState},peer_connection::{RTCPeerConnection,configuration::RTCConfiguration,sdp::session_description::RTCSessionDescription},ice_transport::ice_server::RTCIceServer};
+use webrtc::{api::APIBuilder,data_channel::{RTCDataChannel,data_channel_message::DataChannelMessage,data_channel_init::RTCDataChannelInit,data_channel_state::RTCDataChannelState},peer_connection::{RTCPeerConnection,configuration::RTCConfiguration,policy::ice_transport_policy::RTCIceTransportPolicy,sdp::session_description::RTCSessionDescription},ice_transport::ice_server::RTCIceServer};
 const LABEL:&str="sharecraft_binary_v1";
 const SDP_LIMIT:usize=64*1024;
 const QUEUE:usize=64;
@@ -19,9 +19,12 @@ pub struct Peer{pc:Arc<RTCPeerConnection>}
 impl Peer{
     /// No STUN or TURN servers by default. Caller supplies explicitly configured servers.
     pub async fn new(servers:Vec<RTCIceServer>)->io::Result<Self>{
+        Self::with_policy(servers,RTCIceTransportPolicy::All).await
+    }
+    async fn with_policy(servers:Vec<RTCIceServer>,policy:RTCIceTransportPolicy)->io::Result<Self>{
         if servers.len()>8||servers.iter().any(|s|s.urls.len()>8||s.urls.iter().any(|u|u.len()>1024)){return Err(invalid());}
         let api=APIBuilder::new().build();
-        let pc=api.new_peer_connection(RTCConfiguration{ice_servers:servers,..Default::default()}).await.map_err(error)?;
+        let pc=api.new_peer_connection(RTCConfiguration{ice_servers:servers,ice_transport_policy:policy,..Default::default()}).await.map_err(error)?;
         Ok(Self{pc:Arc::new(pc)})
     }
     pub async fn create_channel(&self)->io::Result<Channel>{
@@ -154,10 +157,40 @@ mod tests{
     #[tokio::test(flavor="multi_thread",worker_threads=2)]
     async fn encrypted_session_over_real_webrtc(){
         let a=Peer::new(vec![]).await.unwrap();let b=Peer::new(vec![]).await.unwrap();
+        encrypted_roundtrip(a,b,false).await;
+    }
+    // Invoked explicitly by the isolated coturn CI fixture; ordinary cargo test
+    // never starts or contacts an external relay.
+    #[tokio::test(flavor="multi_thread",worker_threads=2)]
+    #[ignore="requires an explicitly configured local coturn fixture"]
+    async fn encrypted_session_over_turn_relay_only(){
+        let mut config=crate::remote_config::RemoteConfig::default();
+        config.enabled=true;
+        config.endpoint=Some("127.0.0.1:52639".parse().unwrap());
+        config.server_name="localhost".into();
+        let url=std::env::var("SHARECRAFT_TURN_URL").expect("fixture URL");
+        let user=std::env::var("SHARECRAFT_TURN_USERNAME").expect("fixture username");
+        let password=std::env::var("SHARECRAFT_TURN_PASSWORD").expect("fixture password");
+        let servers=config.ice_servers_with_turn(&url,&user,&password).unwrap();
+        let a=Peer::with_policy(servers.clone(),RTCIceTransportPolicy::Relay).await.unwrap();
+        let b=Peer::with_policy(servers,RTCIceTransportPolicy::Relay).await.unwrap();
+        encrypted_roundtrip(a,b,true).await;
+    }
+    fn assert_relay_sdp(json:&str){
+        let desc:RTCSessionDescription=serde_json::from_str(json).unwrap();
+        let candidates:Vec<_>=desc.sdp.lines().filter(|line|line.starts_with("a=candidate:")).collect();
+        assert!(!candidates.is_empty(),"no relay candidates gathered");
+        assert!(candidates.iter().all(|line|line.contains(" typ relay")),"non-relay candidate advertised");
+    }
+    async fn encrypted_roundtrip(a:Peer,b:Peer,relay_only:bool){
         let mut incoming=b.incoming_channel();
         let ca=a.create_channel().await.unwrap();
-        b.remote(&a.offer().await.unwrap()).await.unwrap();
-        a.remote(&b.answer().await.unwrap()).await.unwrap();
+        let offer=a.offer().await.unwrap();
+        if relay_only{assert_relay_sdp(&offer);}
+        b.remote(&offer).await.unwrap();
+        let answer=b.answer().await.unwrap();
+        if relay_only{assert_relay_sdp(&answer);}
+        a.remote(&answer).await.unwrap();
         let cb=timeout(Duration::from_secs(30),incoming.recv()).await.unwrap().unwrap();
         ca.wait_open().await.unwrap();cb.wait_open().await.unwrap();
         let ak=crate::identity();let bk=crate::identity();let aid=crate::public_id(&ak);let bid=crate::public_id(&bk);

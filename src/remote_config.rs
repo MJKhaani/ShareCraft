@@ -67,7 +67,7 @@ impl RemoteConfig{
             ||password.is_empty()||password.len()>1024||password.chars().any(char::is_control)
             ||servers.len()>=8{return Err(invalid());}
         servers.push(webrtc::ice_transport::ice_server::RTCIceServer{
-            urls:vec![url.to_owned()],username:username.to_owned(),credential:password.to_owned(),..Default::default()
+            urls:vec![url.to_owned()],username:username.to_owned(),credential:password.to_owned(),credential_type:webrtc::ice_transport::ice_credential_type::RTCIceCredentialType::Password
         });
         Ok(servers)
     }
