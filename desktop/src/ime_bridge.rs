@@ -51,6 +51,37 @@ impl Composition{
     }
     pub fn cancel(&mut self){self.pending=None;}
     pub fn replacement(&self,editor:&Editor)->Option<Range<usize>>{let p=self.pending.as_ref()?;if p.baseline!=editor.text(){return None;}utf16_range(editor.text(),p.replacement.clone())}
+    /// Apply a native range relative to the virtual document, but only within
+    /// the current marked span. Never modify committed neighboring text.
+    fn splice(&self,editor:&Editor,range:Option<Range<usize>>,input:&str,limit:usize)->Result<(String,usize),&'static str>{
+        let pending=self.pending.as_ref().ok_or("No active composition.")?;
+        if pending.baseline!=editor.text(){return Err("Composition no longer matches the document.");}
+        let (preview,marked,_)=self.preview(editor).ok_or("No active composition.")?;
+        let bytes=match range{
+            Some(range)=>byte_range(&preview,range).ok_or("Invalid UTF-16 composition range.")?,
+            None=>marked.clone(),
+        };
+        if bytes.start<marked.start||bytes.end>marked.end{return Err("Replacement outside marked text.");}
+        let local=bytes.start-marked.start..bytes.end-marked.start;
+        if input.len()>limit||pending.preedit.len()-local.len()>limit-input.len(){return Err("Composition exceeds field size limit.");}
+        let mut next=pending.preedit.clone();
+        let inserted=local.start;
+        next.replace_range(local,input);
+        Ok((next,inserted))
+    }
+    pub fn update_native(&mut self,editor:&Editor,range:Option<Range<usize>>,input:&str,selection:Option<Range<usize>>,limit:usize,multiline:bool)->Result<(),&'static str>{
+        let (next,inserted)=self.splice(editor,range,input,limit)?;
+        let replacement=self.replacement(editor).ok_or("Invalid composition replacement range.")?;
+        let selected=selection.unwrap_or_else(||{let end=input.encode_utf16().count();end..end});
+        // Selection supplied by the platform is relative to the new fragment.
+        byte_range(input,selected.clone()).ok_or("Invalid UTF-16 composition selection.")?;
+        let base=next[..inserted].encode_utf16().count();
+        self.update(editor,replacement,&next,base+selected.start..base+selected.end,limit,multiline)
+    }
+    pub fn commit_native(&mut self,editor:&mut Editor,range:Option<Range<usize>>,input:&str,limit:usize,multiline:bool)->Result<(),&'static str>{
+        let (next,_)=self.splice(editor,range,input,limit)?;
+        self.commit(editor,&next,limit,multiline)
+    }
     pub fn commit(&mut self,editor:&mut Editor,input:&str,limit:usize,multiline:bool)->Result<(),&'static str>{
         let pending=self.pending.as_ref().ok_or("No active composition.")?;
         if pending.baseline!=editor.text(){self.cancel();return Err("Composition no longer matches the document.");}
@@ -80,6 +111,20 @@ mod tests{
         c.commit(&mut e,"日本",32,false).unwrap();
         assert_eq!(e.text(),"a日本z");e.undo();assert_eq!(e.text(),"a🦀z");
         assert!(c.preview(&e).is_none());
+    }
+    #[test]fn partial_native_replacements_are_transactional(){
+        let mut e=Editor::new("a🦀z".into());
+        let mut c=Composition::default();
+        c.update(&e,1..3,"日本語",3..3,64,false).unwrap();
+        c.update_native(&e,Some(2..3),"🦀",Some(2..2),64,false).unwrap();
+        let (preview,marked,selected)=c.preview(&e).unwrap();
+        assert_eq!(preview,"a日🦀語z");assert_eq!(&preview[marked],"日🦀語");
+        assert_eq!(utf16_range(&preview,selected),Some(4..4));
+        assert!(c.update_native(&e,Some(3..4),"x",None,64,false).is_err());
+        assert!(c.commit_native(&mut e,Some(0..2),"x",64,false).is_err());
+        assert_eq!(e.text(),"a🦀z");
+        c.commit_native(&mut e,Some(4..5),"文",64,false).unwrap();
+        assert_eq!(e.text(),"a日🦀文z");e.undo();assert_eq!(e.text(),"a🦀z");
     }
     #[test]fn invalid_or_cancelled_composition_preserves_document(){
         let mut e=Editor::new("a\u{301}z".into());

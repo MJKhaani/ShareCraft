@@ -69,9 +69,7 @@ impl EntityInputHandler for Desktop{
         let Some(which)=self.input_owner_for_render(window)else{self.ime.cancel();return;};
         let (state,e)=self.input_parts(which);
         let result=if state.active(which){
-            // Native callbacks may refer to the virtual marked range.
-            let valid=range.is_none()||state.composition.preview(e).is_some_and(|(preview,marked,_)|utf16_range(&preview,marked)==range);
-            if valid{state.composition.commit(e,text,65536,true)}else{Err("Unsupported composition replacement range.")}
+            state.composition.commit_native(e,range,text,65536,true)
         }else if let Some(range)=range{
             byte_range(e.text(),range).ok_or("Invalid native input range.").and_then(|r|e.replace_bytes(r,text,65536,true))
         }else{e.insert(text,65536,true)};
@@ -81,19 +79,21 @@ impl EntityInputHandler for Desktop{
     fn replace_and_mark_text_in_range(&mut self,range:Option<Range<usize>>,text:&str,selected:Option<Range<usize>>,window:&mut Window,cx:&mut Context<Self>){
         let Some(which)=self.input_owner_for_render(window)else{self.ime.cancel();return;};
         let (state,e)=self.input_parts(which);
-        let replacement=if state.active(which){
-            let valid=range.is_none()||state.composition.preview(e).is_some_and(|(preview,marked,_)|utf16_range(&preview,marked)==range);
-            if valid{state.composition.replacement(e)}else{None}
-        }else{state.cancel();range.or_else(||utf16_range(e.text(),e.selection()))};
-        let result=replacement.ok_or("Invalid composition replacement range.").and_then(|r|{
-            let end=text.encode_utf16().count();
-            state.composition.update(e,r,text,selected.unwrap_or(end..end),65536,true)
-        });
+        let result=if state.active(which){
+            state.composition.update_native(e,range,text,selected,65536,true)
+        }else{
+            state.cancel();
+            range.or_else(||utf16_range(e.text(),e.selection())).ok_or("Invalid composition replacement range.").and_then(|r|{
+                let end=text.encode_utf16().count();
+                state.composition.update(e,r,text,selected.unwrap_or(end..end),65536,true)
+            })
+        };
         match result{Ok(())=>state.owner=Some(which),Err(message)=>self.notice=message.into()}
         cx.notify();
     }
-    fn bounds_for_range(&mut self,_:Range<usize>,bounds:Bounds<Pixels>,window:&mut Window,_:&mut Context<Self>)->Option<Bounds<Pixels>>{
-        self.input_owner_for_render(window).map(|_|bounds)
+    fn bounds_for_range(&mut self,range:Range<usize>,bounds:Bounds<Pixels>,window:&mut Window,_:&mut Context<Self>)->Option<Bounds<Pixels>>{
+        let (text,_,_,_)=self.input_snapshot(self.input_owner_for_render(window)?);
+        byterange(&text,_range)?;Some(bounds)
     }
     fn character_index_for_point(&mut self,_:Point<Pixels>,_:&mut Window,_:&mut Context<Self>)->Option<usize>{None}
 }
