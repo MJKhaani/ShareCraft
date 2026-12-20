@@ -66,7 +66,7 @@ def label_matches(tsv, want):
 
 
 def verification_code(window):
-    find_text(window, "codes match")
+    find_text(window, "codes match", seconds=90)
     png = command("import", "-window", window, "png:-", capture_output=True).stdout
     for contrast in (("-threshold", "70%"), ("-threshold", "50%"), ()):
         scaled = command("convert", "png:-", "-colorspace", "Gray", *contrast,
@@ -246,6 +246,8 @@ class LoopbackJourney:
         click(sender, "send staged files remotely")
         command("xdotool", "windowraise", receiver, "windowfocus", "--sync", receiver)
         click(receiver, "accept invitation")
+        find_text(receiver, "receiving", seconds=10)
+        print("Receiver accepted invitation; waiting for both verification prompts.", flush=True)
         # Do not confirm either dialog unless the codes independently read from
         # both windows match exactly.
         if verification_code(sender) != verification_code(receiver):
@@ -291,8 +293,17 @@ class LoopbackJourney:
             click(window, "start sharecraft")
             find_text(window, "listening for invitations")
         self.decline_file_invitation(windows)
-        self.review_file_content(windows, accept=False)
-        self.review_file_content(windows, accept=True)
+        try:
+            self.review_file_content(windows, accept=False)
+            self.review_file_content(windows, accept=True)
+        except Exception:
+            if location := os.environ.get("SHARECRAFT_GUI_CAPTURE_DIR"):
+                directory = Path(location)
+                directory.mkdir(parents=True, exist_ok=True)
+                for name, window in windows.items():
+                    sp.run(["import", "-window", window, str(directory / f"{name}-consent-window.png")],
+                           timeout=10, check=False)
+            raise
         for window in windows.values():
             command("xdotool", "windowraise", window, "windowfocus", "--sync", window)
             click(window, "disconnect stop reconnecting")
