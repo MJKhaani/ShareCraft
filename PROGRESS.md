@@ -263,3 +263,7 @@
 ## Milestone 54 — exercise the Windows Explorer command with real selections
 - Native Windows package CI now invokes the built IExplorerCommand with a real mixed file/folder selection (spaces, percent, ampersand and Unicode). A build-only executable captures the exact staged arguments and proves the COM handler launches the expected adjacent executable with the `--` separator. The probe is not part of the MSIX or desktop ZIP.
 - Native validation is pending. This test is independent of signed Windows 11 installation and primary context menu appearance. No planning estimate change.
+
+## Milestone 55 — explicit Windows package status and downgrade prevention
+- Corrected the Windows SDK include needed by the Explorer launch fixture. Windows package installation can now show current-user package version by publisher and refuses an older package without removing the installed build. Existing Windows signature enforcement remains in place.
+- Native packaging CI checks that the unsigned MSIX is rejected without installation. Local packaging and stale-SVG checks passed; Windows CI and real signed installation remain pending. Native packages planning estimate moves from 40% to 42%.

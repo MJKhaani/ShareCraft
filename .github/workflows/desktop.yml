@@ -41,6 +41,18 @@ jobs:
         shell: pwsh
         run: |
           ./windows/shell/build-msix.ps1 -Executable desktop/target/release/sharecraft-desktop.exe -Output windows-msix
+      - name: Verify installer rejects the unsigned validation package
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $rejected = $false
+          try {
+            ./windows/shell/install-msix.ps1 -Package windows-msix/ShareCraft-x64.msix -WhatIf
+          } catch {
+            if ($_.Exception.Message -notlike 'Package is unsigned*') { throw }
+            $rejected = $true
+          }
+          if (-not $rejected) { throw 'Unsigned MSIX was not rejected' }
       - name: Package native application
         shell: bash
         env:
