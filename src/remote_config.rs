@@ -58,10 +58,12 @@ impl RemoteConfig{
         crate::signaling_client::Client::connect_tls(address,name,cfg,key)
     }
     /// Explicit transient TURN credentials. Never serialized or included in errors.
-    /// Supports a single TURN server alongside the configured STUN servers.
+    /// Supports a single TURN server alongside configured STUN servers in automatic mode.
+    /// Relay-only mode deliberately excludes all STUN URLs.
     #[cfg(feature="webrtc-engine")]
     pub fn ice_servers_with_turn(&self,url:&str,username:&str,password:&str)->io::Result<Vec<webrtc::ice_transport::ice_server::RTCIceServer>>{
-        let mut servers=self.ice_servers()?;
+        self.validate_ice_enabled()?;
+        let mut servers=if self.relay_only{Vec::new()}else{self.stun_ice_servers()};
         let host=url.strip_prefix("turn:").or_else(||url.strip_prefix("turns:")).ok_or_else(invalid)?;
         let (address,transport)=host.split_once('?').map_or((host,None),|(a,t)|(a,Some(t)));
         if address.is_empty()||address.len()>253||address.bytes().any(|b|!(b.is_ascii_alphanumeric()||matches!(b,b'.'|b'-'|b':'|b'['|b']')))
@@ -77,9 +79,19 @@ impl RemoteConfig{
     }
     #[cfg(feature="webrtc-engine")]
     pub fn ice_servers(&self)->io::Result<Vec<webrtc::ice_transport::ice_server::RTCIceServer>>{
+        self.validate_ice_enabled()?;
+        if self.relay_only{return Err(io::Error::new(io::ErrorKind::InvalidInput,"relay-only mode requires TURN credentials"));}
+        Ok(self.stun_ice_servers())
+    }
+    #[cfg(feature="webrtc-engine")]
+    fn validate_ice_enabled(&self)->io::Result<()>{
         self.validate()?;
         if !self.enabled{return Err(io::Error::new(io::ErrorKind::PermissionDenied,"remote connectivity disabled"));}
-        Ok(self.stun_servers.iter().map(|s|webrtc::ice_transport::ice_server::RTCIceServer{urls:vec![s.clone()],..Default::default()}).collect())
+        Ok(())
+    }
+    #[cfg(feature="webrtc-engine")]
+    fn stun_ice_servers(&self)->Vec<webrtc::ice_transport::ice_server::RTCIceServer>{
+        self.stun_servers.iter().map(|s|webrtc::ice_transport::ice_server::RTCIceServer{urls:vec![s.clone()],..Default::default()}).collect()
     }
 }
 #[cfg(test)]
@@ -141,6 +153,21 @@ mod tests{
         }
         assert!(c.ice_servers_with_turn("turn:relay.example.org","user","").is_err());
         c.stun_servers=vec!["stun:example.org".into();8];
+        assert!(c.ice_servers_with_turn("turn:relay.example.org","user","secret").is_err());
+    }
+    #[cfg(feature="webrtc-engine")]
+    #[test]fn relay_only_never_passes_stun_servers(){
+        let mut c=RemoteConfig::default();
+        c.enabled=true;c.endpoint=Some("127.0.0.1:52639".parse().unwrap());c.server_name="localhost".into();
+        c.stun_servers=vec!["stun:example.org:3478".into();8];
+        c.relay_only=true;
+        assert_eq!(c.ice_servers().unwrap_err().kind(),io::ErrorKind::InvalidInput);
+        let servers=c.ice_servers_with_turn("turn:relay.example.org:3478","user","secret").unwrap();
+        assert_eq!(servers.len(),1);assert_eq!(servers[0].urls,vec!["turn:relay.example.org:3478"]);
+        assert_eq!(c.stun_servers.len(),8);
+        assert!(c.ice_servers_with_turn("stun:example.org","user","secret").is_err());
+        c.relay_only=false;
+        assert_eq!(c.ice_servers().unwrap().len(),8);
         assert!(c.ice_servers_with_turn("turn:relay.example.org","user","secret").is_err());
     }
     #[cfg(feature="signaling-tls")]

@@ -15,6 +15,13 @@ fn remaining(until:Instant)->io::Result<Duration>{
     let left=until.saturating_duration_since(Instant::now());
     if left.is_zero(){Err(io::ErrorKind::TimedOut.into())}else{Ok(left)}
 }
+fn validate_relay_servers(servers:&[RTCIceServer])->io::Result<()>{
+    // A relay policy must not silently accept STUN-only or mixed server lists.
+    if servers.is_empty()||servers.iter().any(|s|s.urls.is_empty()||s.urls.iter().any(|u|!u.starts_with("turn:")&&!u.starts_with("turns:"))||s.username.is_empty()||s.credential.is_empty()){
+        return Err(io::Error::new(io::ErrorKind::InvalidInput,"relay-only WebRTC requires authenticated TURN servers only"));
+    }
+    Ok(())
+}
 pub struct Peer{pc:Arc<RTCPeerConnection>,relay_only:bool}
 impl Peer{
     /// No STUN or TURN servers by default. Caller supplies explicitly configured servers.
@@ -24,6 +31,7 @@ impl Peer{
     pub(crate) async fn with_policy(servers:Vec<RTCIceServer>,policy:RTCIceTransportPolicy)->io::Result<Self>{
         if servers.len()>8||servers.iter().any(|s|s.urls.len()>8||s.urls.iter().any(|u|u.len()>1024)){return Err(invalid());}
         let relay_only=policy==RTCIceTransportPolicy::Relay;
+        if relay_only{validate_relay_servers(&servers)?;}
         let api=APIBuilder::new().build();
         let pc=api.new_peer_connection(RTCConfiguration{ice_servers:servers,ice_transport_policy:policy,..Default::default()}).await.map_err(error)?;
         Ok(Self{pc:Arc::new(pc),relay_only})
@@ -59,7 +67,7 @@ impl Peer{
             let desc=self.pc.local_description().await.ok_or_else(invalid)?;
             if self.relay_only{
                 let mut candidates=desc.sdp.lines().filter(|line|line.starts_with("a=candidate:")).peekable();
-                if candidates.peek().is_none()||candidates.any(|line|!line.contains(" typ relay")){return Err(invalid());}
+                if candidates.peek().is_none()||candidates.any(|line|{let fields:Vec<_>=line.split_ascii_whitespace().collect();fields.get(6)!=Some(&"typ")||fields.get(7)!=Some(&"relay")}){return Err(invalid());}
             }
             let json=serde_json::to_string(&desc).map_err(error)?;
             if json.len()>SDP_LIMIT{return Err(invalid());}Ok(json)
@@ -215,5 +223,18 @@ mod tests{
         // the second close may report a reset in a non-Established state.
         timeout(Duration::from_secs(5),a.close()).await.unwrap().unwrap();
         let _=timeout(Duration::from_secs(5),b.close()).await.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod relay_policy_tests{
+    use super::*;
+    #[test]fn relay_requires_authenticated_turn_only(){
+        let turn=RTCIceServer{urls:vec!["turn:127.0.0.1:3478".into()],username:"fixture".into(),credential:"fixture".into(),..Default::default()};
+        assert!(validate_relay_servers(&[turn.clone()]).is_ok());
+        assert!(validate_relay_servers(&[]).is_err());
+        let mut mixed=turn.clone();mixed.urls.push("stun:example.org".into());
+        assert!(validate_relay_servers(&[mixed]).is_err());
+        let mut anonymous=turn;anonymous.credential.clear();assert!(validate_relay_servers(&[anonymous]).is_err());
     }
 }
