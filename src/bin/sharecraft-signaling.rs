@@ -309,11 +309,19 @@ mod tests{
         drop(remote);drop(sender);relay.join().unwrap();
     }
     #[cfg(feature="webrtc-engine")]
-    #[test]fn managed_webrtc_file_approval(){managed_webrtc_approval(false);}
+    #[test]fn managed_webrtc_file_approval(){managed_webrtc_approval(false,false);}
     #[cfg(feature="webrtc-engine")]
-    #[test]fn managed_webrtc_text_approval(){managed_webrtc_approval(true);}
+    #[test]fn managed_webrtc_text_approval(){managed_webrtc_approval(true,false);}
     #[cfg(feature="webrtc-engine")]
-    fn managed_webrtc_approval(text:bool){
+    #[test]
+    #[ignore="requires isolated authenticated coturn fixture"]
+    fn managed_turn_file_approval(){managed_webrtc_approval(false,true);}
+    #[cfg(feature="webrtc-engine")]
+    #[test]
+    #[ignore="requires isolated authenticated coturn fixture"]
+    fn managed_turn_text_approval(){managed_webrtc_approval(true,true);}
+    #[cfg(feature="webrtc-engine")]
+    fn managed_webrtc_approval(text:bool,relay_only:bool){
         use sharecraft::manager::{Manager,Phase,Snapshot};
         fn wait(m:&Manager,id:u64,phase:Phase)->Snapshot{
             let until=Instant::now()+Duration::from_secs(120);
@@ -333,20 +341,25 @@ mod tests{
             for w in workers{w.join().unwrap();}
         });
         let sender=Client::connect_local(addr,&a).unwrap();let mut receiver=Client::connect_local(addr,&b).unwrap();
-        let am=Manager::new(a,"a".into()).unwrap();let bm=Manager::new(b,"b".into()).unwrap();
+        let am=Manager::new(a,"a".into()).unwrap().with_relay_only(relay_only);let bm=Manager::new(b,"b".into()).unwrap().with_relay_only(relay_only);
+        let servers=if relay_only{
+            let mut c=sharecraft::remote_config::RemoteConfig::default();
+            c.enabled=true;c.endpoint=Some(addr);c.server_name="localhost".into();
+            c.ice_servers_with_turn(&std::env::var("SHARECRAFT_TURN_URL").expect("fixture URL"),&std::env::var("SHARECRAFT_TURN_USERNAME").expect("fixture username"),&std::env::var("SHARECRAFT_TURN_PASSWORD").expect("fixture password")).unwrap()
+        }else{vec![]};
         let source=tempfile::tempdir().unwrap();let root=tempfile::tempdir().unwrap();
         let file=source.path().join("remote.txt");let content=vec![17u8;65536];fs::write(&file,&content).unwrap();
         let message="Independent remote text: café\nLine two";
         let aj=if text{
-            am.send_remote_text(sender,bid,message.into(),vec![]).unwrap()
-        }else{am.send_remote_files(sender,bid,vec![file],vec![]).unwrap()};
+            am.send_remote_text(sender,bid,message.into(),servers.clone()).unwrap()
+        }else{am.send_remote_files(sender,bid,vec![file],servers.clone()).unwrap()};
         let until=Instant::now()+Duration::from_secs(30);
         let invitation=loop{
             assert!(Instant::now()<until);
             if let Some(i)=receiver.invitations().unwrap().into_iter().next(){break i;}
             thread::sleep(Duration::from_millis(200));
         };
-        let bj=bm.receive_remote(receiver,invitation,root.path().to_owned(),vec![]).unwrap();
+        let bj=bm.receive_remote(receiver,invitation,root.path().to_owned(),servers).unwrap();
         let ac=wait(&am,aj,Phase::Verify).verification_code.unwrap();let bc=wait(&bm,bj,Phase::Verify).verification_code.unwrap();
         assert_eq!(ac,bc);assert!(bm.approve(bj,true).is_err());
         am.verify(aj,&ac).unwrap();bm.verify(bj,&bc).unwrap();

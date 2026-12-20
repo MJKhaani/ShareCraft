@@ -11,8 +11,9 @@ const NEGOTIATE_TIME:Duration=Duration::from_secs(120);
 const POLL:Duration=Duration::from_millis(200);
 fn invalid()->io::Error{io::Error::new(io::ErrorKind::InvalidData,"unexpected remote signaling context")}
 #[derive(Clone,Default)]
-pub struct Cancellation(Arc<AtomicBool>);
+pub struct Cancellation(Arc<AtomicBool>,bool);
 impl Cancellation{
+    pub(crate) fn with_relay_only(mut self,enabled:bool)->Self{self.1=enabled;self}
     pub fn cancel(&self){self.0.store(true,Ordering::Release);}
     fn check(&self,until:Instant)->io::Result<()>{
         if self.0.load(Ordering::Acquire){return Err(io::Error::new(io::ErrorKind::Interrupted,"remote negotiation cancelled"));}
@@ -63,7 +64,9 @@ fn establish(client:&mut Client,key:&SigningKey,invitation:&Invitation,initiator
     let id=&invitation.session;
     cancel.check(until)?;
     let runtime=runtime()?;
-    let peer=runtime.block_on(Peer::new(servers))?;
+    let peer=if cancel.1{
+        runtime.block_on(Peer::with_policy(servers,webrtc::peer_connection::policy::ice_transport_policy::RTCIceTransportPolicy::Relay))?
+    }else{runtime.block_on(Peer::new(servers))?};
     let result=(||{
         let channel=if initiator{
             let channel=runtime.block_on(peer.create_channel())?;

@@ -46,3 +46,4 @@ for _ in $(seq 1 50); do
 done
 test "$ready" = 1
 cargo test --locked --features webrtc-engine --lib webrtc_engine::tests::encrypted_session_over_turn_relay_only -- --ignored --exact
+cargo test --locked --features webrtc-engine --bin sharecraft-signaling managed_turn_ -- --ignored --test-threads=1

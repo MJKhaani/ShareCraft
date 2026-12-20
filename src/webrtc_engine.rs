@@ -15,17 +15,17 @@ fn remaining(until:Instant)->io::Result<Duration>{
     let left=until.saturating_duration_since(Instant::now());
     if left.is_zero(){Err(io::ErrorKind::TimedOut.into())}else{Ok(left)}
 }
-pub struct Peer{pc:Arc<RTCPeerConnection>}
+pub struct Peer{pc:Arc<RTCPeerConnection>,relay_only:bool}
 impl Peer{
     /// No STUN or TURN servers by default. Caller supplies explicitly configured servers.
     pub async fn new(servers:Vec<RTCIceServer>)->io::Result<Self>{
         Self::with_policy(servers,RTCIceTransportPolicy::All).await
     }
-    async fn with_policy(servers:Vec<RTCIceServer>,policy:RTCIceTransportPolicy)->io::Result<Self>{
+    pub(crate) async fn with_policy(servers:Vec<RTCIceServer>,policy:RTCIceTransportPolicy)->io::Result<Self>{
         if servers.len()>8||servers.iter().any(|s|s.urls.len()>8||s.urls.iter().any(|u|u.len()>1024)){return Err(invalid());}
         let api=APIBuilder::new().build();
         let pc=api.new_peer_connection(RTCConfiguration{ice_servers:servers,ice_transport_policy:policy,..Default::default()}).await.map_err(error)?;
-        Ok(Self{pc:Arc::new(pc)})
+        Ok(Self{pc:Arc::new(pc),relay_only:policy==RTCIceTransportPolicy::Relay})
     }
     pub async fn create_channel(&self)->io::Result<Channel>{
         let dc=self.pc.create_data_channel(LABEL,Some(RTCDataChannelInit{ordered:Some(true),..Default::default()})).await.map_err(error)?;
@@ -56,6 +56,10 @@ impl Peer{
             self.pc.set_local_description(desc).await.map_err(error)?;
             let _=gather.recv().await;
             let desc=self.pc.local_description().await.ok_or_else(invalid)?;
+            if self.relay_only{
+                let mut candidates=desc.sdp.lines().filter(|line|line.starts_with("a=candidate:")).peekable();
+                if candidates.peek().is_none()||candidates.any(|line|!line.contains(" typ relay")){return Err(invalid());}
+            }
             let json=serde_json::to_string(&desc).map_err(error)?;
             if json.len()>SDP_LIMIT{return Err(invalid());}Ok(json)
         }).await.map_err(|_|io::Error::from(io::ErrorKind::TimedOut))?

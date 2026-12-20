@@ -170,12 +170,15 @@ impl Write for Wire {
 
 struct Inner { next:u64, jobs:BTreeMap<u64,Arc<Job>> }
 #[derive(Clone)]
-pub struct Manager { inner:Arc<Mutex<Inner>>, key:Arc<SigningKey>, name:Arc<String>, history:Option<crate::state::History> }
+pub struct Manager { inner:Arc<Mutex<Inner>>, key:Arc<SigningKey>, name:Arc<String>, history:Option<crate::state::History>, #[cfg(feature="webrtc-engine")] relay_only:bool }
 impl Manager {
     pub fn new(key:SigningKey,name:String)->io::Result<Self> {
         if name.is_empty()||name.len()>256||name.chars().any(char::is_control){return Err(error("invalid device name"));}
-        Ok(Self{inner:Arc::new(Mutex::new(Inner{next:1,jobs:BTreeMap::new()})),key:Arc::new(key),name:Arc::new(name),history:None})
+        Ok(Self{inner:Arc::new(Mutex::new(Inner{next:1,jobs:BTreeMap::new()})),key:Arc::new(key),name:Arc::new(name),history:None,#[cfg(feature="webrtc-engine")]relay_only:false})
     }
+    /// Explicitly restrict remote ICE to relay candidates. LAN jobs are unchanged.
+    #[cfg(feature="webrtc-engine")]
+    pub fn with_relay_only(mut self,enabled:bool)->Self{self.relay_only=enabled;self}
     pub fn with_history(mut self,history:crate::state::History)->Self {self.history=Some(history);self}
     pub fn verified_peer(&self,id:u64)->io::Result<String> {
         let j=self.get(id)?;let s=j.state.lock().unwrap();
@@ -278,8 +281,9 @@ impl Manager {
     #[cfg(feature="webrtc-engine")]
     pub fn send_remote_text(&self,mut client:crate::signaling_client::Client,peer:String,text:String,servers:Vec<webrtc::ice_transport::ice_server::RTCIceServer>)->io::Result<u64>{
         if text.len()>MAX_TEXT{return Err(error("managed text limit is 64 KiB"));}
+        let relay_only=self.relay_only;
         self.spawn(true,move|j,k,name|{
-            let mut remote=crate::remote_session::initiate(&mut client,&k,&peer,servers,&j.remote_cancel)?;
+            let mut remote=crate::remote_session::initiate(&mut client,&k,&peer,servers,&j.remote_cancel.clone().with_relay_only(relay_only))?;
             let s=remote.session();
             verify_session(s,&j)?;
             negotiate_outbound(s,"text_send",&name)?;
@@ -288,11 +292,12 @@ impl Manager {
     }
     #[cfg(feature="webrtc-engine")]
     pub fn send_remote_files(&self,mut client:crate::signaling_client::Client,peer:String,paths:Vec<PathBuf>,servers:Vec<webrtc::ice_transport::ice_server::RTCIceServer>)->io::Result<u64>{
+        let relay_only=self.relay_only;
         self.spawn(true,move|j,k,name|{
             j.check()?;
             let plan=transfer::SendPlan::build(&paths)?;
             j.progress(0,plan.request.validate()?);
-            let mut remote=crate::remote_session::initiate(&mut client,&k,&peer,servers,&j.remote_cancel)?;
+            let mut remote=crate::remote_session::initiate(&mut client,&k,&peer,servers,&j.remote_cancel.clone().with_relay_only(relay_only))?;
             let s=remote.session();
             verify_session(s,&j)?;
             negotiate_outbound(s,"file_send_request",&name)?;
@@ -303,8 +308,9 @@ impl Manager {
     /// transfer still requires SAS comparison and a separate content approval.
     #[cfg(feature="webrtc-engine")]
     pub fn receive_remote(&self,mut client:crate::signaling_client::Client,invitation:crate::signaling::relay::Invitation,root:PathBuf,servers:Vec<webrtc::ice_transport::ice_server::RTCIceServer>)->io::Result<u64>{
+        let relay_only=self.relay_only;
         self.spawn(false,move|j,k,name|{
-            let mut remote=crate::remote_session::accept(&mut client,&k,&invitation,servers,&j.remote_cancel)?;
+            let mut remote=crate::remote_session::accept(&mut client,&k,&invitation,servers,&j.remote_cancel.clone().with_relay_only(relay_only))?;
             let s=remote.session();
             verify_session(s,&j)?;
             incoming_session(s,&root,&j,&name,true)
