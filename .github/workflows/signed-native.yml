@@ -1,0 +1,80 @@
+name: Signed native distribution
+on:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  windows:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    environment: native-release-signing
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: desktop-windows-x86_64
+          path: input
+      - name: Extract validated desktop build
+        shell: pwsh
+        run: |
+          Expand-Archive -LiteralPath input/sharecraft-desktop-windows-x86_64.zip -DestinationPath unpacked
+          if (-not (Test-Path -LiteralPath unpacked/ShareCraft/sharecraft-desktop.exe)) { throw 'Missing desktop executable' }
+      - name: Build, sign and timestamp MSIX
+        shell: pwsh
+        env:
+          SHARECRAFT_WINDOWS_PFX_BASE64: ${{ secrets.SHARECRAFT_WINDOWS_PFX_BASE64 }}
+          SHARECRAFT_WINDOWS_PFX_PASSWORD: ${{ secrets.SHARECRAFT_WINDOWS_PFX_PASSWORD }}
+          SHARECRAFT_WINDOWS_PUBLISHER: ${{ vars.SHARECRAFT_WINDOWS_PUBLISHER }}
+          SHARECRAFT_WINDOWS_TIMESTAMP_URL: ${{ vars.SHARECRAFT_WINDOWS_TIMESTAMP_URL }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          $version = python scripts/release_version.py msix $env:TAG
+          if ($LASTEXITCODE -ne 0) { throw 'Invalid MSIX tag version' }
+          ./windows/shell/sign-release.ps1 -Executable unpacked/ShareCraft/sharecraft-desktop.exe -Version $version -Output signed
+          Move-Item -LiteralPath signed/ShareCraft-x64.msix -Destination signed/sharecraft-desktop-windows-x86_64-signed.msix
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: signed-windows-x86_64
+          path: signed/sharecraft-desktop-windows-x86_64-signed.msix
+          if-no-files-found: error
+  macos:
+    if: startsWith(github.ref, 'refs/tags/v')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: macos-aarch64
+          - os: macos-15-intel
+            target: macos-x86_64
+    runs-on: ${{ matrix.os }}
+    environment: native-release-signing
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: desktop-${{ matrix.target }}
+          path: input
+      - name: Sign, notarize and staple DMG including Share Extension
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          SHARECRAFT_MACOS_P12_BASE64: ${{ secrets.SHARECRAFT_MACOS_P12_BASE64 }}
+          SHARECRAFT_MACOS_P12_PASSWORD: ${{ secrets.SHARECRAFT_MACOS_P12_PASSWORD }}
+          SHARECRAFT_MACOS_NOTARY_P8_BASE64: ${{ secrets.SHARECRAFT_MACOS_NOTARY_P8_BASE64 }}
+          SHARECRAFT_MACOS_NOTARY_KEY_ID: ${{ vars.SHARECRAFT_MACOS_NOTARY_KEY_ID }}
+          SHARECRAFT_MACOS_NOTARY_ISSUER_ID: ${{ vars.SHARECRAFT_MACOS_NOTARY_ISSUER_ID }}
+          SHARECRAFT_MACOS_SHARE_TEAM_ID: ${{ vars.SHARECRAFT_MACOS_SHARE_TEAM_ID }}
+        run: |
+          bash scripts/sign_macos_release.sh "input/sharecraft-desktop-$TARGET.zip" "signed/sharecraft-desktop-$TARGET-signed.dmg"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: signed-${{ matrix.target }}
+          path: signed/sharecraft-desktop-${{ matrix.target }}-signed.dmg
+          if-no-files-found: error

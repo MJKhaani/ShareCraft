@@ -8,14 +8,31 @@ use windows::{core::{GUID,Interface,PCWSTR},Win32::{
 const SEND:&str="ShareCraft managed Send To shortcut v1";
 const LOGIN:&str="ShareCraft managed login shortcut v1";
 const LAUNCH:&str="ShareCraft managed application shortcut v1";
+#[link(name="kernel32")]
+unsafe extern "system"{fn GetCurrentPackageFullName(length:*mut u32,name:*mut u16)->i32;}
 fn package_status()->i32{
-    #[link(name="kernel32")]
-    unsafe extern "system"{fn GetCurrentPackageFullName(length:*mut u32,name:*mut u16)->i32;}
     let mut len=0;
     // APPMODEL_ERROR_NO_PACKAGE: only this result permits portable registration.
     unsafe{GetCurrentPackageFullName(&mut len,std::ptr::null_mut())}
 }
 pub fn portable()->bool{package_status()==15700}
+fn share_payload_state(name:&str,dll_present:bool)->State{
+    if !name.starts_with("ShareCraft.Desktop_"){return State::Unavailable;}
+    if dll_present{State::BundleManaged}else{State::NotBundled}
+}
+fn native_share_state(exe:&Path)->State{
+    let mut len=0u32;
+    match unsafe{GetCurrentPackageFullName(&mut len,std::ptr::null_mut())}{
+        15700=>return State::NotBundled,
+        122 if (2..=4096).contains(&len)=>{},
+        _=>return State::Unavailable,
+    }
+    let mut name=vec![0u16;len as usize];
+    if unsafe{GetCurrentPackageFullName(&mut len,name.as_mut_ptr())}!=0{return State::Unavailable;}
+    let Some(end)=name.iter().position(|v|*v==0)else{return State::Unavailable;};
+    let Ok(full)=String::from_utf16(&name[..end])else{return State::Unavailable;};
+    share_payload_state(&full,exe.with_file_name("ShareCraftCommand.dll").is_file())
+}
 fn err(e:windows::core::Error)->io::Error{io::Error::other(e)}
 struct Apartment;
 impl Apartment{
@@ -86,7 +103,7 @@ fn apply_at(path:&Path,marker:&str,args:&str,exe:&Path,change:Change)->io::Resul
     publish(path,&data,0o644,state!=State::Disabled)
 }
 pub fn inspect(kind:Kind,exe:&Path)->io::Result<State>{
-    if kind==Kind::NativeShare{return Ok(match package_status(){122=>State::BundleManaged,15700=>State::NotBundled,_=>State::Unavailable});}
+    if kind==Kind::NativeShare{return Ok(native_share_state(exe));}
     if !portable(){return if kind==Kind::Login{packaged_inspect()}else{Ok(State::Unavailable)};}
     let _apartment=Apartment::new()?;
     let (path,marker,args)=entry(kind)?;inspect_at(&path,marker,args,exe)
@@ -138,6 +155,12 @@ fn packaged_apply(change:Change)->io::Result<()>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn native_share_requires_matching_package_and_payload(){
+        let name="ShareCraft.Desktop_0.1.0.1_x64__testpublisher";
+        assert_eq!(share_payload_state(name,true),State::BundleManaged);
+        assert_eq!(share_payload_state(name,false),State::NotBundled);
+        assert_eq!(share_payload_state("Other.App_0.1.0.0_x64__testpublisher",true),State::Unavailable);
+    }
     #[test]fn packaged_startup_state_mapping(){
         assert_eq!(task_state(StartupTaskState::Enabled),State::Enabled);
         assert_eq!(task_state(StartupTaskState::Disabled),State::Disabled);

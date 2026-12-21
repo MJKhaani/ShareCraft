@@ -1,0 +1,94 @@
+name: Signed native repository snapshots
+on:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  apt:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    environment: native-repository-signing
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: debian-package-preview
+          path: input
+      - run: sudo apt-get update && sudo apt-get install -y apt-utils dpkg-dev gnupg
+      - name: Create and verify signed APT snapshot
+        env:
+          SHARECRAFT_REPOSITORY_KEY_BASE64: ${{ secrets.SHARECRAFT_REPOSITORY_KEY_BASE64 }}
+          SHARECRAFT_REPOSITORY_KEY_PASSWORD: ${{ secrets.SHARECRAFT_REPOSITORY_KEY_PASSWORD }}
+          SHARECRAFT_REPOSITORY_KEY_FINGERPRINT: ${{ vars.SHARECRAFT_REPOSITORY_KEY_FINGERPRINT }}
+        run: bash scripts/sign_repository_ci.sh apt input/*.deb sharecraft-repository-apt.tar.gz
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: signed-apt-repository
+          path: sharecraft-repository-apt.tar.gz
+          if-no-files-found: error
+  rpm:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    container: fedora:44
+    environment: native-repository-signing
+    timeout-minutes: 15
+    steps:
+      - run: dnf install -y git tar gzip gnupg2 rpm-sign createrepo_c
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: fedora-x86_64-rpm-preview
+          path: input
+      - name: Create and verify signed RPM snapshot
+        shell: bash
+        env:
+          SHARECRAFT_REPOSITORY_KEY_BASE64: ${{ secrets.SHARECRAFT_REPOSITORY_KEY_BASE64 }}
+          SHARECRAFT_REPOSITORY_KEY_PASSWORD: ${{ secrets.SHARECRAFT_REPOSITORY_KEY_PASSWORD }}
+          SHARECRAFT_REPOSITORY_KEY_FINGERPRINT: ${{ vars.SHARECRAFT_REPOSITORY_KEY_FINGERPRINT }}
+        run: bash scripts/sign_repository_ci.sh rpm input/*.rpm sharecraft-repository-rpm.tar.gz
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: signed-rpm-repository
+          path: sharecraft-repository-rpm.tar.gz
+          if-no-files-found: error
+  freebsd:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment: native-repository-signing
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: freebsd-package-preview
+          path: input
+      - name: Sign and verify FreeBSD pkg repository
+        uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1
+        env:
+          SHARECRAFT_FREEBSD_REPO_RSA_BASE64: ${{ secrets.SHARECRAFT_FREEBSD_REPO_RSA_BASE64 }}
+          SHARECRAFT_FREEBSD_REPO_PUBLIC_SHA256: ${{ vars.SHARECRAFT_FREEBSD_REPO_PUBLIC_SHA256 }}
+        with:
+          usesh: true
+          envs: SHARECRAFT_FREEBSD_REPO_RSA_BASE64 SHARECRAFT_FREEBSD_REPO_PUBLIC_SHA256
+          run: |
+            set -eu
+            umask 077
+            : "${SHARECRAFT_FREEBSD_REPO_RSA_BASE64:?Missing repository RSA key}"
+            : "${SHARECRAFT_FREEBSD_REPO_PUBLIC_SHA256:?Missing public key fingerprint}"
+            work="$(mktemp -d)"
+            trap 'rm -rf "$work"' EXIT
+            printf '%s' "$SHARECRAFT_FREEBSD_REPO_RSA_BASE64" | openssl base64 -d -A > "$work/key.pem"
+            unset SHARECRAFT_FREEBSD_REPO_RSA_BASE64
+            sh scripts/package_freebsd_repository.sh input/*.pkg sharecraft-repository-freebsd.tar.gz "$work/key.pem" "$SHARECRAFT_FREEBSD_REPO_PUBLIC_SHA256"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: signed-freebsd-repository
+          path: sharecraft-repository-freebsd.tar.gz
+          if-no-files-found: error

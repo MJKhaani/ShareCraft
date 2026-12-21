@@ -32,7 +32,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Verify compact development progress asset
         if: runner.os == 'Linux'
-        run: python3 scripts/render_progress.py --check
+        run: |
+          python3 scripts/render_progress.py --check
+          python3 scripts/test_release_version.py
       - run: cargo test --all-targets
       - name: TLS feature and certificate integration tests
         run: cargo test --all-targets --features signaling-tls-tests
@@ -135,9 +137,25 @@ jobs:
   fedora_release:
     if: startsWith(github.ref, 'refs/tags/v')
     uses: ./.github/workflows/rpm-preview.yml
+  signed_native:
+    if: startsWith(github.ref, 'refs/tags/v') && vars.SHARECRAFT_SIGNED_RELEASE == 'true'
+    needs: [graphical]
+    uses: ./.github/workflows/signed-native.yml
+  native_repositories:
+    if: startsWith(github.ref, 'refs/tags/v') && vars.SHARECRAFT_SIGNED_REPOSITORIES == 'true'
+    needs: [graphical, fedora_release]
+    uses: ./.github/workflows/native-repositories.yml
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [desktop, freebsd, openbsd, netbsd, graphical, fedora_release]
+    if: >-
+      always() && !cancelled() && startsWith(github.ref, 'refs/tags/v') &&
+      needs.desktop.result == 'success' && needs.freebsd.result == 'success' &&
+      needs.openbsd.result == 'success' && needs.netbsd.result == 'success' &&
+      needs.graphical.result == 'success' && needs.fedora_release.result == 'success' &&
+      ((vars.SHARECRAFT_SIGNED_RELEASE == 'true' && needs.signed_native.result == 'success') ||
+       (vars.SHARECRAFT_SIGNED_RELEASE != 'true' && needs.signed_native.result == 'skipped')) &&
+      ((vars.SHARECRAFT_SIGNED_REPOSITORIES == 'true' && needs.native_repositories.result == 'success') ||
+       (vars.SHARECRAFT_SIGNED_REPOSITORIES != 'true' && needs.native_repositories.result == 'skipped'))
+    needs: [desktop, freebsd, openbsd, netbsd, graphical, fedora_release, signed_native, native_repositories]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -151,11 +169,26 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
+          SIGNED_RELEASE: ${{ vars.SHARECRAFT_SIGNED_RELEASE }}
+          SIGNED_REPOSITORIES: ${{ vars.SHARECRAFT_SIGNED_REPOSITORIES }}
         run: |
           set -eu
           debian_version=$(python3 scripts/release_version.py debian "$TAG")
           freebsd_version=$(python3 scripts/release_version.py freebsd "$TAG")
-          test "$(find dist -maxdepth 1 -type f | wc -l)" -eq 17
+          expected=17
+          if [ "$SIGNED_RELEASE" = true ]; then
+            expected=20
+            for file in sharecraft-desktop-windows-x86_64-signed.msix sharecraft-desktop-macos-aarch64-signed.dmg sharecraft-desktop-macos-x86_64-signed.dmg; do
+              test -s "dist/$file"
+            done
+          fi
+          if [ "$SIGNED_REPOSITORIES" = true ]; then
+            expected=$((expected + 3))
+            test -s dist/sharecraft-repository-apt.tar.gz
+            test -s dist/sharecraft-repository-rpm.tar.gz
+            test -s dist/sharecraft-repository-freebsd.tar.gz
+          fi
+          test "$(find dist -maxdepth 1 -type f | wc -l)" -eq "$expected"
           for file in sharecraft-linux-x86_64 sharecraft-macos-aarch64 sharecraft-macos-x86_64 sharecraft-windows-x86_64.exe sharecraft-freebsd-x86_64 sharecraft-openbsd-x86_64 sharecraft-netbsd-x86_64 sharecraft-desktop-linux-x86_64.tar.gz sharecraft-desktop-freebsd-x86_64.tar.gz sharecraft-desktop-macos-aarch64.zip sharecraft-desktop-macos-x86_64.zip sharecraft-desktop-windows-x86_64.zip sharecraft-desktop-macos-aarch64.dmg sharecraft-desktop-macos-x86_64.dmg "sharecraft-desktop_${debian_version}_amd64.deb" "sharecraft-desktop-${freebsd_version}.pkg"; do
             test -s "dist/$file"
           done

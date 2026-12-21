@@ -156,3 +156,5 @@ For the experimental desktop remote UI, build with `cargo run --manifest-path de
 Private-network TLS deployment preview: use `--tls-private` with an explicitly assigned RFC1918 or IPv6 unique-local interface, allowlist and TLS certificate/key. Restrict access with a firewall. Public Internet deployment is not supported yet; see [protocol guide](docs/PROTOCOL.md).
 
 Native installer previews include Debian DEB, Fedora RPM, FreeBSD PKG, macOS DMG, and the Windows MSIX preview inside the desktop ZIP. Tagged release automation validates the expected 17 artifacts and checksums; signing and live desktop acceptance remain separate. See the [desktop build guide](docs/DESKTOP.md#freebsd-native-package-preview).
+
+Optional protected tag workflows build a trusted, timestamped Windows MSIX, notarized macOS DMGs with the Share Extension, and signed APT/RPM/FreeBSD repository snapshots. Configure signing credentials and deployment in [Native release signing](docs/RELEASE_SIGNING.md). Default releases remain unsigned previews until explicitly enabled.

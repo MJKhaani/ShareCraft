@@ -10,6 +10,8 @@ on:
       - 'scripts/package_rpm.sh'
       - 'scripts/release_version.py'
       - 'scripts/test_rpm_upgrade.sh'
+      - 'scripts/package_repository.sh'
+      - 'scripts/test_package_repository.sh'
       - 'scripts/package_desktop.py'
       - 'resources/logo.png'
       - '.github/workflows/rpm-preview.yml'
@@ -26,7 +28,7 @@ jobs:
     steps:
       - name: Install native build dependencies
         run: |
-          dnf install -y git gcc gcc-c++ clang clang-devel make cmake pkgconf-pkg-config fontconfig-devel freetype-devel wayland-devel libxkbcommon-devel libxkbcommon-x11-devel libxcb-devel libX11-devel vulkan-loader-devel openssl-devel curl-minimal python3 rpm-build cpio desktop-file-utils rust cargo
+          dnf install -y git gcc gcc-c++ clang clang-devel make cmake pkgconf-pkg-config fontconfig-devel freetype-devel wayland-devel libxkbcommon-devel libxkbcommon-x11-devel libxcb-devel libX11-devel vulkan-loader-devel openssl-devel curl-minimal python3 rpm-build cpio desktop-file-utils rust cargo gnupg2 rpm-sign createrepo_c tar gzip
       - uses: actions/checkout@v4
       - name: Build Fedora-native desktop
         run: |
@@ -43,6 +45,9 @@ jobs:
           trap 'rm -rf -- "$fixture_dir"' EXIT
           bash scripts/package_rpm.sh desktop/target/release/sharecraft-desktop "$fixture_dir" --upgrade-fixture
           bash scripts/test_rpm_upgrade.sh rpm-dist/*.rpm "$fixture_dir"/*.rpm
+      - name: Validate signed RPM repository with ephemeral key
+        shell: bash
+        run: bash scripts/test_package_repository.sh rpm rpm-dist/*.rpm
       - uses: actions/upload-artifact@v4
         with:
           name: fedora-x86_64-rpm-preview

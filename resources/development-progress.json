@@ -59,7 +59,7 @@
     {
       "feature": "CI and release automation",
       "label": "CI & release automation",
-      "percent": 89
+      "percent": 94
     },
     {
       "feature": "System tray integration",
@@ -79,7 +79,7 @@
     {
       "feature": "Native share-menu integration",
       "label": "Native share menus",
-      "percent": 97
+      "percent": 98
     },
     {
       "feature": "WebRTC connectivity",
@@ -89,12 +89,12 @@
     {
       "feature": "Native installation packages",
       "label": "Native packages",
-      "percent": 82
+      "percent": 91
     },
     {
       "feature": "System integration manager",
       "label": "System integration",
-      "percent": 83
+      "percent": 84
     },
     {
       "feature": "Launch at login",

@@ -9,6 +9,7 @@ fi
 # Neither certificates nor passwords are imported by this script.
 identity="${SHARECRAFT_MACOS_SIGN_IDENTITY:-}"
 notary="${SHARECRAFT_MACOS_NOTARY_PROFILE:-}"
+notary_keychain="${SHARECRAFT_MACOS_NOTARY_KEYCHAIN:-}"
 share_team="${SHARECRAFT_MACOS_SHARE_TEAM_ID:-}"
 if [[ -n "$share_team" ]] && { [[ ! "$share_team" =~ ^[A-Z0-9]{10}$ ]] || [[ -z "$identity" || -z "$notary" ]]; }; then
     echo "Share Extension requires an explicit Team ID, Developer ID signing identity and notarization profile" >&2
@@ -87,7 +88,9 @@ if [[ -n "$identity" ]]; then
     codesign --verify --verbose=2 "$candidate"
 fi
 if [[ -n "$notary" ]]; then
-    xcrun notarytool submit "$candidate" --keychain-profile "$notary" --wait --timeout 30m --output-format json > "$work/notary.json"
+    notary_args=(--keychain-profile "$notary")
+    if [[ -n "$notary_keychain" ]]; then notary_args+=(--keychain "$notary_keychain"); fi
+    xcrun notarytool submit "$candidate" "${notary_args[@]}" --wait --timeout 30m --output-format json > "$work/notary.json"
     python3 -c 'import json,sys; result=json.load(open(sys.argv[1])); sys.exit(0 if result.get("status") == "Accepted" else 1)' "$work/notary.json"
     xcrun stapler staple "$candidate"
     xcrun stapler validate "$candidate"
@@ -120,6 +123,9 @@ fi
 mkdir "$work/profile"
 # Exercise the mounted executable without opening a window or changing host identity.
 HOME="$work/profile" "$mount/ShareCraft.app/Contents/MacOS/sharecraft-desktop" --version
+if [[ -n "$share_team" ]]; then
+    HOME="$work/profile" "$mount/ShareCraft.app/Contents/MacOS/sharecraft-desktop" --integration status | grep -F "native-share: Supplied by installation"
+fi
 hdiutil detach "$mount"
 mounted=0
 mv -f "$candidate" "$output"
