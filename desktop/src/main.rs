@@ -171,7 +171,7 @@ impl Desktop{
             }
             controller
         };
-        Self{remote_enabled,remote_startup,remote_relay_only,remote_advertise,remote_query,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]turn_secret:None,#[cfg(feature="remote-connectivity")]turn_keychain_busy:false,#[cfg(feature="remote-connectivity")]turn_url:Editor::default(),#[cfg(feature="remote-connectivity")]turn_user:Editor::default(),#[cfg(feature="remote-connectivity")]turn_password:Zeroizing::new(Vec::new()),#[cfg(feature="remote-connectivity")]turn_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_controller,#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_text:Editor::default(),#[cfg(feature="remote-connectivity")]remote_text_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,dark,settings_section:SettingsSection::All,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,ime:Default::default(),integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),history_view:Default::default(),unlock_credential_busy:false,unlock_credential_confirm:false,unlock_enroll:false,unlock_password:Zeroizing::new(Vec::new()),unlock_focus:cx.focus_handle(),#[cfg(target_os="macos")]share_inbox:Default::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
+        Self{remote_enabled,remote_startup,remote_relay_only,remote_advertise,remote_query,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]turn_secret:None,#[cfg(feature="remote-connectivity")]turn_keychain_busy:false,#[cfg(feature="remote-connectivity")]turn_url:Editor::default(),#[cfg(feature="remote-connectivity")]turn_user:Editor::default(),#[cfg(feature="remote-connectivity")]turn_password:Zeroizing::new(Vec::with_capacity(1024)),#[cfg(feature="remote-connectivity")]turn_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_controller,#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_text:Editor::default(),#[cfg(feature="remote-connectivity")]remote_text_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,dark,settings_section:SettingsSection::All,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,ime:Default::default(),integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),history_view:Default::default(),unlock_credential_busy:false,unlock_credential_confirm:false,unlock_enroll:false,unlock_password:Zeroizing::new(Vec::with_capacity(1024)),unlock_focus:cx.focus_handle(),#[cfg(target_os="macos")]share_inbox:Default::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
     }
     fn tick(&mut self){
         self.rt.reap_failed_receiver();
@@ -211,6 +211,11 @@ impl Desktop{
             if self.seen.insert(s.id,s.phase)!=Some(s.phase){diagnostics::record(Event::JobPhase(s.phase));self.notifier.observe(s.phase);}
         }
         self.notifier.flush(has_pending);
+        // Tray, notification and remote-job navigation can change pages
+        // without using the navigation buttons. Clear abandoned drafts too.
+        if self.page!=Page::Settings||!self.settings_section.shows(SettingsSection::Privacy){
+            self.clear_unlock_enrollment();self.unlock_credential_confirm=false;
+        }
     }
     fn refresh(&mut self){
         if self.scan.is_some(){return;}
@@ -1308,7 +1313,7 @@ impl Desktop{
         let Some(slot)=self.rt.unlock_credential_slot.clone()else{return;};
         let Ok(path)=identity_store::default_path()else{self.notice="Encrypted identity path unavailable.".into();return;};
         let expected=self.rt.manager.public_id();
-        let secret=std::mem::replace(&mut self.unlock_password,Zeroizing::new(Vec::new()));
+        let secret=std::mem::replace(&mut self.unlock_password,Zeroizing::new(Vec::with_capacity(1024)));
         self.clear_unlock_enrollment();self.unlock_credential_busy=true;
         self.notice="Verifying identity passphrase before saving…".into();
         let background=cx.background_executor().clone();
@@ -1706,7 +1711,7 @@ impl Launch{
         let setup_name=Editor::new(settings.as_ref().map(|s|s.device_name.clone()).unwrap_or_default());
         let setup_listen=Editor::new(settings.as_ref().map(|s|s.listen.to_string()).unwrap_or_default());
         let step=if settings.as_ref().is_some_and(|s|setup_flow::receive_path(s).is_ok()){SetupStep::Identity}else{SetupStep::Profile};
-        Self{settings,path,step,identity_path,mode,setup_name,setup_name_focus:cx.focus_handle(),setup_listen,setup_listen_focus:cx.focus_handle(),password:Zeroizing::new(Vec::new()),confirmation:Zeroizing::new(Vec::new()),password_focus:cx.focus_handle(),confirm_focus:cx.focus_handle(),remember:false,keychain_busy:false,forget_confirm:false,starting:None,desktop:None,notice,picking:false,initial_paths,instance,native_events,tray:None,tray_attempted:false,close_policy,last_status:None}
+        Self{settings,path,step,identity_path,mode,setup_name,setup_name_focus:cx.focus_handle(),setup_listen,setup_listen_focus:cx.focus_handle(),password:Zeroizing::new(Vec::with_capacity(1024)),confirmation:Zeroizing::new(Vec::with_capacity(1024)),password_focus:cx.focus_handle(),confirm_focus:cx.focus_handle(),remember:false,keychain_busy:false,forget_confirm:false,starting:None,desktop:None,notice,picking:false,initial_paths,instance,native_events,tray:None,tray_attempted:false,close_policy,last_status:None}
     }
     fn stage_launch(&mut self,paths:Vec<PathBuf>,window:&mut Window,cx:&mut Context<Self>){
         cx.activate(true);window.activate_window();
@@ -1880,7 +1885,7 @@ impl Launch{
     fn clear_secrets(&mut self){self.password.zeroize();self.confirmation.zeroize();}
     fn take_password(&mut self)->Zeroizing<Vec<u8>>{
         self.confirmation.zeroize();
-        std::mem::replace(&mut self.password,Zeroizing::new(Vec::new()))
+        std::mem::replace(&mut self.password,Zeroizing::new(Vec::with_capacity(1024)))
     }
     fn begin(&mut self){
         if self.busy()||self.picking||self.step!=SetupStep::Identity{return;}
