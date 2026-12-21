@@ -99,7 +99,7 @@
     {
       "feature": "Launch at login",
       "label": "Launch at login",
-      "percent": 70
+      "percent": 75
     },
     {
       "feature": "Graphical text editing",

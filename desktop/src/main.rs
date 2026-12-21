@@ -1146,10 +1146,10 @@ impl Desktop{
             let state=row.state;
             let mut item=div().flex().flex_col().gap_2().child(kind.label()).child(subtitle(state.label(),c));
             if !self.integration.busy(){
-                if matches!(state,integration::State::Disabled|integration::State::Repair){
+                if matches!(state,integration::State::Disabled|integration::State::Repair|integration::State::XdgSuppressed){
                     item=item.child(button(format!("integration-enable-{}",kind.id()),if state==integration::State::Repair{"Repair"}else{"Enable"},c,false,cx.listener(move|this,_,_,cx|{this.integration.request(Some((kind,integration::Change::Enable)));cx.notify();})));
                 }
-                if matches!(state,integration::State::Enabled|integration::State::Repair|integration::State::ApprovalRequired){
+                if matches!(state,integration::State::Enabled|integration::State::Repair|integration::State::ApprovalRequired|integration::State::XdgSystemDefault){
                     item=item.child(button(format!("integration-disable-{}",kind.id()),"Disable",c,false,cx.listener(move|this,_,_,cx|{this.integration.request(Some((kind,integration::Change::Disable)));cx.notify();})));
                 }
             }

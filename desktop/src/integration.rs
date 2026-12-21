@@ -16,9 +16,9 @@ impl Kind{
     pub fn parse(value:&str)->Option<Self>{[Self::Launcher,Self::Gnome,Self::Kde,Self::SendTo,Self::Login].into_iter().find(|k|k.id()==value)}
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum State{Disabled,Enabled,Repair,Conflict,Unavailable,ApprovalRequired,PolicyEnabled,PolicyDisabled,UserDisabled}
+pub enum State{Disabled,Enabled,Repair,Conflict,Unavailable,ApprovalRequired,PolicyEnabled,PolicyDisabled,UserDisabled,XdgSystemDefault,XdgSuppressed}
 impl State{
-    pub fn label(self)->&'static str{match self{Self::Disabled=>"Not registered",Self::Enabled=>"Registered",Self::Repair=>"Registered; repair recommended",Self::Conflict=>"Unmanaged entry; left untouched",Self::Unavailable=>"Unavailable or inaccessible",Self::ApprovalRequired=>"Requires approval in macOS System Settings → Login Items",Self::PolicyEnabled=>"Enabled by system policy",Self::PolicyDisabled=>"Disabled by system policy",Self::UserDisabled=>"Disabled by user in Windows Startup Apps; re-enable there"}}
+    pub fn label(self)->&'static str{match self{Self::Disabled=>"Not registered",Self::Enabled=>"Registered",Self::Repair=>"Registered; repair recommended",Self::Conflict=>"Unmanaged entry; left untouched",Self::Unavailable=>"Unavailable or inaccessible",Self::ApprovalRequired=>"Requires approval in macOS System Settings → Login Items",Self::PolicyEnabled=>"Enabled by system policy",Self::PolicyDisabled=>"Disabled by system policy",Self::UserDisabled=>"Disabled by user in Windows Startup Apps; re-enable there",Self::XdgSystemDefault=>"System autostart entry; desktop rules apply",Self::XdgSuppressed=>"Disabled by per-user autostart override"}}
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Change{Enable,Disable}

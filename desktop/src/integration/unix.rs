@@ -54,6 +54,7 @@ fn owned(bytes:&[u8])->bool{
 fn inspect_at(kind:Kind,exe:&Path,path:&Path)->io::Result<State>{
     let Some(bytes)=read_entry(path)?else{return Ok(State::Disabled);};
     if !owned(&bytes){return Ok(State::Conflict);}
+    if kind==Kind::Login&&desktop_hidden(&bytes)?{return Ok(State::XdgSuppressed);}
     let (expected,mode)=contents(kind,exe)?;
     let actual=fs::metadata(path)?.permissions().mode()&0o777;
     Ok(if bytes==expected&&actual==mode{State::Enabled}else{State::Repair})
@@ -67,12 +68,177 @@ fn apply_at(kind:Kind,change:Change,exe:&Path,path:&Path)->io::Result<()>{
         Change::Enable=>{let (bytes,mode)=contents(kind,exe)?;publish(path,&bytes,mode,old.is_some())}
     }
 }
-fn entry_path(kind:Kind)->io::Result<PathBuf>{location(kind,&root("XDG_DATA_HOME",".local/share")?,&root("XDG_CONFIG_HOME",".config")?)}
-pub fn inspect(kind:Kind,exe:&Path)->io::Result<State>{inspect_at(kind,exe,&entry_path(kind)?)}
-pub fn apply(kind:Kind,change:Change,exe:&Path)->io::Result<()>{apply_at(kind,change,exe,&entry_path(kind)?)}
+// XDG autostart has precedence: user file, then the first matching
+// system configuration directory. Never write to system directories.
+fn config_dirs(value:Option<&std::ffi::OsStr>)->Vec<PathBuf>{
+    match value.filter(|v|!v.is_empty()){
+        None=>vec![PathBuf::from("/etc/xdg")],
+        Some(value)=>std::env::split_paths(value).filter(|p|p.is_absolute()).collect(),
+    }
+}
+fn system_login(user:&Path,dirs:&[PathBuf])->io::Result<Option<Vec<u8>>>{
+    for dir in dirs{
+        let path=dir.join("autostart").join(DESKTOP);
+        if path==user{continue;}
+        if let Some(bytes)=read_entry(&path)?{return Ok(Some(bytes));}
+    }
+    Ok(None)
+}
+// Hidden is meaningful only in the primary Desktop Entry group. An
+// ambiguous or malformed managed file is not safe to repair automatically.
+fn desktop_hidden(bytes:&[u8])->io::Result<bool>{
+    let text=std::str::from_utf8(bytes).map_err(|_|invalid("autostart entry is not UTF-8"))?;
+    let mut primary=false;let mut found=false;let mut hidden=None;
+    for line in text.lines().map(str::trim){
+        if line.starts_with('['){
+            primary=line=="[Desktop Entry]";
+            if primary{
+                if found{return Err(invalid("duplicate Desktop Entry group"));}
+                found=true;
+            }
+        }else if primary{
+            if let Some((key,value))=line.split_once('='){
+                if key.trim()=="Hidden"{
+                    if hidden.is_some(){return Err(invalid("duplicate Hidden key"));}
+                    hidden=Some(match value.trim(){"true"=>true,"false"=>false,_=>return Err(invalid("invalid Hidden key"))});
+                }
+            }
+        }
+    }
+    if !found{return Err(invalid("missing Desktop Entry group"));}
+    Ok(hidden.unwrap_or(false))
+}
+fn login_mask()->Vec<u8>{format!("[Desktop Entry]\nType=Application\nName=ShareCraft\nHidden=true\n{MARKER}\n").into_bytes()}
+fn inspect_login(exe:&Path,user:&Path,dirs:&[PathBuf])->io::Result<State>{
+    if read_entry(user)?.is_some(){return inspect_at(Kind::Login,exe,user);}
+    let Some(bytes)=system_login(user,dirs)?else{return Ok(State::Disabled);};
+    if !owned(&bytes){return Ok(State::Conflict);}
+    // Desktop-specific conditions or administrator policy may still prevent
+    // launch; report a system registration rather than claiming it will run.
+    Ok(if desktop_hidden(&bytes)?{State::Disabled}else{State::XdgSystemDefault})
+}
+fn apply_login(change:Change,exe:&Path,user:&Path,dirs:&[PathBuf])->io::Result<()>{
+    let old=read_entry(user)?;
+    if old.as_ref().is_some_and(|b|!owned(b)){
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists,"unmanaged autostart entry"));
+    }
+    if let Some(bytes)=&old{
+        if desktop_hidden(bytes)?&&change==Change::Disable{return Ok(());}
+    }
+    match change{
+        Change::Enable=>{
+            if old.is_none(){
+                if let Some(system)=system_login(user,dirs)?{
+                    if !owned(&system){return Err(io::Error::new(io::ErrorKind::AlreadyExists,"unmanaged system autostart entry"));}
+                    desktop_hidden(&system)?;
+                }
+            }
+            let (bytes,mode)=contents(Kind::Login,exe)?;
+            publish(user,&bytes,mode,old.is_some())
+        }
+        Change::Disable=>{
+            if let Some(system)=system_login(user,dirs)?{
+                if !owned(&system){return Err(io::Error::new(io::ErrorKind::AlreadyExists,"unmanaged system autostart entry; disable manually"));}
+                desktop_hidden(&system)?;
+                // Removing the user override alone would expose the system
+                // entry again. Explicit opt-out instead masks that basename.
+                publish(user,&login_mask(),0o644,old.is_some())
+            }else{
+                if old.is_some(){fs::remove_file(user)?;}
+                Ok(())
+            }
+        }
+    }
+}
+fn entry_path(kind:Kind)->io::Result<PathBuf>{
+    let config=root("XDG_CONFIG_HOME",".config")?;
+    if kind==Kind::Login{return Ok(config.join("autostart").join(DESKTOP));}
+    location(kind,&root("XDG_DATA_HOME",".local/share")?,&config)
+}
+pub fn inspect(kind:Kind,exe:&Path)->io::Result<State>{
+    let path=entry_path(kind)?;
+    if kind==Kind::Login{inspect_login(exe,&path,&config_dirs(std::env::var_os("XDG_CONFIG_DIRS").as_deref()))}
+    else{inspect_at(kind,exe,&path)}
+}
+pub fn apply(kind:Kind,change:Change,exe:&Path)->io::Result<()>{
+    let path=entry_path(kind)?;
+    if kind==Kind::Login{apply_login(change,exe,&path,&config_dirs(std::env::var_os("XDG_CONFIG_DIRS").as_deref()))}
+    else{apply_at(kind,change,exe,&path)}
+}
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn xdg_system_defaults_and_user_override(){
+        let tmp=tempfile::tempdir().unwrap();let base=tmp.path();
+        let user=base.join("user/autostart").join(DESKTOP);
+        let dirs=[base.join("first"),base.join("second")];
+        let first=dirs[0].join("autostart").join(DESKTOP);
+        let second=dirs[1].join("autostart").join(DESKTOP);
+        let exe=base.join("sharecraft-desktop");
+        let (enabled,_)=contents(Kind::Login,&exe).unwrap();
+        assert_eq!(inspect_login(&exe,&user,&dirs).unwrap(),State::Disabled);
+        publish(&second,&enabled,0o644,false).unwrap();
+        assert_eq!(inspect_login(&exe,&user,&dirs).unwrap(),State::XdgSystemDefault);
+        publish(&first,&login_mask(),0o644,false).unwrap();
+        assert_eq!(inspect_login(&exe,&user,&dirs).unwrap(),State::Disabled);
+        fs::remove_file(&first).unwrap();
+        apply_login(Change::Disable,&exe,&user,&dirs).unwrap();
+        assert_eq!(inspect_login(&exe,&user,&dirs).unwrap(),State::XdgSuppressed);
+        assert_eq!(fs::read(&user).unwrap(),login_mask());
+        assert_eq!(fs::read(&second).unwrap(),enabled);
+        apply_login(Change::Disable,&exe,&user,&dirs).unwrap();
+        apply_login(Change::Enable,&exe,&user,&dirs).unwrap();
+        assert_eq!(inspect_login(&exe,&user,&dirs).unwrap(),State::Enabled);
+        apply_login(Change::Disable,&exe,&user,&dirs).unwrap();
+        assert_eq!(inspect_login(&exe,&user,&dirs).unwrap(),State::XdgSuppressed);
+        fs::remove_file(&second).unwrap();
+        // Keep the explicit mask if the system package is later removed.
+        apply_login(Change::Disable,&exe,&user,&dirs).unwrap();
+        assert_eq!(inspect_login(&exe,&user,&dirs).unwrap(),State::XdgSuppressed);
+        apply_login(Change::Enable,&exe,&user,&dirs).unwrap();
+        apply_login(Change::Disable,&exe,&user,&dirs).unwrap();
+        assert!(!user.exists());
+    }
+    #[test]fn xdg_preserves_unknown_entries_and_rejects_malformed_defaults(){
+        let tmp=tempfile::tempdir().unwrap();let base=tmp.path();
+        let user=base.join("user/autostart").join(DESKTOP);
+        let dirs=[base.join("system")];
+        let system=dirs[0].join("autostart").join(DESKTOP);
+        let exe=base.join("sharecraft-desktop");
+        let unmanaged=b"[Desktop Entry]\nName=Other\n";
+        publish(&system,unmanaged,0o644,false).unwrap();
+        assert_eq!(inspect_login(&exe,&user,&dirs).unwrap(),State::Conflict);
+        assert!(apply_login(Change::Enable,&exe,&user,&dirs).is_err());
+        assert!(apply_login(Change::Disable,&exe,&user,&dirs).is_err());
+        assert!(!user.exists());assert_eq!(fs::read(&system).unwrap(),unmanaged);
+        let (enabled,_)=contents(Kind::Login,&exe).unwrap();
+        publish(&user,&enabled,0o644,false).unwrap();
+        assert_eq!(inspect_login(&exe,&user,&dirs).unwrap(),State::Enabled);
+        assert!(apply_login(Change::Disable,&exe,&user,&dirs).is_err());
+        assert_eq!(fs::read(&user).unwrap(),enabled);
+        fs::remove_file(&user).unwrap();
+        let broken=format!("[Desktop Entry]\nHidden=true\nHidden=false\n{MARKER}\n");
+        fs::write(&system,broken).unwrap();
+        assert!(inspect_login(&exe,&user,&dirs).is_err());
+        assert!(apply_login(Change::Disable,&exe,&user,&dirs).is_err());
+        assert!(!user.exists());
+        fs::remove_file(&system).unwrap();
+        publish(&user,b"[Desktop Entry]\nHidden=true\n",0o644,false).unwrap();
+        assert_eq!(inspect_login(&exe,&user,&dirs).unwrap(),State::Conflict);
+        assert!(apply_login(Change::Enable,&exe,&user,&dirs).is_err());
+        assert!(apply_login(Change::Disable,&exe,&user,&dirs).is_err());
+        assert_eq!(fs::read(&user).unwrap(),b"[Desktop Entry]\nHidden=true\n");
+    }
+    #[test]fn xdg_configuration_order_and_hidden_scope(){
+        use std::ffi::OsStr;
+        assert_eq!(config_dirs(None),vec![PathBuf::from("/etc/xdg")]);
+        assert_eq!(config_dirs(Some(OsStr::new(""))),vec![PathBuf::from("/etc/xdg")]);
+        assert_eq!(config_dirs(Some(OsStr::new("/a:relative::/b"))),vec![PathBuf::from("/a"),PathBuf::from("/b")]);
+        assert!(!desktop_hidden(b"[Desktop Entry]\nHidden=false\n[Desktop Action Test]\nHidden=true\n").unwrap());
+        assert!(desktop_hidden(b"[Desktop Entry]\r\nHidden=true\r\n").unwrap());
+        assert!(desktop_hidden(b"[Desktop Entry]\nHidden=maybe\n").is_err());
+        assert!(desktop_hidden(b"[Desktop Entry]\n[Desktop Entry]\n").is_err());
+    }
     #[test]fn independent_install_repair_remove(){
         let tmp=tempfile::tempdir().unwrap();let base=tmp.path();
         let exe=base.join("app's folder/sharecraft-desktop");
