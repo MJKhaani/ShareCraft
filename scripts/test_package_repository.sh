@@ -1,7 +1,8 @@
 #!/bin/bash
 # CI-only ephemeral key, never used for release distributions.
 set -euo pipefail
-[[ $# == 2 ]]
+[[ $# == 2 || $# == 3 ]]
+export SHARECRAFT_REPOSITORY_KEY_PASSWORD=""
 kind="$1"
 package="$(realpath "$2")"
 work="$(mktemp -d)"
@@ -12,7 +13,7 @@ cleanup() {
     rm -rf "$work"
 }
 trap cleanup EXIT
-gpg --batch --pinentry-mode loopback --passphrase '' --quick-generate-key 'ShareCraft CI fixture' rsa2048 sign 1d
+gpg --batch --pinentry-mode loopback --passphrase '' --quick-generate-key 'ShareCraft Development Repository (ephemeral)' rsa2048 sign 90d
 fingerprint="$(gpg --batch --with-colons --list-secret-keys | awk -F: '$1=="fpr"{print $10; exit}')"
 bash scripts/package_repository.sh "$kind" "$package" "$work/snapshot.tar.gz" "$fingerprint"
 mkdir "$work/repo"
@@ -41,3 +42,12 @@ case "$kind" in
         if gpg --batch --verify "$work/repo/repodata/repomd.xml.asc" "$work/repo/repodata/repomd.xml"; then exit 1; fi
         ;;
 esac
+
+# Optional output is a development snapshot with an ephemeral signing key.
+# The verified original archive was not modified by the negative tests above.
+if [[ $# == 3 ]]; then
+    mkdir -p "$(dirname "$3")"
+    staged="$(mktemp "$(dirname "$3")/.sharecraft-dev-repo.XXXXXXXX")"
+    cp "$work/snapshot.tar.gz" "$staged"
+    mv -f "$staged" "$3"
+fi

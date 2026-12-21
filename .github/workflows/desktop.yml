@@ -86,6 +86,22 @@ jobs:
             $rejected = $true
           }
           if (-not $rejected) { throw 'Unsigned MSIX was not rejected' }
+      - name: Build self-signed Windows development installer and test lifecycle
+        if: runner.os == 'Windows' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        shell: powershell
+        run: |
+          $version = '0.1.0.1'
+          if ($env:GITHUB_REF -like 'refs/tags/v*') {
+            $version = python scripts/release_version.py msix $env:GITHUB_REF_NAME
+            if ($LASTEXITCODE -ne 0) { throw 'Invalid MSIX tag version' }
+          }
+          ./windows/shell/build-development-msix.ps1 -Executable desktop/target/release/sharecraft-desktop.exe -Version $version
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        with:
+          name: windows-development-msix
+          path: development-msix/sharecraft-desktop-windows-x86_64-development.zip
+          if-no-files-found: error
       - name: Package native application
         shell: bash
         env:
@@ -162,7 +178,7 @@ jobs:
         env:
           TARGET: ${{ matrix.name }}
         run: |
-          bash scripts/package_macos_dmg.sh "desktop-dist/sharecraft-desktop-$TARGET.zip" "dmg-dist/sharecraft-desktop-$TARGET.dmg"
+          SHARECRAFT_MACOS_ADHOC=1 bash scripts/package_macos_dmg.sh "desktop-dist/sharecraft-desktop-$TARGET.zip" "dmg-dist/sharecraft-desktop-$TARGET.dmg"
       - uses: actions/upload-artifact@v4
         if: runner.os == 'macOS' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         with:
@@ -190,7 +206,13 @@ jobs:
         if: runner.os == 'Linux' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         run: |
           sudo apt-get install -y apt-utils gnupg
-          bash scripts/test_package_repository.sh apt debian-dist/*.deb
+          bash scripts/test_package_repository.sh apt debian-dist/*.deb development-repos/sharecraft-development-repository-apt.tar.gz
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        with:
+          name: development-apt-repository
+          path: development-repos/sharecraft-development-repository-apt.tar.gz
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Linux' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         with:
@@ -235,12 +257,19 @@ jobs:
             trap 'rm -rf "$work"' EXIT
             openssl genrsa -out "$work/key.pem" 2048
             openssl rsa -in "$work/key.pem" -pubout -out "$work/key.pub"
-            sh scripts/package_freebsd_repository.sh freebsd-dist/*.pkg "$work/repository.tar.gz" "$work/key.pem" "$(sha256 -q "$work/key.pub")"
-            test -s "$work/repository.tar.gz"
+            mkdir -p development-repos
+            sh scripts/package_freebsd_repository.sh freebsd-dist/*.pkg development-repos/sharecraft-development-repository-freebsd.tar.gz "$work/key.pem" "$(sha256 -q "$work/key.pub")"
+            test -s development-repos/sharecraft-development-repository-freebsd.tar.gz
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-freebsd-x86_64
           path: desktop-dist/*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: development-freebsd-repository
+          path: development-repos/sharecraft-development-repository-freebsd.tar.gz
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')

@@ -11,6 +11,11 @@ identity="${SHARECRAFT_MACOS_SIGN_IDENTITY:-}"
 notary="${SHARECRAFT_MACOS_NOTARY_PROFILE:-}"
 notary_keychain="${SHARECRAFT_MACOS_NOTARY_KEYCHAIN:-}"
 share_team="${SHARECRAFT_MACOS_SHARE_TEAM_ID:-}"
+adhoc="${SHARECRAFT_MACOS_ADHOC:-0}"
+if [[ "$adhoc" != 0 && "$adhoc" != 1 ]] || { [[ "$adhoc" == 1 ]] && [[ -n "$identity$notary$share_team" ]]; }; then
+    echo "Ad-hoc signing cannot be combined with Developer ID, notarization or App Group" >&2
+    exit 2
+fi
 if [[ -n "$share_team" ]] && { [[ ! "$share_team" =~ ^[A-Z0-9]{10}$ ]] || [[ -z "$identity" || -z "$notary" ]]; }; then
     echo "Share Extension requires an explicit Team ID, Developer ID signing identity and notarization profile" >&2
     exit 2
@@ -79,6 +84,9 @@ PY
         codesign --force --options runtime --timestamp --sign "$identity" "$app"
     fi
     codesign --verify --strict --deep --verbose=2 "$app"
+elif [[ "$adhoc" == 1 ]]; then
+    codesign --force --sign - --timestamp=none "$app"
+    codesign --verify --strict --deep --verbose=2 "$app"
 fi
 ln -s /Applications "$work/layout/Applications"
 candidate="$work/ShareCraft.dmg"
@@ -101,7 +109,7 @@ mounted=1
 test "$(readlink "$mount/Applications")" = /Applications
 test -x "$mount/ShareCraft.app/Contents/MacOS/sharecraft-desktop"
 cmp "$binary" "$mount/ShareCraft.app/Contents/MacOS/sharecraft-desktop"
-if [[ -n "$identity" ]]; then
+if [[ -n "$identity" || "$adhoc" == 1 ]]; then
     codesign --verify --strict --deep --verbose=2 "$mount/ShareCraft.app"
 fi
 if [[ -n "$share_team" ]]; then

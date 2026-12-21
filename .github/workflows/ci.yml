@@ -175,9 +175,12 @@ jobs:
           set -eu
           debian_version=$(python3 scripts/release_version.py debian "$TAG")
           freebsd_version=$(python3 scripts/release_version.py freebsd "$TAG")
-          expected=17
+          expected=21
+          for file in sharecraft-desktop-windows-x86_64-development.zip sharecraft-development-repository-apt.tar.gz sharecraft-development-repository-rpm.tar.gz sharecraft-development-repository-freebsd.tar.gz; do
+            test -s "dist/$file"
+          done
           if [ "$SIGNED_RELEASE" = true ]; then
-            expected=20
+            expected=$((expected + 3))
             for file in sharecraft-desktop-windows-x86_64-signed.msix sharecraft-desktop-macos-aarch64-signed.dmg sharecraft-desktop-macos-x86_64-signed.dmg; do
               test -s "dist/$file"
             done

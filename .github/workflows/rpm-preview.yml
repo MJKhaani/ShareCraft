@@ -47,7 +47,12 @@ jobs:
           bash scripts/test_rpm_upgrade.sh rpm-dist/*.rpm "$fixture_dir"/*.rpm
       - name: Validate signed RPM repository with ephemeral key
         shell: bash
-        run: bash scripts/test_package_repository.sh rpm rpm-dist/*.rpm
+        run: bash scripts/test_package_repository.sh rpm rpm-dist/*.rpm development-repos/sharecraft-development-repository-rpm.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: development-rpm-repository
+          path: development-repos/sharecraft-development-repository-rpm.tar.gz
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: fedora-x86_64-rpm-preview

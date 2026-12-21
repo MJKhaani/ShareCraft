@@ -1,7 +1,7 @@
 # Native release signing and package repositories
 
 Normal main/PR builds use no production signing credentials. The default tagged
-release keeps the 17 preview artifacts. Signing is opt-in and never falls back
+release includes 21 development/preview artifacts. Signing is opt-in and never falls back
 to unsigned output once enabled. Tagged releases remain prereleases while the
 project is in alpha.
 
@@ -77,7 +77,7 @@ When enabled, the release attaches the following archives:
 - `sharecraft-repository-rpm.tar.gz`
 - `sharecraft-repository-freebsd.tar.gz`
 
-With both signing switches enabled, the release gate requires exactly 23
+With both signing switches enabled, the release gate requires exactly 27
 payloads plus the generated SHA256SUMS. A signing failure prevents publication.
 
 ### Deploy a repository
@@ -143,3 +143,76 @@ file-manager entry and autostart, test logout/login, tray, native notification
 permission, and peer drop targets. Verify uninstall does not remove user data.
 Record OS version, desktop/shell version, package hash, and expected/observed
 behavior. Native CI does not substitute for graphical acceptance.
+
+## Free development distribution (no purchased credentials)
+
+The default main and tagged builds create a separate
+`sharecraft-desktop-windows-x86_64-development.zip` archive. On the isolated
+GitHub-hosted Windows runner, the development build creates a non-exportable
+self-signed code-signing key valid for 90 days, trusts only its exact public
+leaf in LocalMachine Trusted People, signs the MSIX, exercises install,
+upgrade, downgrade rejection and removal, and cleans up registration, trust
+and key. The ZIP contains the signed MSIX, its **public** CER,
+installer script, README and SHA256SUMS. The hosted runner is not a real
+Windows 11 Explorer desktop session; visual context-menu acceptance remains
+separate. The unsigned package remains in the portable ZIP for validation.
+
+### Install on a disposable Windows 11 test machine
+
+Download the development ZIP from a trusted ShareCraft CI run or release.
+Verify the release SHA256SUMS and then its internal SHA256SUMS. Independently
+verify the expected public certificate SHA-256 before trusting it. Run the
+following in an elevated Windows PowerShell session, in the extracted folder,
+only after making that verification:
+
+```powershell
+Get-FileHash .\ShareCraft-Development.cer -Algorithm SHA256
+$cert = Import-Certificate -FilePath .\ShareCraft-Development.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople
+.\install-msix.ps1 -Package .\ShareCraft-x64.msix
+```
+
+Never install development certificates into Trusted Root Certification
+Authorities. When testing is over, remove the package and exact trusted leaf:
+
+```powershell
+.\install-msix.ps1 -Action Remove
+Remove-Item -LiteralPath "Cert:\LocalMachine\TrustedPeople\$($cert.Thumbprint)"
+```
+
+Do not remove a certificate that was trusted independently before the test.
+Every development build generates a fresh signing key; a subsequent build
+requires verification/trust of its own public certificate. Development builds
+are not timestamped or publicly trusted, and expire with their certificate.
+
+The normal macOS DMG preview now uses an ad-hoc-signed app bundle and checks
+its signature on the mounted image. It is not notarized, has no Developer ID
+identity, and cannot provide the production App Group Share Extension.
+Gatekeeper/application policy may prevent normal installation from a download;
+do not disable system-wide security protections. The native Share Extension
+source/bundle fixture still receives CI coverage separately.
+
+Default release/CI snapshots also include:
+
+- `sharecraft-development-repository-apt.tar.gz`
+- `sharecraft-development-repository-rpm.tar.gz`
+- `sharecraft-development-repository-freebsd.tar.gz`
+
+These are signed with **fresh test keys** in disposable runners. The OpenPGP
+keys expire after 90 days. Never use these keys as a stable production trust
+anchor; verify the correct public fingerprint for each test snapshot. No
+private signing keys are distributed. Package manager and repository tests
+perform build/verification and, for APT/FreeBSD, isolated index access.
+
+### Generate persistent repository signing keys for free
+
+For a stable repository someday, generate keys on a trusted workstation:
+```bash
+bash scripts/init_repository_keys.sh "$HOME/sharecraft-repository-keys"
+```
+
+The script creates a private directory and passphrase-protected OpenPGP key
+with a two-year expiry, a FreeBSD RSA private PEM for the native pkg signer,
+and public keys/fingerprints. It does not upload any files or configure GitHub.
+Back up private keys securely. Follow the protected signing environment
+configuration above if you choose to use these persistent keys. This does not
+require a commercial code-signing certificate or a paid account.
