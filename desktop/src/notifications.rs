@@ -1,6 +1,6 @@
 //! Opt-in, bounded notification delivery. Never pass peer data to the OS.
 use sharecraft::{diagnostics::{self,Event},manager::Phase};
-use std::{sync::{Arc,atomic::{AtomicBool,AtomicU8,AtomicU64,Ordering},mpsc::{self,Receiver,SyncSender}},thread,time::{Duration,Instant}};
+use std::{sync::{Arc,atomic::{AtomicBool,AtomicU64,Ordering},mpsc::{self,Receiver,SyncSender}},thread,time::{Duration,Instant}};
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum Notice{Review,Invitation,Finished,Test}
@@ -44,11 +44,16 @@ fn current_notice(request:&Request,review:&AtomicU64,invitation:&AtomicU64)->boo
         _=>true,
     }
 }
+// Store the submission generation with the result. An in-flight OS request
+// from a previous opt-in must never appear as the new opt-in's result.
+fn status_value(generation:u64,status:u64)->u64{(generation<<2)|status}
+fn current_status(value:u64,generation:u64)->u64{if value>>2==generation{value&3}else{0}}
 pub struct Notifier{
     actions:Receiver<(Request,Navigation)>,
-    tx:Option<SyncSender<Request>>,generation:Arc<AtomicU64>,status:Arc<AtomicU8>,
+    tx:Option<SyncSender<Request>>,generation:Arc<AtomicU64>,status:Arc<AtomicU64>,
     review:bool,invitation:bool,finished:bool,next:Instant,
     review_epoch:Arc<AtomicU64>,invitation_epoch:Arc<AtomicU64>,review_live:bool,invitation_live:bool,
+    next_kind:usize,
 }
 impl Notifier{
     pub fn new(enabled:bool)->Self{
@@ -56,7 +61,7 @@ impl Notifier{
         let (action_tx,actions)=mpsc::sync_channel(4);
         let waiting=Arc::new(AtomicBool::new(false));
         let generation=Arc::new(AtomicU64::new(u64::from(enabled)));
-        let status=Arc::new(AtomicU8::new(0));
+        let status=Arc::new(AtomicU64::new(0));
         let worker_generation=generation.clone();let worker_status=status.clone();
         let review_epoch=Arc::new(AtomicU64::new(0));let invitation_epoch=Arc::new(AtomicU64::new(0));
         let worker_review=review_epoch.clone();let worker_invitation=invitation_epoch.clone();
@@ -90,12 +95,12 @@ impl Notifier{
                     Err(_)=>false
                 }
                 };
-                worker_status.store(if success{1}else{2},Ordering::Release);
+                worker_status.store(status_value(request.generation,if success{1}else{2}),Ordering::Release);
                 diagnostics::record(if success{Event::NotificationSubmitted}else{Event::NotificationFailed});
             }
         });
-        let tx=if worker.is_ok(){Some(tx)}else{status.store(3,Ordering::Release);None};
-        Self{actions,tx,generation,status,review:false,invitation:false,finished:false,next:Instant::now(),review_epoch,invitation_epoch,review_live:false,invitation_live:false}
+        let tx=if worker.is_ok(){Some(tx)}else{None};
+        Self{actions,tx,generation,status,review:false,invitation:false,finished:false,next:Instant::now(),review_epoch,invitation_epoch,review_live:false,invitation_live:false,next_kind:0}
     }
     pub fn set_enabled(&mut self,enabled:bool){
         let current=self.generation.load(Ordering::Acquire);
@@ -121,11 +126,19 @@ impl Notifier{
     }
     pub fn flush(&mut self,has_pending:bool){
         if !has_pending{self.review=false;if self.review_live{self.review_live=false;self.review_epoch.fetch_add(1,Ordering::AcqRel);}}
-        if self.review{
-            if self.enqueue(Notice::Review){self.review=false;}
-        }else if self.invitation{
-            if self.enqueue(Notice::Invitation){self.invitation=false;}
-        }else if self.finished&&self.enqueue(Notice::Finished){self.finished=false;}
+        // Coalesce each category and rotate after successful enqueue so a
+        // continuous series of review requests cannot starve result alerts.
+        for offset in 0..3{
+            let index=(self.next_kind+offset)%3;
+            let (pending,notice)=match index{0=>(self.review,Notice::Review),1=>(self.invitation,Notice::Invitation),_=>(self.finished,Notice::Finished)};
+            if pending{
+                if self.enqueue(notice){
+                    match index{0=>self.review=false,1=>self.invitation=false,_=>self.finished=false}
+                    self.next_kind=(index+1)%3;
+                }
+                break;
+            }
+        }
     }
     pub fn next_navigation(&self)->Option<Navigation>{
         for _ in 0..4{
@@ -137,7 +150,8 @@ impl Notifier{
     pub fn test(&mut self)->bool{self.enqueue(Notice::Test)}
     pub fn label(&self)->&'static str{
         if self.generation.load(Ordering::Acquire)%2==0{return "Notifications disabled";}
-        match self.status.load(Ordering::Acquire){
+        if self.tx.is_none(){return "Notification worker unavailable";}
+        match current_status(self.status.load(Ordering::Acquire),self.generation.load(Ordering::Acquire)){
             0=>"Notifications enabled; not yet submitted",
             1=>"Last notification submitted to OS (display not guaranteed)",
             2=>"Last notification failed; check OS permissions or package identity",
@@ -218,6 +232,11 @@ fn show(notice:Notice,interactive:bool)->std::io::Result<notify_rust::Notificati
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn old_submission_cannot_set_current_opt_in_status(){
+        assert_eq!(current_status(status_value(1,1),1),1);
+        assert_eq!(current_status(status_value(1,2),3),0);
+        assert_eq!(current_status(status_value(3,2),3),2);
+    }
     #[test]fn only_review_and_terminal_events(){
         assert_eq!(notice_for(Phase::Verify),Some(Notice::Review));
         assert_eq!(notice_for(Phase::AwaitingApproval),Some(Notice::Review));

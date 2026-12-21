@@ -1,10 +1,10 @@
 {
-  "note": "Estimated implementation progress, not test coverage.",
+  "note": "Estimated implementation progress only; excludes user/manual testing and does not measure test coverage.",
   "features": [
     {
       "feature": "Protocol and cryptography",
       "label": "Protocol & crypto",
-      "percent": 85
+      "percent": 95
     },
     {
       "feature": "Device discovery",
@@ -19,7 +19,7 @@
     {
       "feature": "Native credential integration",
       "label": "Native credentials",
-      "percent": 83
+      "percent": 100
     },
     {
       "feature": "File and directory transfers",
@@ -69,7 +69,7 @@
     {
       "feature": "Native notifications",
       "label": "Native notifications",
-      "percent": 74
+      "percent": 88
     },
     {
       "feature": "Drag-and-drop sharing",
@@ -94,12 +94,12 @@
     {
       "feature": "System integration manager",
       "label": "System integration",
-      "percent": 85
+      "percent": 96
     },
     {
       "feature": "Launch at login",
       "label": "Launch at login",
-      "percent": 75
+      "percent": 97
     },
     {
       "feature": "Graphical text editing",

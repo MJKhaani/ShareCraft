@@ -249,3 +249,12 @@ Regression coverage includes bounded atomic drop assignments, old settings
 schema defaults, pending service change calculation, wizard transitions and a
 writable-directory probe. Linux remote GUI acceptance exercises review steps
 for a configured profile and the fast unlock path for the other profile.
+
+
+### Credential and system registration management
+
+After unlocking an existing encrypted identity, Settings → Privacy provides **Save or replace unlock credential**, **Check saved credential**, and confirmed removal. Enrollment verifies the typed passphrase and identity-specific slot against the same encrypted snapshot before making an explicit OS credential-store request. Check verifies the stored credential without showing or copying it; no plaintext fallback is available. Startup binds its slot to the same encrypted snapshot used to unlock. No credential is automatically read or stored by these settings actions. OS credential service availability and approval remain external conditions.
+
+System integration reads back each requested registration change before reporting success. Dolphin integration selects the legacy KDE 5 service location when KDE_SESSION_VERSION is 5; otherwise it manages the current KIO service location. Repair migrates a managed menu and removes the alternate managed entry; conflicts are left untouched. The [KDE service menu specification](https://develop.kde.org/docs/apps/dolphin/service-menus/) describes both locations. XDG login status respects GNOME's explicit autostart opt-out. The Windows Startup Apps and macOS Login Items controls open the native system settings; refresh status after changes. Portable Windows startup status still describes the shortcut registration rather than the Startup Apps policy decision. Login never bypasses the normal identity unlock.
+
+Notification submission status is scoped to the current opt-in session. Coalesced review, invitation and result alerts rotate to avoid starvation; stale review/invitation epochs are still discarded. Packaged Windows and bundled macOS notifications retain their configured identity; Windows portable notifications and native cold-start routing outside MSIX are not implemented. Manual desktop testing is listed separately and does not reduce implementation progress.

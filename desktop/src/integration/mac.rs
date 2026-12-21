@@ -31,6 +31,11 @@ fn share_state(exe:&Path)->State{
         State::BundleManaged
     }else{State::NotBundled}
 }
+pub fn open_login_settings()->bool{
+    if !available!(macos = 13.0){return false;}
+    unsafe{SMAppService::openSystemSettingsLoginItems();}
+    true
+}
 pub fn inspect(kind:Kind,exe:&Path)->io::Result<State>{
     if kind==Kind::NativeShare{return Ok(share_state(exe));}
     if kind!=Kind::Login||!supported(exe){return Ok(State::Unavailable);}

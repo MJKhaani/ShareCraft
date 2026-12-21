@@ -109,7 +109,8 @@ struct Desktop{
     review_pages:HashMap<u64,usize>,
     recovery:recovery::Recovery,
     history_view:history_view::View,
-    unlock_credential_busy:bool,unlock_credential_confirm:bool,
+    unlock_credential_busy:bool,unlock_credential_confirm:bool,unlock_enroll:bool,
+    unlock_password:Zeroizing<Vec<u8>>,unlock_focus:FocusHandle,
     #[cfg(target_os="macos")]
     share_inbox:share_inbox::Controller,
     direct_draft:Editor,direct_focus:FocusHandle,label_draft:Editor,label_focus:FocusHandle,
@@ -170,7 +171,7 @@ impl Desktop{
             }
             controller
         };
-        Self{remote_enabled,remote_startup,remote_relay_only,remote_advertise,remote_query,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]turn_secret:None,#[cfg(feature="remote-connectivity")]turn_keychain_busy:false,#[cfg(feature="remote-connectivity")]turn_url:Editor::default(),#[cfg(feature="remote-connectivity")]turn_user:Editor::default(),#[cfg(feature="remote-connectivity")]turn_password:Zeroizing::new(Vec::new()),#[cfg(feature="remote-connectivity")]turn_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_controller,#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_text:Editor::default(),#[cfg(feature="remote-connectivity")]remote_text_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,dark,settings_section:SettingsSection::All,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,ime:Default::default(),integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),history_view:Default::default(),unlock_credential_busy:false,unlock_credential_confirm:false,#[cfg(target_os="macos")]share_inbox:Default::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
+        Self{remote_enabled,remote_startup,remote_relay_only,remote_advertise,remote_query,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]turn_secret:None,#[cfg(feature="remote-connectivity")]turn_keychain_busy:false,#[cfg(feature="remote-connectivity")]turn_url:Editor::default(),#[cfg(feature="remote-connectivity")]turn_user:Editor::default(),#[cfg(feature="remote-connectivity")]turn_password:Zeroizing::new(Vec::new()),#[cfg(feature="remote-connectivity")]turn_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_controller,#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_text:Editor::default(),#[cfg(feature="remote-connectivity")]remote_text_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,dark,settings_section:SettingsSection::All,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,ime:Default::default(),integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),history_view:Default::default(),unlock_credential_busy:false,unlock_credential_confirm:false,unlock_enroll:false,unlock_password:Zeroizing::new(Vec::new()),unlock_focus:cx.focus_handle(),#[cfg(target_os="macos")]share_inbox:Default::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
     }
     fn tick(&mut self){
         self.rt.reap_failed_receiver();
@@ -1276,6 +1277,18 @@ impl Desktop{
                     item=item.child(button(format!("integration-disable-{}",kind.id()),"Disable",c,false,cx.listener(move|this,_,_,cx|{this.integration.request(Some((kind,integration::Change::Disable)));cx.notify();})));
                 }
             }
+            #[cfg(windows)]
+            if kind==integration::Kind::Login{
+                item=item.child(button("open-startup-apps","Open Windows Startup Apps",c,false,cx.listener(|this,_,_,cx|{
+                    cx.open_url("ms-settings:startupapps");this.notice="Review Startup Apps, then refresh registration status.".into();cx.notify();
+                })));
+            }
+            #[cfg(target_os="macos")]
+            if kind==integration::Kind::Login&&state!=integration::State::Unavailable{
+                item=item.child(button("open-login-items","Open macOS Login Items",c,false,cx.listener(|this,_,_,cx|{
+                    this.notice=if integration::open_login_settings(){"Review Login Items, then refresh registration status.".into()}else{"Login Items management requires macOS 13 or later.".into()};cx.notify();
+                })));
+            }
             section=section.child(item);
         }
         if !self.integration.busy(){
@@ -1286,6 +1299,73 @@ impl Desktop{
             for row in &this.integration.rows{report.push_str(&format!("{}: {}\n",row.kind.label(),row.state.label()));}
             cx.write_to_clipboard(ClipboardItem::new_string(report));this.notice="Registration status copied (no paths or credentials).".into();cx.notify();
         }))).child(subtitle("Per-user registration only. Login opens the normal unlock screen; no transfer is sent automatically.",c))
+    }
+    fn clear_unlock_enrollment(&mut self){
+        self.unlock_enroll=false;self.unlock_password.zeroize();self.unlock_password.clear();
+    }
+    fn enroll_unlock_credential(&mut self,cx:&mut Context<Self>){
+        if self.unlock_credential_busy||!self.unlock_enroll||!self.rt.persistent_identity{return;}
+        let Some(slot)=self.rt.unlock_credential_slot.clone()else{return;};
+        let Ok(path)=identity_store::default_path()else{self.notice="Encrypted identity path unavailable.".into();return;};
+        let expected=self.rt.manager.public_id();
+        let secret=std::mem::replace(&mut self.unlock_password,Zeroizing::new(Vec::new()));
+        self.clear_unlock_enrollment();self.unlock_credential_busy=true;
+        self.notice="Verifying identity passphrase before saving…".into();
+        let background=cx.background_executor().clone();
+        let check_slot=slot.clone();
+        cx.spawn(async move|view,cx|{
+            let verified=background.spawn(async move{
+                identity_store::verify_unlock_credential(&path,&check_slot,&expected,&secret).map(|()|secret)
+            }).await;
+            let _=view.update(cx,|this,cx|{
+                match verified{
+                    Ok(secret)=>{
+                        let task=cx.write_credentials(&slot,"ShareCraft identity",&secret);
+                        cx.spawn(async move|view,cx|{
+                            let result=task.await;drop(secret);
+                            let _=view.update(cx,|this,cx|{
+                                this.unlock_credential_busy=false;
+                                this.notice=if result.is_ok(){"Verified unlock credential saved to OS keychain.".into()}else{"OS keychain rejected the credential; encrypted identity unchanged.".into()};
+                                cx.notify();
+                            });
+                        }).detach();
+                    }
+                    Err(_)=>{this.unlock_credential_busy=false;this.notice="Wrong passphrase or identity changed; no credential saved.".into();}
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+    fn check_unlock_credential(&mut self,cx:&mut Context<Self>){
+        if self.unlock_credential_busy||!self.rt.persistent_identity{return;}
+        let Some(slot)=self.rt.unlock_credential_slot.clone()else{return;};
+        let Ok(path)=identity_store::default_path()else{return;};
+        let expected=self.rt.manager.public_id();
+        self.unlock_credential_busy=true;
+        let task=cx.read_credentials(&slot);let background=cx.background_executor().clone();
+        cx.spawn(async move|view,cx|{
+            let message=match task.await{
+                Ok(Some((account,secret)))=>{
+                    let secret=Zeroizing::new(secret);
+                    if account!="ShareCraft identity"{"Unexpected saved credential account."}
+                    else if background.spawn(async move{identity_store::verify_unlock_credential(&path,&slot,&expected,&secret).is_ok()}).await{
+                        "Saved unlock credential verified against the encrypted identity."
+                    }else{"Saved unlock credential is invalid; replace or remove it."}
+                }
+                Ok(None)=>"No saved unlock credential.",
+                Err(_)=>"OS keychain unavailable or locked.",
+            };
+            let _=view.update(cx,|this,cx|{this.unlock_credential_busy=false;this.notice=message.into();cx.notify();});
+        }).detach();
+    }
+    fn unlock_enroll_field(&self,c:Colors,window:&Window,cx:&mut Context<Self>)->impl IntoElement{
+        let focus=self.unlock_focus.clone();let focused=focus.is_focused(window);
+        div().id("unlock-enroll-password").track_focus(&focus).p_3().rounded_md().border_1()
+            .border_color(rgb(if focused{c.accent}else{c.border})).bg(rgb(c.raised))
+            .child(masked(&self.unlock_password)).on_click(move|_,window,_|window.focus(&focus))
+            .on_key_down(cx.listener(|this,event:&KeyDownEvent,_,cx|{
+                if this.unlock_enroll&&!this.unlock_credential_busy{secret_edit(&mut this.unlock_password,event);cx.notify();}
+            }))
     }
     fn remove_unlock_credential(&mut self,cx:&mut Context<Self>){
         if self.unlock_credential_busy||!self.rt.persistent_identity||!self.unlock_credential_confirm{return;}
@@ -1308,7 +1388,7 @@ impl Desktop{
         let mut tabs=div().flex().flex_wrap().gap_2();
         for section in [SettingsSection::All,SettingsSection::General,SettingsSection::Sharing,SettingsSection::Privacy,SettingsSection::Remote,SettingsSection::Integration,SettingsSection::Devices]{
             tabs=tabs.child(button(format!("setting-section-{}",section.label()),section.label(),c,self.settings_section==section,cx.listener(move|this,_,_,cx|{
-                this.settings_section=section;this.ime.cancel();cx.notify();
+                this.settings_section=section;this.ime.cancel();this.clear_unlock_enrollment();this.unlock_credential_confirm=false;cx.notify();
             })));
         }
         body=body.child(tabs);
@@ -1367,7 +1447,18 @@ impl Desktop{
                             .child(div().flex().gap_2()
                                 .child(button("cancel-unlock-credential","Cancel",c,false,cx.listener(|this,_,_,cx|{this.unlock_credential_confirm=false;cx.notify();})))
                                 .child(button("confirm-unlock-credential","Remove saved credential",c,true,cx.listener(|this,_,_,cx|{this.remove_unlock_credential(cx);cx.notify();}))));
-                    }else{credential=credential.child(button("remove-unlock-credential","Remove saved unlock credential",c,false,cx.listener(|this,_,_,cx|{this.unlock_credential_confirm=true;cx.notify();})));}
+                    }else if self.unlock_enroll{
+                        credential=credential.child(subtitle("Enter your existing identity passphrase. It will be verified before the OS keychain is updated.",c))
+                            .child(self.unlock_enroll_field(c,window,cx))
+                            .child(div().flex().gap_2()
+                                .child(button("cancel-enroll","Cancel",c,false,cx.listener(|this,_,_,cx|{this.clear_unlock_enrollment();cx.notify();})))
+                                .child(button("save-unlock","Verify and save",c,true,cx.listener(|this,_,_,cx|{this.enroll_unlock_credential(cx);cx.notify();}))));
+                    }else{
+                        credential=credential.child(div().flex().flex_wrap().gap_2()
+                            .child(button("enroll-unlock","Save or replace unlock credential",c,false,cx.listener(|this,_,_,cx|{this.unlock_enroll=true;cx.notify();})))
+                            .child(button("check-unlock","Check saved credential",c,false,cx.listener(|this,_,_,cx|{this.check_unlock_credential(cx);cx.notify();})))
+                            .child(button("remove-unlock-credential","Remove saved unlock credential",c,false,cx.listener(|this,_,_,cx|{this.unlock_credential_confirm=true;cx.notify();}))));
+                    }
                 }
                 credential
             });
@@ -1530,7 +1621,7 @@ impl Render for Desktop{
             .child(title("ShareCraft")).child(subtitle("LAN sharing",c));
         for page in [Page::Devices,Page::Transfers,Page::History,Page::Settings,Page::Diagnostics]{
             let label=if page==Page::Transfers&&pending>0{format!("Transfers ({pending})")}else{page.label().into()};
-            nav=nav.child(button(format!("page-{}",page.label()),label,c,self.page==page,cx.listener(move|this,_,_,cx|{this.page=page;cx.notify();})));
+            nav=nav.child(button(format!("page-{}",page.label()),label,c,self.page==page,cx.listener(move|this,_,_,cx|{this.page=page;this.clear_unlock_enrollment();this.unlock_credential_confirm=false;cx.notify();})));
         }
         nav=nav.child(div().flex_1()).child(subtitle(self.rt.settings.device_name.clone(),c)).child(subtitle(self.rt.discovery_status.clone(),c));
         let content=match self.page{
@@ -1803,9 +1894,9 @@ impl Launch{
         }
         if self.mode==IdentityMode::Existing&&self.password.is_empty(){self.notice="Enter the identity passphrase or unlock using the OS keychain.".into();return;}
         let secret=self.take_password();
-        let remember=self.remember;self.start_with(secret,remember);
+        let remember=self.remember;self.start_with(secret,remember,None);
     }
-    fn start_with(&mut self,secret:Zeroizing<Vec<u8>>,remember:bool){
+    fn start_with(&mut self,secret:Zeroizing<Vec<u8>>,remember:bool,expected_slot:Option<String>){
         if self.busy()||self.picking{return;}
         let (Some(mut settings),Some(path),Some(id_path))=(self.settings.clone(),self.path.clone(),self.identity_path.clone())else{return;};
         if settings.download_dir.is_none(){self.notice="Select a private receive directory first.".into();return;}
@@ -1817,23 +1908,27 @@ impl Launch{
         match thread::Builder::new().name("desktop-startup".into()).spawn(move||{
             let result=(||->std::io::Result<Ready>{
                 settings.download_dir=Some(setup_flow::writable_receive_path(&settings)?);
-                let (key,persistent):(SigningKey,bool)=match mode{
-                    IdentityMode::Existing=>(identity_store::load(&id_path,&secret)?,true),
+                let (key,slot):(SigningKey,Option<String>)=match mode{
+                    IdentityMode::Existing=>{
+                        let (key,slot)=identity_store::load_with_slot(&id_path,&secret)?;
+                        (key,Some(slot))
+                    },
                     IdentityMode::Create=>{
                         let key=identity();
-                        identity_store::save_new(&id_path,&key,&secret)?;
-                        (key,true)
+                        let slot=identity_store::save_new_with_slot(&id_path,&key,&secret)?;
+                        (key,Some(slot))
                     }
                     IdentityMode::Temporary=>{
                         // Never bypass or replace an existing identity.
                         match std::fs::symlink_metadata(&id_path){
-                            Err(e) if e.kind()==std::io::ErrorKind::NotFound&&std::env::var_os("SHARECRAFT_IDENTITY").is_none()=>(identity(),false),
+                            Err(e) if e.kind()==std::io::ErrorKind::NotFound&&std::env::var_os("SHARECRAFT_IDENTITY").is_none()=>(identity(),None),
                             _=>return Err(std::io::Error::other("Existing or explicitly selected identity cannot be bypassed")),
                         }
                     }
                     IdentityMode::Unavailable=>return Err(std::io::Error::other("Identity unavailable")),
                 };
-                let slot=if persistent{identity_store::credential_slot(&id_path).ok()}else{None};
+                if expected_slot.as_ref().is_some_and(|expected|slot.as_ref()!=Some(expected)){return Err(std::io::Error::other("Encrypted identity changed during keychain unlock"));}
+                let persistent=slot.is_some();
                 let credential=if persistent&&remember{Some((slot.clone().ok_or_else(||std::io::Error::other("Unlock credential slot unavailable"))?,secret))}else{None};
                 settings.save(&path)?;
                 let mut rt=Runtime::start(key,persistent)?;
@@ -1861,7 +1956,7 @@ impl Launch{
                     Ok(Some((account,secret)))=>{
                         let secret=Zeroizing::new(secret);
                         if account=="ShareCraft identity"&&secret.len()>=12&&secret.len()<=1024{
-                            this.start_with(secret,false);
+                            this.start_with(secret,false,Some(slot));
                         }else{this.notice="Saved credential is invalid. Enter your passphrase manually.".into();}
                     }
                     Ok(None)=>this.notice="No saved keychain credential. Enter your passphrase manually.".into(),

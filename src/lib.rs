@@ -25,18 +25,21 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io::{self, Read, Write};
 use x25519_dalek::{PublicKey, StaticSecret};
-use zeroize::Zeroize;
+use zeroize::{Zeroize,Zeroizing};
 
 pub const GROUP: &str = "239.192.52.63";
 pub const PORT: u16 = 52637;
 pub const MAX_BLOCK: usize = 65518;
 pub const MAX_MESSAGE: usize = 1024 * 1024;
+// Permit smaller peer fragments, but bound cryptographic work per message.
+const MAX_MESSAGE_RECORDS: usize = 1024;
 pub const TYPES: [&str; 6] = ["ack", "supported_message_types", "device_info", "text_send", "file_send_request", "file_send_request_reply"];
 
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 fn decode<const N: usize>(s: &str) -> io::Result<[u8; N]> {
+    if s.len() != N.div_ceil(3)*4 { return Err(invalid("invalid encoded key length")); }
     STANDARD.decode(s).map_err(|_| invalid("invalid base64"))?.try_into().map_err(|_| invalid("invalid key length"))
 }
 pub fn identity() -> SigningKey { SigningKey::random(&mut OsRng) }
@@ -164,7 +167,7 @@ impl<S: Read + Write> Session<S> {
         for i in 0..count {
             let start = i * MAX_BLOCK;
             let end = (start + MAX_BLOCK).min(data.len());
-            let mut plain = vec![u8::from(i + 1 == count)];
+            let mut plain = Zeroizing::new(vec![u8::from(i + 1 == count)]);
             plain.extend_from_slice(&data[start..end]);
             let cipher = self.tx.encrypt(Nonce::from_slice(&self.tn), plain.as_slice()).map_err(|_| invalid("encryption failed"))?;
             write_record(&mut self.stream, &cipher)?;
@@ -177,18 +180,19 @@ impl<S: Read + Write> Session<S> {
         let result = self.receive_inner(); if result.is_err() { self.failed = true; } result
     }
     fn receive_inner(&mut self) -> io::Result<Vec<u8>> {
-        let mut data = Vec::new();
-        loop {
+        let mut data = Zeroizing::new(Vec::new());
+        for _ in 0..MAX_MESSAGE_RECORDS {
             let cipher = read_record(&mut self.stream)?;
-            let plain = self.rx.decrypt(Nonce::from_slice(&self.rn), cipher.as_slice()).map_err(|_| invalid("authentication failed"))?;
+            let plain = Zeroizing::new(self.rx.decrypt(Nonce::from_slice(&self.rn), cipher.as_slice()).map_err(|_| invalid("authentication failed"))?);
             increment(&mut self.rn)?;
             let (&flag, chunk) = plain.split_first().ok_or_else(|| invalid("empty frame"))?;
             if flag > 1 || (flag == 0 && chunk.is_empty()) || data.len() + chunk.len() > MAX_MESSAGE {
                 return Err(invalid("invalid frame or message limit exceeded"));
             }
             data.extend_from_slice(chunk);
-            if flag == 1 { return Ok(data); }
+            if flag == 1 { return Ok(std::mem::take(&mut *data)); }
         }
+        Err(invalid("message fragment limit exceeded"))
     }
     pub fn flush_transport(&mut self)->io::Result<()> {
         if self.failed{return Err(invalid("session closed after error"));}
@@ -237,6 +241,36 @@ mod tests {
         assert_eq!(verify_hello(&h,true).unwrap(),[7;32]);
         h.ecdhe.public_key=STANDARD.encode([8;32]);
         assert!(verify_hello(&h,true).is_err());
+    }
+    fn fixture_session(stream:std::io::Cursor<Vec<u8>>)->Session<std::io::Cursor<Vec<u8>>>{
+        Session{stream,rx:ChaCha20Poly1305::new_from_slice(&[7;32]).unwrap(),tx:ChaCha20Poly1305::new_from_slice(&[7;32]).unwrap(),
+            rn:[0;12],tn:[0;12],peer_id:String::new(),code:String::new(),failed:false}
+    }
+    #[test] fn replay_and_fragment_exhaustion_poison_session(){
+        let mut sender=fixture_session(std::io::Cursor::new(Vec::new()));
+        sender.send(b"one").unwrap();
+        let record=sender.stream.into_inner();
+        let mut receiver=fixture_session(std::io::Cursor::new([record.clone(),record].concat()));
+        assert_eq!(receiver.receive().unwrap(),b"one");
+        assert!(receiver.receive().is_err());
+        assert!(receiver.send(b"closed").is_err());
+        let mut bytes=Vec::new();let mut nonce=[0;12];
+        let cipher=ChaCha20Poly1305::new_from_slice(&[7;32]).unwrap();
+        for _ in 0..MAX_MESSAGE_RECORDS{
+            let frame=cipher.encrypt(Nonce::from_slice(&nonce),&[0,42][..]).unwrap();
+            write_record(&mut bytes,&frame).unwrap();increment(&mut nonce).unwrap();
+        }
+        let mut receiver=fixture_session(std::io::Cursor::new(bytes));
+        assert!(receiver.receive().unwrap_err().to_string().contains("fragment limit"));
+        assert!(receiver.receive().is_err());
+    }
+    #[test] fn nonce_exhaustion_never_reuses_nonce(){
+        let mut session=fixture_session(std::io::Cursor::new(Vec::new()));
+        session.tn=[255;12];
+        assert!(session.send(b"last").is_err());
+        let size=session.stream.get_ref().len();
+        assert!(session.send(b"again").is_err());
+        assert_eq!(session.stream.get_ref().len(),size);
     }
     #[test] fn tcp_roundtrip() {
         use std::net::{TcpListener,TcpStream};

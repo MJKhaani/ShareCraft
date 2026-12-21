@@ -57,13 +57,18 @@ pub fn default_path() -> io::Result<PathBuf> {
     Ok(root.join("identity.scid"))
 }
 pub fn save_new(path: &Path, key: &SigningKey, password: &[u8]) -> io::Result<()> {
+    save_new_with_slot(path,key,password).map(|_|())
+}
+/// Return the slot derived from the exact newly published encrypted snapshot.
+pub fn save_new_with_slot(path:&Path,key:&SigningKey,password:&[u8])->io::Result<String>{
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)?;
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    file.write_all(&seal(key, password)?)?;
+    let encrypted=seal(key,password)?;
+    file.write_all(&encrypted)?;
     file.as_file().sync_all()?;
     file.persist_noclobber(path).map_err(|e| e.error)?;
-    Ok(())
+    Ok(slot_for(&encrypted))
 }
 fn read_identity(path: &Path) -> io::Result<Vec<u8>> {
     let metadata = fs::symlink_metadata(path)?;
@@ -76,14 +81,30 @@ fn read_identity(path: &Path) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 pub fn load(path: &Path, password: &[u8]) -> io::Result<SigningKey> {
-    open(&read_identity(path)?,password)
+    load_with_slot(path,password).map(|(key,_)|key)
+}
+/// Read once so the key and credential slot cannot refer to different files.
+pub fn load_with_slot(path:&Path,password:&[u8])->io::Result<(SigningKey,String)>{
+    let bytes=read_identity(path)?;
+    Ok((open(&bytes,password)?,slot_for(&bytes)))
 }
 /// Nonsecret, unique keychain slot based on the random salt in this encrypted file.
 /// A different identity file cannot accidentally reuse an earlier credential.
 pub fn credential_slot(path:&Path)->io::Result<String>{
     let bytes=read_identity(path)?;
+    Ok(slot_for(&bytes))
+}
+fn slot_for(bytes:&[u8])->String{
     let salt=bytes[8..24].iter().map(|b|format!("{b:02x}")).collect::<String>();
-    Ok(format!("https://sharecraft.local/identity/{salt}"))
+    format!("https://sharecraft.local/identity/{salt}")
+}
+/// Validate the exact encrypted snapshot and running identity before storing an unlock secret.
+pub fn verify_unlock_credential(path:&Path,slot:&str,expected_peer:&str,password:&[u8])->io::Result<()>{
+    if !(12..=1024).contains(&password.len()){return Err(err("invalid unlock credential length"));}
+    let bytes=read_identity(path)?;
+    if slot_for(&bytes)!=slot{return Err(err("identity credential slot changed"));}
+    if crate::public_id(&open(&bytes,password)?)!=expected_peer{return Err(err("identity changed"));}
+    Ok(())
 }
 #[cfg(test)]
 mod tests {
@@ -108,6 +129,17 @@ mod tests {
         assert_eq!(credential_slot(&a).unwrap(),credential_slot(&a).unwrap());
         assert_ne!(credential_slot(&a).unwrap(),credential_slot(&b).unwrap());
         assert!(credential_slot(&dir.path().join("absent")).is_err());
+    }
+    #[test]
+    fn unlock_enrollment_is_bound_to_identity_and_passphrase(){
+        let dir=tempfile::tempdir().unwrap();let path=dir.path().join("identity");
+        let key=crate::identity();let pass=b"test passphrase long enough";
+        save_new(&path,&key,pass).unwrap();
+        let slot=credential_slot(&path).unwrap();let peer=crate::public_id(&key);
+        assert!(verify_unlock_credential(&path,&slot,&peer,pass).is_ok());
+        assert!(verify_unlock_credential(&path,&slot,&peer,b"wrong passphrase").is_err());
+        assert!(verify_unlock_credential(&path,&slot,"other",pass).is_err());
+        assert!(verify_unlock_credential(&path,"different slot",&peer,pass).is_err());
     }
     #[test]
     fn save_does_not_replace_existing_identity() {

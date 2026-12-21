@@ -63,3 +63,6 @@ An optional saved_endpoints map in schema-v1 settings is bounded by the remember
 
 ### Remote startup privacy
 The user may explicitly persist a preference to connect to the configured signaling server after identity unlock. Older settings and fresh installations default to no startup connection. Remote must be enabled and valid; TLS validation and private-CA fingerprint verification are not bypassed. The server can observe an authenticated device's presence when connected. Disconnect is session-scoped; disable the saved startup preference to opt out across restarts. No invitation acceptance or payload transfer is authorized by this preference.
+
+
+Encrypted sessions bound both reassembled bytes and authenticated record count, reject malformed encoded key lengths before decoding, zeroize intermediate plaintext buffers, and poison the session after replay/authentication errors, excessive fragmentation or nonce exhaustion. Native identity credential enrollment verifies the encrypted snapshot and running identity before keychain storage; keychain unlock rejects a changed slot. No plaintext credential fallback. These controls do not constitute an independent security audit.

@@ -48,6 +48,31 @@ fn contents(kind:Kind,exe:&Path)->io::Result<(Vec<u8>,u32)>{
     };
     Ok((text.into_bytes(),mode))
 }
+fn expected_at(kind:Kind,exe:&Path,path:&Path)->io::Result<(Vec<u8>,u32)>{
+    let (mut bytes,mode)=contents(kind,exe)?;
+    if kind==Kind::Kde&&path.parent().and_then(Path::file_name).is_some_and(|n|n=="ServiceMenus"){
+        let text=String::from_utf8(bytes).map_err(|_|invalid("invalid service menu"))?;
+        bytes=text.replacen("Type=Service\n","Type=Service\nServiceTypes=KonqPopupMenu/Plugin\n",1).into_bytes();
+    }
+    Ok((bytes,mode))
+}
+fn kde_paths(data:&Path,version:Option<&str>)->[PathBuf;2]{
+    let modern=data.join("kio/servicemenus").join(SERVICE);
+    let legacy=data.join("kservices5/ServiceMenus").join(SERVICE);
+    if version==Some("5"){[legacy,modern]}else{[modern,legacy]}
+}
+fn inspect_kde(exe:&Path,paths:&[PathBuf;2])->io::Result<State>{
+    let selected=inspect_at(Kind::Kde,exe,&paths[0])?;
+    let alternate=inspect_at(Kind::Kde,exe,&paths[1])?;
+    if selected==State::Conflict||alternate==State::Conflict{return Ok(State::Conflict);}
+    if alternate!=State::Disabled{return Ok(State::Repair);}
+    Ok(selected)
+}
+fn apply_kde(change:Change,exe:&Path,paths:&[PathBuf;2])->io::Result<()>{
+    if inspect_kde(exe,paths)?==State::Conflict{return Err(io::Error::new(io::ErrorKind::AlreadyExists,"unmanaged Dolphin menu"));}
+    apply_at(Kind::Kde,change,exe,&paths[0])?;
+    apply_at(Kind::Kde,Change::Disable,exe,&paths[1])
+}
 fn owned(bytes:&[u8])->bool{
     bytes.split(|b|*b==b'\n').any(|line|line==MARKER.as_bytes()||line==SCRIPT_MARKER.as_bytes())
 }
@@ -55,7 +80,7 @@ fn inspect_at(kind:Kind,exe:&Path,path:&Path)->io::Result<State>{
     let Some(bytes)=read_entry(path)?else{return Ok(State::Disabled);};
     if !owned(&bytes){return Ok(State::Conflict);}
     if kind==Kind::Login&&desktop_hidden(&bytes)?{return Ok(State::XdgSuppressed);}
-    let (expected,mode)=contents(kind,exe)?;
+    let (expected,mode)=expected_at(kind,exe,path)?;
     let actual=fs::metadata(path)?.permissions().mode()&0o777;
     Ok(if bytes==expected&&actual==mode{State::Enabled}else{State::Repair})
 }
@@ -65,7 +90,7 @@ fn apply_at(kind:Kind,change:Change,exe:&Path,path:&Path)->io::Result<()>{
     if old.as_ref().is_some_and(|b|!owned(b)){return Err(io::Error::new(io::ErrorKind::AlreadyExists,"unmanaged integration entry"));}
     match change{
         Change::Disable=>{if old.is_some(){fs::remove_file(path)?;}Ok(())}
-        Change::Enable=>{let (bytes,mode)=contents(kind,exe)?;publish(path,&bytes,mode,old.is_some())}
+        Change::Enable=>{let (bytes,mode)=expected_at(kind,exe,path)?;publish(path,&bytes,mode,old.is_some())}
     }
 }
 // XDG autostart has precedence: user file, then the first matching
@@ -88,7 +113,7 @@ fn system_login(user:&Path,dirs:&[PathBuf])->io::Result<Option<Vec<u8>>>{
 // ambiguous or malformed managed file is not safe to repair automatically.
 fn desktop_hidden(bytes:&[u8])->io::Result<bool>{
     let text=std::str::from_utf8(bytes).map_err(|_|invalid("autostart entry is not UTF-8"))?;
-    let mut primary=false;let mut found=false;let mut hidden=None;
+    let mut primary=false;let mut found=false;let mut hidden=None;let mut gnome_enabled=None;
     for line in text.lines().map(str::trim){
         if line.starts_with('['){
             primary=line=="[Desktop Entry]";
@@ -101,12 +126,15 @@ fn desktop_hidden(bytes:&[u8])->io::Result<bool>{
                 if key.trim()=="Hidden"{
                     if hidden.is_some(){return Err(invalid("duplicate Hidden key"));}
                     hidden=Some(match value.trim(){"true"=>true,"false"=>false,_=>return Err(invalid("invalid Hidden key"))});
+                }else if key.trim()=="X-GNOME-Autostart-enabled"{
+                    if gnome_enabled.is_some(){return Err(invalid("duplicate GNOME autostart key"));}
+                    gnome_enabled=Some(match value.trim(){"true"=>true,"false"=>false,_=>return Err(invalid("invalid GNOME autostart key"))});
                 }
             }
         }
     }
     if !found{return Err(invalid("missing Desktop Entry group"));}
-    Ok(hidden.unwrap_or(false))
+    Ok(hidden.unwrap_or(false)||gnome_enabled==Some(false))
 }
 fn login_mask()->Vec<u8>{format!("[Desktop Entry]\nType=Application\nName=ShareCraft\nHidden=true\n{MARKER}\n").into_bytes()}
 fn inspect_login(exe:&Path,user:&Path,dirs:&[PathBuf])->io::Result<State>{
@@ -186,12 +214,14 @@ fn apply_launcher(change:Change,exe:&Path,user:&Path,system:State)->io::Result<(
     apply_at(Kind::Launcher,change,exe,user)
 }
 pub fn inspect(kind:Kind,exe:&Path)->io::Result<State>{
+    if kind==Kind::Kde{return inspect_kde(exe,&kde_paths(&root("XDG_DATA_HOME",".local/share")?,std::env::var("KDE_SESSION_VERSION").ok().as_deref()));}
     let path=entry_path(kind)?;
     if kind==Kind::Login{inspect_login(exe,&path,&config_dirs(std::env::var_os("XDG_CONFIG_DIRS").as_deref()))}
     else if kind==Kind::Launcher{inspect_launcher(exe,&path,package_launcher(exe)?)}
     else{inspect_at(kind,exe,&path)}
 }
 pub fn apply(kind:Kind,change:Change,exe:&Path)->io::Result<()>{
+    if kind==Kind::Kde{return apply_kde(change,exe,&kde_paths(&root("XDG_DATA_HOME",".local/share")?,std::env::var("KDE_SESSION_VERSION").ok().as_deref()));}
     let path=entry_path(kind)?;
     if kind==Kind::Login{apply_login(change,exe,&path,&config_dirs(std::env::var_os("XDG_CONFIG_DIRS").as_deref()))}
     else if kind==Kind::Launcher{apply_launcher(change,exe,&path,package_launcher(exe)?)}
@@ -274,6 +304,33 @@ mod tests{
         assert!(apply_login(Change::Enable,&exe,&user,&dirs).is_err());
         assert!(apply_login(Change::Disable,&exe,&user,&dirs).is_err());
         assert_eq!(fs::read(&user).unwrap(),b"[Desktop Entry]\nHidden=true\n");
+    }
+    #[test]fn kde_menu_migrates_without_duplicates_or_overwriting_conflicts(){
+        let dir=tempfile::tempdir().unwrap();
+        let exe=dir.path().join("sharecraft-desktop");
+        let old=kde_paths(dir.path(),Some("5"));let new=kde_paths(dir.path(),Some("6"));
+        apply_kde(Change::Enable,&exe,&old).unwrap();
+        assert_eq!(inspect_kde(&exe,&old).unwrap(),State::Enabled);
+        assert!(fs::read_to_string(&old[0]).unwrap().contains("ServiceTypes=KonqPopupMenu/Plugin"));
+        assert_eq!(inspect_kde(&exe,&new).unwrap(),State::Repair);
+        apply_kde(Change::Enable,&exe,&new).unwrap();
+        assert!(!old[0].exists());assert_eq!(inspect_kde(&exe,&new).unwrap(),State::Enabled);
+        fs::write(&old[0],b"unmanaged").unwrap();
+        assert_eq!(inspect_kde(&exe,&new).unwrap(),State::Conflict);
+        assert!(apply_kde(Change::Disable,&exe,&new).is_err());
+        assert_eq!(fs::read(&old[0]).unwrap(),b"unmanaged");
+    }
+    #[test]fn gnome_login_opt_out_is_respected(){
+        let dir=tempfile::tempdir().unwrap();
+        let user=dir.path().join("autostart").join(DESKTOP);
+        let exe=dir.path().join("sharecraft-desktop");
+        let bytes=format!("[Desktop Entry]\nType=Application\nX-GNOME-Autostart-enabled=false\n{MARKER}\n");
+        publish(&user,bytes.as_bytes(),0o644,false).unwrap();
+        assert_eq!(inspect_login(&exe,&user,&[]).unwrap(),State::XdgSuppressed);
+        apply_login(Change::Disable,&exe,&user,&[]).unwrap();
+        assert_eq!(fs::read(&user).unwrap(),bytes.as_bytes());
+        apply_login(Change::Enable,&exe,&user,&[]).unwrap();
+        assert_eq!(inspect_login(&exe,&user,&[]).unwrap(),State::Enabled);
     }
     #[test]fn xdg_configuration_order_and_hidden_scope(){
         use std::ffi::OsStr;

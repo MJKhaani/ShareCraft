@@ -44,6 +44,8 @@ pub fn platform_note()->&'static str{
     #[cfg(target_os="macos")]{"Finder registration is supplied by ShareCraft.app. Login Items requires a code-signed app on macOS 13 or later. The signed distribution can provide a native Share Extension; availability depends on installation and system settings."}
     #[cfg(not(any(target_os="linux",target_os="freebsd",target_os="macos",windows)))]{"Native registration unavailable on this target."}
 }
+#[cfg(target_os="macos")]
+pub fn open_login_settings()->bool{mac::open_login_settings()}
 fn invalid(message:&str)->io::Error{io::Error::new(io::ErrorKind::InvalidData,message)}
 fn executable()->io::Result<PathBuf>{
     let path=std::env::current_exe()?;
@@ -94,6 +96,21 @@ fn apply(kind:Kind,change:Change,exe:&Path)->io::Result<()>{
     #[cfg(target_os="macos")]{mac::apply(kind,change,exe)}
     #[cfg(not(any(target_os="linux",target_os="freebsd",target_os="macos",windows)))]{let _=(change,exe);Err(invalid("integration unavailable"))}
 }
+// Re-read the real OS artifact rather than reporting a successful write
+// as successful registration. A removed duplicate can reveal a package
+// launcher or an unmanaged system entry, neither is ours to remove.
+fn verify_change(kind:Kind,change:Change,state:State)->bool{
+    match change{
+        Change::Enable=>state==State::Enabled,
+        Change::Disable=>matches!(state,State::Disabled|State::XdgSuppressed)
+            ||(kind==Kind::Launcher&&matches!(state,State::PackageManaged|State::Conflict)),
+    }
+}
+fn apply_verified(kind:Kind,change:Change,exe:&Path)->io::Result<()>{
+    apply(kind,change,exe)?;
+    if verify_change(kind,change,inspect(kind,exe)){Ok(())}
+    else{Err(io::Error::other("registration did not reach the requested state"))}
+}
 fn status(exe:&Path)->Vec<Row>{kinds().iter().copied().map(|kind|Row{kind,state:inspect(kind,exe)}).collect()}
 struct Report{rows:Vec<Row>,message:Option<String>}
 pub struct Controller{pub rows:Vec<Row>,pending:Option<mpsc::Receiver<Report>>,pub message:String}
@@ -109,7 +126,7 @@ impl Controller{
         match thread::Builder::new().name("system-integration".into()).spawn(move||{
             let report=match executable(){
                 Ok(exe)=>{
-                    let message=change.map(|(kind,action)|match apply(kind,action,&exe){
+                    let message=change.map(|(kind,action)|match apply_verified(kind,action,&exe){
                         Ok(())=>format!("{}: registration updated.",kind.label()),
                         Err(e)=>format!("{}: registration failed ({:?}). Check permissions or conflicting entries.",kind.label(),e.kind()),
                     });
@@ -143,6 +160,19 @@ pub fn cli(args:&[OsString])->io::Result<()>{
     if args.len()!=2{return Err(invalid("usage: --integration status | enable KIND | disable KIND"));}
     let change=match args[0].to_str(){Some("enable")=>Change::Enable,Some("disable")=>Change::Disable,_=>return Err(invalid("unknown integration action"))};
     let kind=args[1].to_str().and_then(Kind::parse).ok_or_else(||invalid("unknown integration kind"))?;
-    apply(kind,change,&exe)?;
+    apply_verified(kind,change,&exe)?;
     println!("{}: {}",kind.id(),inspect(kind,&exe).label());Ok(())
+}
+
+#[cfg(test)]
+mod verification_tests{
+    use super::*;
+    #[test]fn registration_requires_observed_state(){
+        assert!(verify_change(Kind::Login,Change::Enable,State::Enabled));
+        assert!(!verify_change(Kind::Login,Change::Enable,State::Repair));
+        assert!(!verify_change(Kind::Login,Change::Enable,State::ApprovalRequired));
+        assert!(verify_change(Kind::Login,Change::Disable,State::XdgSuppressed));
+        assert!(verify_change(Kind::Launcher,Change::Disable,State::PackageManaged));
+        assert!(!verify_change(Kind::Login,Change::Disable,State::Unavailable));
+    }
 }
