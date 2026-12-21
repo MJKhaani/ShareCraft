@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [features]
+layout-tests = ["gpui/test-support"]
 remote-connectivity = ["sharecraft/signaling-tls", "sharecraft/webrtc-engine"]
 
 [dependencies]

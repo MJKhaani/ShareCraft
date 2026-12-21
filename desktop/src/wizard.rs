@@ -3,10 +3,15 @@ use super::*;
 
 impl Launch {
     fn profile(&self, s: &Settings, c: Colors, window: &Window, cx: &mut Context<Self>) -> Div {
-        let mut themes = div().flex().gap_2();
+        let mut themes = widgets::segments(c);
         for (label, dark) in [("Light", false), ("Midnight", true)] {
-            themes = themes.child(tab(
-                format!("setup-theme-{label}"),
+            themes = themes.child(widgets::segment(
+                if dark {
+                    "setup-midnight"
+                } else {
+                    "setup-light"
+                },
+                if dark { Icon::Moon } else { Icon::Sun },
                 label,
                 c,
                 s.dark_theme == dark,
@@ -140,8 +145,8 @@ impl Launch {
                 div()
                     .flex()
                     .justify_center()
-                    .py_4()
-                    .child(Icon::Receive.draw(c.focus, 112.)),
+                    .py_1()
+                    .child(Art::Download.draw(174.)),
             )
             .child(
                 div()
@@ -381,7 +386,7 @@ impl Launch {
         if self.step.previous().is_some() {
             actions = actions.child(button(
                 "setup-back",
-                "Back",
+                "←  Back",
                 c,
                 false,
                 cx.listener(|this, _, _, cx| {
@@ -425,7 +430,7 @@ impl Launch {
         } else {
             actions = actions.child(div().flex_1()).child(button(
                 "setup-next",
-                "Continue",
+                "Continue  →",
                 c,
                 true,
                 cx.listener(|this, _, _, cx| {
@@ -440,6 +445,13 @@ impl Launch {
 impl Render for Launch {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(view) = &self.desktop {
+            if self.last_step.take().is_some()
+                && window.viewport_size().width <= px(800.)
+                && !window.is_fullscreen()
+                && !window.is_maximized()
+            {
+                window.on_next_frame(|window, _| window.resize(size(px(1060.), px(720.))));
+            }
             return div().size_full().child(view.clone()).into_any_element();
         }
         let c = Colors::new(self.settings.as_ref().is_some_and(|s| s.dark_theme));
@@ -470,10 +482,15 @@ impl Render for Launch {
             (SetupStep::Identity, IdentityMode::Temporary) => "Temporary identity",
             _ => self.step.label(),
         };
-        let mut body = panel(c)
+        let mut body = div()
+            .debug_selector(|| "setup-frame".into())
+            .flex()
+            .flex_col()
             .w_full()
-            .max_w(px(654.))
-            .p_5()
+            .max_w(px(780.))
+            .min_h(window.viewport_size().height)
+            .px_6()
+            .py_4()
             .gap_4()
             .flex_none()
             .child(
@@ -494,14 +511,16 @@ impl Render for Launch {
                 SetupStep::Privacy => self.preferences(s, c, cx),
                 SetupStep::Identity => self.identity_form(c, window, cx),
             };
-            body = body
-                .child(
-                    div()
-                        .text_2xl()
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .child(label),
-                )
-                .child(content);
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .px_5()
+                    .py_2()
+                    .child(widgets::page_heading(label))
+                    .child(content),
+            );
         }
         if !self.initial_paths.is_empty() {
             body = body.child(
@@ -533,23 +552,21 @@ impl Render for Launch {
             body = body.child(subtitle(self.notice.clone(), c));
         }
         if self.settings.is_some() {
-            body = body.child(self.actions(c, cx));
+            body = body.child(div().flex_1()).child(self.actions(c, cx));
         }
         div()
             .id(("wizard", self.step.index()))
             .size_full()
             .overflow_y_scroll()
-            .bg(rgb(c.bg))
+            .bg(rgb(c.panel))
             .text_color(rgb(c.text))
             .child(
                 div()
                     .id("setup-drop-zone")
-                    .min_h_full()
+                    .w_full()
                     .flex()
                     .flex_col()
                     .items_center()
-                    .justify_center()
-                    .p_4()
                     .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(rgb(c.raised)))
                     .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                         this.stage_launch(paths.paths().to_vec(), window, cx);

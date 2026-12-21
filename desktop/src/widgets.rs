@@ -17,6 +17,8 @@ pub fn logo() -> impl IntoElement {
 
 #[derive(Clone, Copy)]
 pub enum Icon {
+    Sun,
+    Moon,
     Monitor,
     Phone,
     Edit,
@@ -39,6 +41,10 @@ pub enum Icon {
 impl Icon {
     fn path(self) -> &'static str {
         match self {
+            Self::Sun => {
+                "M16 12A4 4 0 1 1 8 12A4 4 0 1 1 16 12ZM12 1V4M12 20V23M1 12H4M20 12H23M4 4L6 6M18 18L20 20M4 20L6 18M18 6L20 4"
+            }
+            Self::Moon => "M21 14A9.5 9.5 0 1 1 10 3A8.5 8.5 0 0 0 21 14Z",
             Self::Check => "M4 12L10 18L20 6",
             Self::Document => "M5 3H14L19 8V21H5ZM14 3V8H19M8 12H16M8 16H14",
             Self::Receive => {
@@ -89,6 +95,8 @@ impl Icon {
             Self::Folder => "folder.svg",
             Self::Key => "key.svg",
             Self::Bell => "bell.svg",
+            Self::Sun => "sun.svg",
+            Self::Moon => "moon.svg",
             Self::Check => "check.svg",
             Self::Document => "document.svg",
             Self::Receive => "receive.svg",
@@ -104,7 +112,9 @@ impl Icon {
 
 // GPUI caches the monochrome mask at the requested pixel size. Tint is applied at paint.
 pub struct Icons;
-const ICONS: [Icon; 18] = [
+const ICONS: [Icon; 20] = [
+    Icon::Sun,
+    Icon::Moon,
     Icon::Check,
     Icon::Document,
     Icon::Receive,
@@ -147,20 +157,97 @@ pub fn button(
     primary: bool,
     click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
+    let id = id.into();
+    div().flex().items_center().child(
+        div()
+            .id(id.clone())
+            .debug_selector(|| format!("btn-{id}"))
+            .flex()
+            .items_center()
+            .justify_center()
+            .px_3()
+            .py(px(6.))
+            .rounded_md()
+            .cursor_pointer()
+            .border_1()
+            .border_color(rgb(if primary { c.accent } else { c.border }))
+            .bg(rgb(if primary { c.accent } else { c.panel }))
+            .text_color(rgb(if primary { c.on_accent } else { c.text }))
+            .text_sm()
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .hover(move |d| {
+                d.border_color(rgb(c.focus))
+                    .bg(rgb(if primary { c.focus } else { c.raised }))
+                    .text_color(rgb(if primary { c.panel } else { c.text }))
+            })
+            .child(label.into())
+            .on_click(click),
+    )
+}
+pub fn segment(
+    id: &'static str,
+    icon: Icon,
+    label: impl Into<SharedString>,
+    c: Colors,
+    active: bool,
+    click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let ink = if active { c.focus } else { c.text };
     div()
-        .id(id.into())
-        .px_3()
+        .id(id)
+        .flex()
+        .flex_1()
+        .justify_center()
+        .items_center()
+        .gap_2()
         .py_2()
-        .rounded_md()
+        .px_3()
         .cursor_pointer()
-        .border_1()
-        .border_color(rgb(if primary { c.accent } else { c.border }))
-        .bg(rgb(if primary { c.accent } else { c.panel }))
-        .text_color(rgb(if primary { c.on_accent } else { c.text }))
-        .text_sm()
-        .hover(move |d| d.border_color(rgb(c.focus)))
+        .rounded_md()
+        .bg(rgb(if active { c.raised } else { c.panel }))
+        .text_color(rgb(ink))
+        .hover(move |d| d.bg(rgb(c.raised)))
+        .child(icon.draw(ink, 18.))
         .child(label.into())
         .on_click(click)
+}
+pub fn segments(c: Colors) -> Div {
+    div()
+        .flex()
+        .rounded_md()
+        .border_1()
+        .border_color(rgb(c.border))
+        .bg(rgb(c.panel))
+        .p(px(2.))
+}
+pub fn page_heading(label: &'static str) -> Div {
+    div()
+        .text_size(px(29.))
+        .font_weight(gpui::FontWeight::BOLD)
+        .child(label)
+}
+pub fn status_dot(c: Colors) -> Div {
+    div()
+        .size(px(8.))
+        .rounded_full()
+        .flex_none()
+        .bg(rgb(c.online))
+}
+pub fn empty(
+    art: crate::artwork::Art,
+    label: &'static str,
+    detail: &'static str,
+    c: Colors,
+) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap_2()
+        .py_10()
+        .child(art.draw(108.))
+        .child(title(label))
+        .child(subtitle(detail, c))
 }
 pub fn tab(
     id: impl Into<SharedString>,
@@ -175,7 +262,12 @@ pub fn tab(
         .py_2()
         .cursor_pointer()
         .border_b_2()
-        .border_color(rgb(if active { c.focus } else { c.border }))
+        .border_color(rgb(if active { c.focus } else { c.bg }))
+        .font_weight(if active {
+            gpui::FontWeight::SEMIBOLD
+        } else {
+            gpui::FontWeight::NORMAL
+        })
         .text_color(rgb(if active { c.focus } else { c.text }))
         .hover(move |d| d.bg(rgb(c.raised)))
         .child(label.into())
@@ -471,7 +563,8 @@ pub fn checkbox(
 
 pub fn initials(name: &str, style: u8, side: f32, c: Colors) -> Div {
     let initials = name
-        .split_whitespace()
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|part| !part.is_empty())
         .filter_map(|s| s.chars().next())
         .take(2)
         .collect::<String>()
@@ -492,11 +585,4 @@ pub fn initials(name: &str, style: u8, side: f32, c: Colors) -> Div {
         } else {
             initials
         })
-}
-pub fn hardware(kind: &str) -> Icon {
-    match kind.to_ascii_lowercase().as_str() {
-        "android" | "ios" | "iphone" | "phone" => Icon::Phone,
-        "windows" | "desktop" | "macos" | "pc" => Icon::Monitor,
-        _ => Icon::Laptop,
-    }
 }

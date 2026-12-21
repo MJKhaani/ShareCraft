@@ -63,6 +63,8 @@ impl TransferFilter{
 struct Peer{key:String,name:String,address:SocketAddr,kind:String,manual:bool}
 mod theme;
 mod widgets;
+mod artwork;
+use artwork::Art;
 mod incoming;
 mod photo;
 use theme::Colors;
@@ -89,6 +91,8 @@ struct Desktop{
     history_view:history_view::View,
     unlock_credential_busy:bool,unlock_credential_confirm:bool,unlock_enroll:bool,
     unlock_password:Zeroizing<Vec<u8>>,unlock_focus:FocusHandle,
+    #[cfg(target_os="macos")]
+    show_inbox:bool,
     #[cfg(target_os="macos")]
     share_inbox:share_inbox::Controller,
     direct_draft:Editor,direct_focus:FocusHandle,label_draft:Editor,label_focus:FocusHandle,
@@ -148,7 +152,7 @@ impl Desktop{
             }
             controller
         };
-        Self{photo:photo::preview(&rt.settings),remote_enabled,remote_startup,remote_relay_only,remote_advertise,remote_query,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]turn_secret:None,#[cfg(feature="remote-connectivity")]turn_keychain_busy:false,#[cfg(feature="remote-connectivity")]turn_url:Editor::default(),#[cfg(feature="remote-connectivity")]turn_user:Editor::default(),#[cfg(feature="remote-connectivity")]turn_password:Zeroizing::new(Vec::with_capacity(1024)),#[cfg(feature="remote-connectivity")]turn_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_controller,#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_text:Editor::default(),#[cfg(feature="remote-connectivity")]remote_text_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,text_mode:false,search:Editor::default(),search_focus:cx.focus_handle(),show_direct:false,settings_section:SettingsSection::Profile,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,ime:Default::default(),integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default(),review:Default::default(),review_focus:cx.focus_handle(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),history_view:Default::default(),unlock_credential_busy:false,unlock_credential_confirm:false,unlock_enroll:false,unlock_password:Zeroizing::new(Vec::with_capacity(1024)),unlock_focus:cx.focus_handle(),#[cfg(target_os="macos")]share_inbox:Default::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
+        Self{photo:photo::preview(&rt.settings),remote_enabled,remote_startup,remote_relay_only,remote_advertise,remote_query,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]turn_secret:None,#[cfg(feature="remote-connectivity")]turn_keychain_busy:false,#[cfg(feature="remote-connectivity")]turn_url:Editor::default(),#[cfg(feature="remote-connectivity")]turn_user:Editor::default(),#[cfg(feature="remote-connectivity")]turn_password:Zeroizing::new(Vec::with_capacity(1024)),#[cfg(feature="remote-connectivity")]turn_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_controller,#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_text:Editor::default(),#[cfg(feature="remote-connectivity")]remote_text_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,text_mode:false,search:Editor::default(),search_focus:cx.focus_handle(),show_direct:false,settings_section:SettingsSection::Profile,peers:Vec::new(),selected:None,scan:None,notice:String::new(),opening_picker:false,auto_scan,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,ime:Default::default(),integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default(),review:Default::default(),review_focus:cx.focus_handle(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),history_view:Default::default(),unlock_credential_busy:false,unlock_credential_confirm:false,unlock_enroll:false,unlock_password:Zeroizing::new(Vec::with_capacity(1024)),unlock_focus:cx.focus_handle(),#[cfg(target_os="macos")]show_inbox:false,#[cfg(target_os="macos")]share_inbox:Default::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
     }
     fn tick(&mut self){
         self.rt.reap_failed_receiver();
@@ -205,7 +209,7 @@ impl Desktop{
         let key=self.rt.key.clone();
         let(tx,rx)=mpsc::sync_channel(1);
         match thread::Builder::new().name("desktop-discovery".into()).spawn(move||{let _=tx.send(discovery::scan(&key,Duration::from_secs(5)));}){
-            Ok(_)=>{self.scan=Some(rx);self.notice="Searching local IPv4 interfaces…".into();}
+            Ok(_)=>{self.scan=Some(rx);}
             Err(e)=>self.notice=format!("Discovery worker failed: {}",e.kind()),
         }
     }
@@ -219,7 +223,7 @@ impl Desktop{
                         self.peers.push(Peer{key:p.packet.public_key,name:p.packet.device_info.name,kind:p.packet.device_info.kind,address:p.address,manual:false});
                     }
                 }
-                self.notice=format!("{} device(s). Discovery is not identity verification.",self.peers.len());self.scan=None;diagnostics::record(Event::DiscoveryFinished);
+                self.scan=None;diagnostics::record(Event::DiscoveryFinished);
             }
             Ok(Err(e))=>{self.peers.retain(|p|p.manual);self.notice=format!("Discovery failed: {e}");self.scan=None;diagnostics::record(Event::DiscoveryFailed);}
             Err(mpsc::TryRecvError::Disconnected)=>{self.notice="Discovery worker exited".into();self.scan=None;}
@@ -728,6 +732,7 @@ impl Desktop{
                     if this.ime.drag_owner==Some(which){this.ime.drag_owner=None;}
                 }));
         }else{
+            if which==14{field=field.flex().items_center().gap_2().child(Icon::Search.draw(c.muted,17.));}
             field=field.child(editor.display(focused,input.placeholder)).on_click(move|_,window,_|window.focus(&focus));
         }
         input.wrap(field.on_key_down(cx.listener(move|this,event:&KeyDownEvent,_,cx|{
@@ -918,25 +923,29 @@ impl Desktop{
         }
         card
     }
-    fn profile_avatar(&self,c:Colors)->Div{
-        if let Some(photo)=&self.photo{return div().size(px(44.)).rounded_full().overflow_hidden().child(gpui::img(photo.clone()).size_full());}
+    fn profile_avatar(&self,c:Colors,side:f32)->Div{
+        if let Some(photo)=&self.photo{return div().size(px(side)).rounded_full().overflow_hidden().child(gpui::img(photo.clone()).size_full());}
         let style=self.rt.settings.avatar_style;
         if style==0{return device_avatar(&self.rt.manager.public_id(),c);}
-        widgets::initials(&self.rt.settings.device_name,style,44.,c)
+        widgets::initials(&self.rt.settings.device_name,style,side,c)
     }
     fn clear_recipient(&mut self){
         self.selected=None;self.text_mode=false;self.label_draft.clear();self.notice="Recipient cleared. Staged files and queued jobs are unchanged.".into();
     }
     fn devices(&self,c:Colors,window:&Window,cx:&mut Context<Self>)->Div{
-        let mut list=div().flex().flex_col().gap_3()
-            .child(title("Nearby devices"))
-            .child(div().flex().items_center().gap_2().child(Icon::Search.draw(c.muted,18.))
+        let header=div().flex().flex_wrap().items_center().gap_2().child(widgets::page_heading("Nearby devices")).child(div().flex_1())
+            .child(button("scan",if self.scan.is_some(){"Scanning…"}else{"Refresh"},c,false,cx.listener(|this,_,_,cx|{this.refresh();cx.notify();})))
+            .child(button("toggle-direct",if self.show_direct{"Close"}else{"+  Add device"},c,false,cx.listener(|this,_,_,cx|{this.show_direct=!this.show_direct;cx.notify();})));
+        #[cfg(target_os="macos")]
+        let header=header.child(button("toggle-inbox",if self.show_inbox{"Hide inbox"}else{"Share inbox"},c,false,cx.listener(|this,_,_,cx|{
+            this.show_inbox=!this.show_inbox;
+            if this.show_inbox&&!this.share_inbox.busy(){let _=this.share_inbox.refresh();}
+            cx.notify();
+        })));
+        let mut list=div().debug_selector(||"device-list".into()).flex().flex_col().gap_3()
+            .child(div().flex().items_center().gap_2()
                 .child(div().flex_1().min_w_0().child(self.field(14,c,window,cx)))
-                .when(!self.search.is_empty(),|d|d.child(button("clear-search","Clear",c,false,cx.listener(|this,_,_,cx|{this.search.clear();cx.notify();})))))
-            .child(div().flex().flex_wrap().gap_2()
-                .child(button("scan",if self.scan.is_some(){"Scanning…"}else{"Refresh"},c,true,cx.listener(|this,_,_,cx|{this.refresh();cx.notify();})))
-                .child(button("toggle-direct",if self.show_direct{"Hide direct connection"}else{"Add device"},c,false,cx.listener(|this,_,_,cx|{this.show_direct=!this.show_direct;cx.notify();})))
-            );
+                .when(!self.search.is_empty(),|d|d.child(button("clear-search","Clear",c,false,cx.listener(|this,_,_,cx|{this.search.clear();cx.notify();})))));
         if self.show_direct{list=list.child(panel(c).child("Direct connection")
                 .child(button("manual","Paste address + key",c,false,cx.listener(|this,_,_,cx|{this.paste_peer(cx);cx.notify();})))
             .child(subtitle("Enter a numeric IP:PORT and public key, including brackets for IPv6. Adding an endpoint does not connect.",c))
@@ -955,7 +964,7 @@ impl Desktop{
             }
             list=list.child(saved);
         }
-        if self.peers.is_empty(){list=list.child(panel(c).child("No nearby devices").child(subtitle("Enable LAN visibility on the other device, then refresh.",c)));}
+        if self.peers.is_empty(){list=list.child(widgets::empty(Art::Laptop,"No nearby devices","Check LAN visibility and refresh.",c));}
         let query=self.search.text().trim().to_lowercase();
         let mut found=false;
         for p in &self.peers{
@@ -965,9 +974,9 @@ impl Desktop{
             if !query.is_empty()&&![&label,&p.name,&p.kind,&p.address.to_string()].iter().any(|value|value.to_lowercase().contains(&query)){continue;}
             found=true;
             let drop_key=key.clone();
-            list=list.child(div().id(SharedString::from(format!("peer-drop-{}",p.key))).rounded_lg().border_1().border_color(rgb(if selected{c.focus}else{c.border})).bg(rgb(if selected{c.raised}else{c.panel})).p_3().drag_over::<ExternalPaths>(move|style,_,_,_|style.bg(rgb(c.raised)).border_color(rgb(c.focus))).flex().items_center().justify_between().gap_2()
-                .child(widgets::hardware(&p.kind).draw(c.focus,34.))
-                .child(div().flex_1().min_w_0().flex().flex_col().gap_1().child(label).child(subtitle(format!("{} · {}",p.address,p.kind.chars().filter(|ch|!ch.is_control()).take(30).collect::<String>()),c)))
+            list=list.child(div().id(SharedString::from(format!("peer-drop-{}",p.key))).rounded_lg().border_1().border_color(rgb(if selected{c.focus}else{c.border})).bg(rgb(if selected{c.raised}else{c.panel})).px_3().py_1().drag_over::<ExternalPaths>(move|style,_,_,_|style.bg(rgb(c.raised)).border_color(rgb(c.focus))).flex().items_center().justify_between().gap_2()
+                .child(Art::device(&p.kind).draw(68.))
+                .child(div().flex_1().min_w_0().flex().flex_col().gap_1().child(div().flex().items_center().gap_2().font_weight(gpui::FontWeight::SEMIBOLD).when(!p.manual,|d|d.child(widgets::status_dot(c))).child(label)).child(subtitle(format!("{} · {}",p.kind.chars().filter(|ch|!ch.is_control()).take(30).collect::<String>(),p.address.ip()),c)))
                 .when(selected,|row|row.child(Icon::Check.draw(c.focus,20.))).cursor_pointer().hover(move|style|style.border_color(rgb(c.focus)))
                 .on_click(cx.listener(move|this,_,_,cx|{if this.selected.as_ref()==Some(&key){this.clear_recipient();}else{this.select_peer_key(key.clone());}cx.notify();}))
                 .on_drop(cx.listener(move|this,paths:&ExternalPaths,_,cx|{this.stage_for_peer(&drop_key,paths.paths().to_vec());cx.notify();})));
@@ -976,14 +985,13 @@ impl Desktop{
         if self.selected.is_some()&&self.selected_peer().is_none(){
             list=list.child(button("clear-missing","Clear unavailable recipient",c,false,cx.listener(|this,_,_,cx|{this.clear_recipient();cx.notify();})));
         }
-        let mut compose=div().flex().flex_col().gap_3().min_w_0();
+        let mut compose=panel(c).debug_selector(||"composer".into()).gap_3().min_w_0();
         if let Some(peer)=self.selected_peer(){
             let key=peer.key.clone();
-            let mut selected=panel(c).child(div().flex().items_center().gap_2().child(device_avatar(&peer.key,c))
+            let mut selected=div().flex().flex_col().gap_1().child(div().flex().items_center().gap_2().font_weight(gpui::FontWeight::SEMIBOLD)
                 .child(div().flex_1().min_w_0().child(format!("Send to {}",peer.name.chars().filter(|ch|!ch.is_control()).take(36).collect::<String>())))
                 .child(button("clear-recipient","Clear",c,false,cx.listener(|this,_,_,cx|{this.clear_recipient();cx.notify();}))))
-                .child(subtitle(format!("{} · {}",peer.address,peer.key),c))
-                .child(subtitle("Check the recipient. Nearby names can be imitated.",c));
+                .child(subtitle(format!("{} · Check the recipient key",peer.address),c)).child(subtitle(peer.key.clone(),c));
             if self.rt.settings.trusted_devices.contains_key(&peer.key){
                 selected=selected.child(self.field(4,c,window,cx))
                     .child(button("rename-remembered","Save remembered label",c,false,cx.listener(|this,_,_,cx|{this.update_selected_label();cx.notify();})))
@@ -996,23 +1004,22 @@ impl Desktop{
                 })));
             }
             compose=compose.child(selected);
-        }
-        let has_recipient=self.selected_peer().is_some();
-        let text_mode=self.text_mode&&has_recipient;
-        if has_recipient{
+        }else{compose=compose.child(title("Send files"));}
+
+        let text_mode=self.text_mode;
+        {
             let files=if self.pending_files.is_empty(){"Files".to_owned()}else{format!("Files ({})",self.pending_files.len())};
-            compose=compose.child(div().flex().gap_2()
-                .child(tab("compose-files",files,c,!text_mode,cx.listener(|this,_,_,cx|{this.text_mode=false;this.ime.cancel();cx.notify();})))
-                .child(tab("compose-text","Text",c,text_mode,cx.listener(|this,_,_,cx|{this.text_mode=true;cx.notify();}))));
+            compose=compose.child(widgets::segments(c)
+                .child(widgets::segment("compose-files",Icon::Document,files,c,!text_mode,cx.listener(|this,_,_,cx|{this.text_mode=false;this.ime.cancel();cx.notify();})))
+                .child(widgets::segment("compose-text",Icon::Edit,"Text",c,text_mode,cx.listener(|this,_,_,cx|{this.text_mode=true;cx.notify();}))));
         }
         if !text_mode{
-        compose=compose.child(panel(c).child("Files and folders")
-            .child(div().id("external-file-drop").p_5().rounded_lg().border_1().border_color(rgb(c.focus))
-                .bg(rgb(c.raised)).drag_over::<ExternalPaths>(move|style,_,_,_|style.border_color(rgb(c.text)).bg(rgb(c.panel))).flex().flex_col().gap_2().items_center().child(Icon::Folder.draw(c.focus,48.)).child("Drop files or folders here")
-                .child(subtitle("Review your selection before sending.",c))
+        compose=compose.child(div().flex().flex_col().gap_2()
+            .child(div().id("external-file-drop").p_3().rounded_lg().border_1().border_color(rgb(c.focus))
+                .bg(rgb(c.raised)).drag_over::<ExternalPaths>(move|style,_,_,_|style.border_color(rgb(c.text)).bg(rgb(c.panel))).flex().flex_col().gap_2().items_center().child(Art::Upload.draw(108.)).child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Drop files or folders here"))
                 .on_drop(cx.listener(|this,paths:&ExternalPaths,_,cx|{this.stage_files(paths.paths().to_vec());cx.notify();})))
-            .child(div().flex().flex_wrap().gap_2()
-                .child(button("files","Choose files",c,false,cx.listener(|this,_,_,cx|{this.choose_files(false,cx);cx.notify();})))
+            .child(div().flex().flex_wrap().justify_center().gap_2()
+                .child(button("files","Browse files",c,false,cx.listener(|this,_,_,cx|{this.choose_files(false,cx);cx.notify();})))
                 .child(button("folders","Choose folders",c,false,cx.listener(|this,_,_,cx|{this.choose_files(true,cx);cx.notify();})))));
         if !self.pending_files.is_empty(){
             let recipient=self.selected_peer().map(|p|format!("{} · {}",p.name.chars().filter(|ch|!ch.is_control()).take(80).collect::<String>(),p.address)).unwrap_or_else(||"No recipient selected".into());
@@ -1040,7 +1047,7 @@ impl Desktop{
                 let mut full=path.to_string_lossy().chars().map(|ch|if ch.is_control(){'�'}else{ch}).take(321).collect::<String>();
                 if full.chars().count()>320{full.pop();full.push('…');}
                 review=review.child(div().flex().items_center().justify_between().gap_2()
-                    .child(Icon::Document.draw(c.focus,22.)).child(div().flex_1().min_w_0().flex().flex_col().gap_1().child(name).child(subtitle(full,c)))
+                    .child(Art::file(&name).draw(42.)).child(div().flex_1().min_w_0().flex().flex_col().gap_1().child(name).child(subtitle(full,c)))
                     .child(button(format!("remove-staged-{index}"),"Remove",c,false,cx.listener(move|this,_,_,cx|{
                         this.pending_files.remove(&selected);this.preflight.invalidate();this.notice="Selection updated; review before sending.".into();cx.notify();
                     }))));
@@ -1071,7 +1078,7 @@ impl Desktop{
                 .child(button("clear-staged","Clear selection",c,false,cx.listener(|this,_,_,cx|{this.pending_files.clear();this.preflight.invalidate();this.notice="Selection cleared.".into();cx.notify();})))));
         }
         }else{
-            compose=compose.child(panel(c).child("Message")
+            compose=compose.child(div().flex().flex_col().gap_2().child("Message")
                 .child(self.field(0,c,window,cx)).child(subtitle(format!("{} / 65536 bytes · Arrow keys, Shift to select, Ctrl/Cmd+A/C/X/V/Z",self.draft.len()),c))
                 .child(div().flex().flex_wrap().gap_2()
                     .child(button("send-draft","Send message now",c,true,cx.listener(|this,_,_,cx|{this.send_draft();cx.notify();})))
@@ -1080,12 +1087,13 @@ impl Desktop{
                     .child(button("clipboard","Send clipboard text",c,false,cx.listener(|this,_,_,cx|{this.send_clipboard(cx);cx.notify();})))));
         }
         #[cfg(target_os="macos")]
-        {compose=compose.child(self.share_inbox_panel(c,cx));}
+        if self.show_inbox{compose=compose.child(self.share_inbox_panel(c,cx));}
         #[cfg(feature="remote-connectivity")]
         {list=list.child(self.remote_devices(c,window,cx));}
-        if window.bounds().size.width>=px(950.){
+        let panes=if window.viewport_size().width>=px(950.){
             div().flex().items_start().gap_4().child(list.w(gpui::relative(0.42)).flex_none()).child(compose.flex_1())
-        }else{list.child(compose)}
+        }else{list.child(compose)};
+        div().flex().flex_col().gap_4().child(header).child(panes)
     }
     fn offer_review(&self,id:u64,files:&[sharecraft::transfer::FileInfo],c:Colors,cx:&mut Context<Self>)->Div{
         const PAGE:usize=5;
@@ -1098,7 +1106,7 @@ impl Desktop{
             // Quoted debug display also escapes nonprinting directional controls.
             // The exact validated wire name remains unchanged.
             review=review.child(div().flex().items_center().gap_2()
-                .child(Icon::Document.draw(c.focus,20.)).child(div().flex_1().min_w_0().child(format!("{:?}",file.filename)))
+                .child(Art::file(&file.filename).draw(38.)).child(div().flex_1().min_w_0().child(format!("{:?}",file.filename)))
                 .child(subtitle(rates::bytes(file.size),c)));
         }
         if pages>1{
@@ -1128,7 +1136,7 @@ impl Desktop{
             Phase::Failed=>"Failed",Phase::Declined=>"Declined",Phase::Connecting=>"Connecting",Phase::Transferring=>"Transferring",
         };
         let mut card=panel(c).child(div().flex().gap_2().items_center()
-            .child((if s.outgoing{Icon::Upload}else{Icon::Download}).draw(c.focus,20.))
+            .child((if s.outgoing{Art::Upload}else{Art::Download}).draw(48.))
             .child(div().flex_1().min_w_0().child(format!("#{id} · {direction}")))
             .child(subtitle(phase,c)));
         if !s.description.is_empty()&&s.phase!=Phase::Verify&&!(s.verified&&s.description.starts_with("Compare verification")){card=card.child(subtitle(s.description,c));}
@@ -1210,7 +1218,13 @@ impl Desktop{
         for entry in self.send_queue.entries(){
             let id=entry.id;
             let label=if entry.recipient.label.is_empty(){"Selected peer"}else{entry.recipient.label.as_str()};
+            let art=match &entry.payload{
+                send_queue::Payload::Files(paths) if paths.len()==1=>Art::file(&paths[0].to_string_lossy()),
+                send_queue::Payload::Files(_)=>Art::Upload,
+                send_queue::Payload::Text(_)=>Art::Document,
+            };
             section=section.child(div().flex().items_center().justify_between().gap_2()
+                .child(art.draw(40.))
                 .child(div().flex_1().min_w_0().flex().flex_col().gap_1()
                     .child(format!("#{id} · {}",entry.payload.summary()))
                     .child(subtitle(format!("To {label} · {}",entry.recipient.address),c)))
@@ -1222,12 +1236,14 @@ impl Desktop{
         section.child(subtitle("Queue exists only in this session. Pause does not pause active transfers. Quit discards waiting jobs.",c))
     }
     fn transfers(&self,c:Colors,cx:&mut Context<Self>)->Div{
-        let mut body=div().flex().flex_col().gap_3().child(title("Transfers"));
+        let mut body=div().flex().flex_col().gap_3().child(widgets::page_heading("Transfers"));
         let mut jobs=self.rt.manager.snapshots();
-        let mut filters=div().flex().flex_wrap().gap_2();
+        let mut filters=div().flex().flex_wrap().border_b_1().border_color(rgb(c.border));
         for filter in [TransferFilter::All,TransferFilter::Pending,TransferFilter::Active,TransferFilter::Queued,TransferFilter::Finished]{
             let count=jobs.iter().filter(|s|filter.matches(s.phase)).count()+if matches!(filter,TransferFilter::All|TransferFilter::Queued){self.send_queue.len()}else{0};
-            filters=filters.child(tab(format!("transfer-filter-{}",filter.label()),format!("{} ({count})",filter.label()),c,self.transfer_filter==filter,cx.listener(move|this,_,_,cx|{this.transfer_filter=filter;cx.notify();})));
+            if count==0&&self.transfer_filter!=filter&&filter==TransferFilter::Pending{continue;}
+            let label=if count==0||filter==TransferFilter::All{filter.label().to_owned()}else{format!("{} ({count})",filter.label())};
+            filters=filters.child(tab(format!("transfer-filter-{}",filter.label()),label,c,self.transfer_filter==filter,cx.listener(move|this,_,_,cx|{this.transfer_filter=filter;cx.notify();})));
         }
         body=body.child(filters);
         if !self.send_queue.is_empty()||jobs.iter().any(|s|!s.phase.terminal()){
@@ -1237,7 +1253,7 @@ impl Desktop{
         jobs.sort_by_key(|s|(if matches!(s.phase,Phase::Verify|Phase::AwaitingApproval){0}else if !s.phase.terminal(){1}else{2},std::cmp::Reverse(s.id)));
         let show_queue=matches!(self.transfer_filter,TransferFilter::All|TransferFilter::Queued);
         if jobs.iter().any(|job|!job.phase.terminal()){body=body.child(title("In progress"));}
-        if jobs.is_empty()&&(!show_queue||self.send_queue.is_empty()){body=body.child(panel(c).child("No transfers in this view."));}
+        if jobs.is_empty()&&(!show_queue||self.send_queue.is_empty()){body=body.child(widgets::empty(Art::Upload,"No transfers here","Send files from Devices or wait for a request.",c));}
         let mut terminal=Vec::new();
         for job in jobs{
             if job.phase.terminal(){terminal.push(job);}else{body=body.child(self.job_card(job,c,cx));}
@@ -1249,7 +1265,7 @@ impl Desktop{
     }
     fn history(&self,c:Colors,cx:&mut Context<Self>)->Div{
         use history_view::{Direction,Outcome};
-        let mut body=div().flex().flex_col().gap_2().child(title("History")).child(subtitle("Redacted local history; no names, text, keys or file paths.",c));
+        let mut body=div().flex().flex_col().gap_2().child(widgets::page_heading("History")).child(subtitle("Redacted local history; no names, text, keys or file paths.",c));
         match &self.rt.history{
             Some(h)=>{
                 let mut directions=div().flex().flex_wrap().gap_2();
@@ -1284,7 +1300,7 @@ impl Desktop{
                             })))));
                 }
                 body=body.child(subtitle(format!("{} matching records",entries.len()),c));
-                if entries.is_empty(){body=body.child(panel(c).child("No matching retained transfers."));}
+                if entries.is_empty(){body=body.child(widgets::empty(Art::Archive,"No matching transfers","Try another filter.",c));}
                 for e in &entries[range]{
                     body=body.child(panel(c).child(format!("{} · {}",if e.outgoing{"Sent"}else{"Received"},e.outcome)).child(subtitle(format!("{} / {} bytes · {}",e.done,e.total,history_view::timestamp(e.timestamp)),c)));
                 }
@@ -1295,7 +1311,7 @@ impl Desktop{
                         .child(button("history-next","Next",c,false,cx.listener(move|this,_,_,cx|{this.history_view.page=(page+1).min(pages-1);cx.notify();}))));
                 }
             }
-            None=>body=body.child(panel(c).child("History is disabled for this session.").child(subtitle("Enable it in Settings and restart.",c))),
+            None=>body=body.child(widgets::empty(Art::Archive,"History is off","Enable history in Settings and restart ShareCraft.",c).child(button("history-settings","Open settings",c,false,cx.listener(|this,_,_,cx|{this.page=Page::Settings;this.settings_section=SettingsSection::Profile;cx.notify();})))),
         }
         body
     }
@@ -1428,8 +1444,8 @@ impl Desktop{
     }
     fn settings(&self,c:Colors,window:&Window,cx:&mut Context<Self>)->Div{
         let s=&self.rt.settings;
-        let mut body=div().flex().flex_col().gap_3().child(title("Settings"));
-        let mut tabs=div().flex().flex_wrap().gap_2();
+        let mut body=div().flex().flex_col().gap_3().child(widgets::page_heading("Settings"));
+        let mut tabs=div().flex().flex_wrap().border_b_1().border_color(rgb(c.border));
         for section in [SettingsSection::Profile,SettingsSection::Transfers,SettingsSection::Network,SettingsSection::System,SettingsSection::About]{
             tabs=tabs.child(tab(format!("setting-section-{}",section.label()),section.label(),c,self.settings_section==section,cx.listener(move|this,_,_,cx|{
                 this.settings_section=section;this.ime.cancel();this.clear_unlock_enrollment();this.unlock_credential_confirm=false;cx.notify();
@@ -1454,27 +1470,20 @@ impl Desktop{
                 }))));
         }
         if self.settings_section==SettingsSection::Profile{
-            body=body.child(panel(c).child("Your device")
-                .child(div().flex().items_center().gap_2().child(self.profile_avatar(c))
-                    .child(div().flex().flex_col().gap_1().child(s.device_name.clone()).child(subtitle("Local profile picture",c))))
-                .child(div().flex().gap_2().flex_wrap().child(button("avatar-photo","Change photo",c,false,cx.listener(|this,_,_,cx|{this.choose_photo(cx);cx.notify();})))
-                .child(button("avatar-cycle","Use initials",c,false,cx.listener(|this,_,_,cx|{
-                    let mut next=this.rt.settings.clone();next.avatar_style=next.avatar_style%6+1;let _=next.set_avatar_pixels(None);this.save(next);this.photo=photo::preview(&this.rt.settings);cx.notify();
-                }))).child(button("avatar-reset","Use generated icon",c,false,cx.listener(|this,_,_,cx|{
-                    let mut next=this.rt.settings.clone();next.avatar_style=0;let _=next.set_avatar_pixels(None);this.save(next);this.photo=photo::preview(&this.rt.settings);cx.notify();
-                }))))
-                .child(subtitle("Device name",c)).child(self.field(1,c,window,cx))
-                .child(button("save-profile","Save device name",c,true,cx.listener(|this,_,_,cx|{
-                    let mut next=this.rt.settings.clone();next.device_name=this.name_draft.text().trim().to_owned();this.save(next);cx.notify();
-                })))
-                .child(button("reset-profile","Reset name",c,false,cx.listener(|this,_,_,cx|{this.name_draft=Editor::new(this.rt.settings.device_name.clone());cx.notify();}))));
-            let mut themes=div().flex().items_center().gap_2().child("Theme");
-            for (name,midnight) in [("Light",false),("Midnight",true)]{
-                themes=themes.child(tab(format!("theme-{name}"),name,c,s.dark_theme==midnight,cx.listener(move|this,_,_,cx|{
-                    let mut next=this.rt.settings.clone();next.dark_theme=midnight;this.save(next);cx.notify();
-                })));
-            }
-            body=body.child(panel(c).child("Appearance").child(themes));
+            let profile=panel(c).debug_selector(||"profile-card".into()).flex_row().flex_wrap().items_center().gap_4()
+                .child(self.profile_avatar(c,88.))
+                .child(div().flex().flex_col().gap_2()
+                    .child(button("avatar-photo","Change photo",c,false,cx.listener(|this,_,_,cx|{this.choose_photo(cx);cx.notify();})))
+                    .child(div().flex().gap_1()
+                    .child(button("avatar-cycle","Initials",c,false,cx.listener(|this,_,_,cx|{
+                        let mut next=this.rt.settings.clone();next.avatar_style=next.avatar_style%6+1;let _=next.set_avatar_pixels(None);this.save(next);this.photo=photo::preview(&this.rt.settings);cx.notify();
+                    }))).child(button("avatar-reset","Pattern",c,false,cx.listener(|this,_,_,cx|{
+                        let mut next=this.rt.settings.clone();next.avatar_style=0;let _=next.set_avatar_pixels(None);this.save(next);this.photo=photo::preview(&this.rt.settings);cx.notify();
+                    })))))
+                .child(div().flex_1().min_w(px(242.)).flex().flex_col().gap_1()
+                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Device name")).child(self.field(1,c,window,cx))
+                    .child(subtitle("Shown to nearby devices.",c)));
+            body=body.child(title("Your device")).child(profile);
         }
         if self.settings_section==SettingsSection::Network{
             body=body.child(panel(c).child("Local discovery")
@@ -1509,11 +1518,10 @@ impl Desktop{
                 .child(subtitle("Dropping files only stages them. A device-targeted drop locks the recipient until explicitly changed.",c)));
         }
         if self.settings_section==SettingsSection::Profile{
-            body=body            .child(panel(c).child("Privacy")
-                .child(switch("history-setting","Retain history on next launch",c,s.retain_history,cx.listener(|this,_,_,cx|{let mut s=this.rt.settings.clone();s.retain_history=!s.retain_history;this.save(s);cx.notify();}))))
-            .child({
-                let mut credential=panel(c).child(heading(Icon::Key,"Identity unlock credential",c))
-                    .child(subtitle(if self.rt.persistent_identity{"Encrypted identity stays intact when the saved OS credential is removed."}else{"Temporary identity; no persistent unlock credential."},c));
+            body=body.child(title("Identity & security")).child({
+                let mut credential=panel(c)
+                    .child(heading(Icon::Key,if self.rt.persistent_identity{"Saved identity"}else{"Temporary identity"},c))
+                    .child(subtitle(if self.rt.persistent_identity{"Encrypted on this device."}else{"This identity changes after restart."},c));
                 if self.unlock_credential_busy{credential=credential.child(subtitle("Keychain operation in progress…",c));}
                 else if self.rt.unlock_credential_slot.is_some(){
                     if self.unlock_credential_confirm{
@@ -1529,13 +1537,25 @@ impl Desktop{
                                 .child(button("save-unlock","Verify and save",c,true,cx.listener(|this,_,_,cx|{this.enroll_unlock_credential(cx);cx.notify();}))));
                     }else{
                         credential=credential.child(div().flex().flex_wrap().gap_2()
-                            .child(button("enroll-unlock","Save or replace unlock credential",c,false,cx.listener(|this,_,_,cx|{this.unlock_enroll=true;cx.notify();})))
-                            .child(button("check-unlock","Check saved credential",c,false,cx.listener(|this,_,_,cx|{this.check_unlock_credential(cx);cx.notify();})))
-                            .child(button("remove-unlock-credential","Remove saved unlock credential",c,false,cx.listener(|this,_,_,cx|{this.unlock_credential_confirm=true;cx.notify();}))));
+                            .child(button("enroll-unlock","Save in keychain",c,false,cx.listener(|this,_,_,cx|{this.unlock_enroll=true;cx.notify();})))
+                            .child(button("check-unlock","Check credential",c,false,cx.listener(|this,_,_,cx|{this.check_unlock_credential(cx);cx.notify();})))
+                            .child(button("remove-unlock-credential","Remove credential",c,false,cx.listener(|this,_,_,cx|{this.unlock_credential_confirm=true;cx.notify();}))));
                     }
                 }
-                credential
+                credential.child(switch("history-setting","Keep history after restart",c,s.retain_history,cx.listener(|this,_,_,cx|{let mut next=this.rt.settings.clone();next.retain_history=!next.retain_history;this.save(next);cx.notify();})))
             });
+            let mut themes=widgets::segments(c);
+            for (name,midnight) in [("Light",false),("Midnight",true)]{
+                themes=themes.child(widgets::segment(if midnight{"theme-midnight"}else{"theme-light"},if midnight{Icon::Moon}else{Icon::Sun},name,c,s.dark_theme==midnight,cx.listener(move|this,_,_,cx|{
+                    let mut next=this.rt.settings.clone();next.dark_theme=midnight;this.save(next);cx.notify();
+                })));
+            }
+            body=body.child(title("Appearance")).child(panel(c).flex_row().flex_wrap().items_center().justify_between().child("Theme").child(themes.w(px(320.))))
+                .child(div().flex().justify_end().gap_2()
+                    .when(self.name_draft.text()!=s.device_name,|row|row.child(button("reset-profile","Reset name",c,false,cx.listener(|this,_,_,cx|{this.name_draft=Editor::new(this.rt.settings.device_name.clone());cx.notify();}))))
+                    .child(button("save-profile","Save changes",c,true,cx.listener(|this,_,_,cx|{
+                        let mut next=this.rt.settings.clone();next.device_name=this.name_draft.text().trim().to_owned();this.save(next);cx.notify();
+                    }))));
         }
         if self.settings_section==SettingsSection::System{
             body=body            .child(self.system_integration(c,cx));
@@ -1737,29 +1757,26 @@ impl Render for Desktop{
             if page==Page::Settings{nav=nav.child(div().flex_1());}
             let count=if page==Page::Transfers{active+self.send_queue.len()}else{0};
             nav=nav.child(widgets::navigation(page.label(),icon,c,self.page==page,count,cx.listener(move|this,_,_,cx|{
-                this.page=page;this.clear_unlock_enrollment();this.unlock_credential_confirm=false;cx.notify();
+                this.page=page;this.notice.clear();this.clear_unlock_enrollment();this.unlock_credential_confirm=false;cx.notify();
             })));
         }
-        nav=nav.child(div().flex().items_center().gap_2().pt_3().border_t_1().border_color(rgb(c.border))
-            .child(self.profile_avatar(c)).child(div().flex_1().min_w_0().flex().flex_col()
-                .child(self.rt.settings.device_name.clone()).child(subtitle(self.rt.discovery_status.clone(),c))));
+        nav=nav.child(div().debug_selector(||"profile-footer".into()).flex().items_center().gap_2().pt_3().border_t_1().border_color(rgb(c.border))
+            .child(self.profile_avatar(c,44.)).child(div().flex_1().min_w_0().flex().flex_col()
+                .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(self.rt.settings.device_name.clone())).child(div().flex().items_center().gap_1().when(self.rt.settings.discoverable&&self.rt.receiver_running(),|d|d.child(widgets::status_dot(c))).child(subtitle(self.rt.discovery_status.clone(),c)))));
         let content=match self.page{
             Page::Devices=>self.devices(c,window,cx),Page::Transfers=>self.transfers(c,cx),Page::History=>self.history(c,cx),
             Page::Settings=>self.settings(c,window,cx),
         };
-        if self.page!=Page::Devices&&self.rt.settings.drop_on_other_pages{
-            nav=nav.child(div().id("page-drop-zone").rounded_md().border_1().border_color(rgb(c.border)).p_3()
-                .drag_over::<ExternalPaths>(move|style,_,_,_|style.bg(rgb(c.raised)).border_color(rgb(c.focus)))
-                .child(subtitle("Drop files for review",c))
-                .on_drop(cx.listener(|this,paths:&ExternalPaths,_,cx|{if this.stage_files(paths.paths().to_vec()){this.page=Page::Devices;}cx.notify();})));
-        }
+        let nav=nav.id("page-drop-zone").when(self.page!=Page::Devices&&self.rt.settings.drop_on_other_pages,|rail|rail
+            .drag_over::<ExternalPaths>(move|style,_,_,_|style.bg(rgb(c.raised)).border_color(rgb(c.focus)))
+            .on_drop(cx.listener(|this,paths:&ExternalPaths,_,cx|{if this.stage_files(paths.paths().to_vec()){this.page=Page::Devices;}cx.notify();})));
         div().size_full().relative().flex().bg(rgb(c.bg)).text_color(rgb(c.text)).child(nav)
             .child(div().flex_1().min_w_0().min_h_0().flex().flex_col()
-                .child(div().flex_none().p_4().border_b_1().border_color(rgb(c.border))
-                    .child(div().flex().items_center().justify_between()
-                        .child(div().flex_1().min_w_0().child(subtitle(self.notice.clone(),c)))
-                        .when(pending>0,|row|row.child(button("review-incoming",format!("Review pending ({pending})"),c,true,cx.listener(|this,_,_,cx|{this.review.reopen();this.page=Page::Transfers;this.transfer_filter=TransferFilter::Pending;cx.notify();}))))))
                 .child(div().id(("content-scroll",match self.page{Page::Settings=>100+self.settings_section as u32,Page::Transfers=>200+self.transfer_filter as u32,_=>self.page as u32})).flex_1().min_h_0().overflow_y_scroll().p_5().child(content))
+                .when(!self.notice.is_empty()||pending>0,|body|body.child(div().flex_none().px_4().py_2().flex().items_center().gap_2().border_t_1().border_color(rgb(c.border))
+                    .child(div().flex_1().min_w_0().child(subtitle(self.notice.clone(),c)))
+                    .when(pending>0,|row|row.child(button("review-incoming",format!("Review pending ({pending})"),c,true,cx.listener(|this,_,_,cx|{this.review.reopen();this.page=Page::Transfers;this.transfer_filter=TransferFilter::Pending;cx.notify();}))))
+                    .when(!self.notice.is_empty(),|row|row.child(button("dismiss-notice","Dismiss",c,false,cx.listener(|this,_,_,cx|{this.notice.clear();cx.notify();}))))))
                 .when(self.page==Page::Devices,|body|body.when_some(jobs.iter().find(|job|job.phase==Phase::Transferring&&job.total>0),|body,job|{
                     let fraction=job.done as f32/job.total as f32;
                     body.child(div().flex_none().flex().items_center().gap_3().p_3().border_t_1().border_color(rgb(c.border)).bg(rgb(c.panel))
@@ -2255,6 +2272,8 @@ impl gpui::EntityInputHandler for Launch{
     append_secret(&mut value,"a\nb");append_secret(&mut value,&"x".repeat(1024));assert_eq!(value.as_slice(),"päss".as_bytes());
 }
 mod wizard;
+#[cfg(all(test,feature="layout-tests"))]
+mod layout_tests;
 fn main(){
     let args:Vec<_>=std::env::args_os().skip(1).collect();
     #[cfg(all(unix,not(target_os="macos")))]
@@ -2303,7 +2322,7 @@ fn main(){
     app.run(move|cx:&mut App|{
 
         cx.on_window_closed(|cx|{if cx.windows().is_empty(){cx.quit();}}).detach();
-        let bounds=Bounds::centered(None,size(px(1060.),px(720.)),cx);
+        let bounds=Bounds::centered(None,size(px(768.),px(600.)),cx);
         cx.open_window(WindowOptions{window_bounds:Some(WindowBounds::Windowed(bounds)),..Default::default()},move|window,cx|{
             let policy=Rc::new(Cell::new(false));
             let close_policy=policy.clone();

@@ -1,6 +1,7 @@
 //! All application-owned surfaces derive from the persisted dark_theme choice.
 #[derive(Clone, Copy, Debug)]
 pub struct Colors {
+    pub online: u32,
     pub scrim: u32,
     pub bg: u32,
     pub panel: u32,
@@ -19,6 +20,7 @@ impl Colors {
     pub fn new(midnight: bool) -> Self {
         if midnight {
             Self {
+                online: 0x42df99,
                 scrim: 0x030814b0,
                 bg: 0x0b1120,
                 panel: 0x111c30,
@@ -31,12 +33,13 @@ impl Colors {
                 on_accent: 0xffffff,
                 focus: 0x92beff,
                 error: 0xff98a5,
-                avatars: [0x335fc4, 0x067568, 0x8146af, 0xb73b62, 0xa14f1f, 0x43618a],
+                avatars: [0x225ce0, 0x067568, 0x8146af, 0xb73b62, 0xa14f1f, 0x43618a],
             }
         } else {
             Self {
+                online: 0x0ca65a,
                 scrim: 0x16295155,
-                bg: 0xf9fbff,
+                bg: 0xffffff,
                 panel: 0xffffff,
                 rail: 0xedf3ff,
                 raised: 0xe0ebff,
@@ -47,7 +50,7 @@ impl Colors {
                 on_accent: 0xffffff,
                 focus: 0x104ace,
                 error: 0xb81d3c,
-                avatars: [0x2755bf, 0x06695e, 0x743da6, 0xae3459, 0x994416, 0x385475],
+                avatars: [0x094def, 0x06695e, 0x743da6, 0xae3459, 0x994416, 0x385475],
             }
         }
     }

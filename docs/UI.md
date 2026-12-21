@@ -39,4 +39,10 @@ The frame draws the border and focus state. The wrapper places validation text o
 
 ## Assets
 
-The original logo is embedded unchanged. The GPUI asset source generates monochrome SVG masks from the Icon paths on a 24-unit grid with rounded 1.8-unit strokes. Add each icon to the enum, path and name matches and ICONS list. Use Icon::draw with a semantic tint so GPUI can recolor the same mask across themes. Device markers use a mirrored pattern derived locally from the peer key. They are decorative and do not verify identity.
+The original logo is embedded unchanged. The GPUI asset source generates monochrome SVG masks from the Icon paths on a 24-unit grid with rounded 1.8-unit strokes. Add each icon to the enum, path and name matches and ICONS list. Use Icon::draw with a semantic tint so GPUI can recolor the same mask across themes.
+
+[Artwork](../resources/artwork) contains twelve transparent PNG illustrations. [Art](../desktop/src/artwork.rs) embeds them once per process. Both themes share these images. Device illustrations represent the advertised platform and file illustrations reflect the last extension. Neither verifies identity or file contents. Live transfers show direction folders so the UI does not need to retain filenames after review.
+
+## Layout checks
+
+Run `cargo test --manifest-path desktop/Cargo.toml --features layout-tests --bin sharecraft-desktop -- layout_tests` to exercise GPUI layout in a disposable profile. The checks cover all four setup steps at 768 × 600 and the device list, composer, sidebar and profile action at 1060 × 720. They measure element bounds with the GPUI test platform. Native font rendering and operating system window decorations vary.
