@@ -282,6 +282,16 @@ impl Desktop{
         self.report(r,"Text job started. Waiting for the recipient.");self.page=Page::Transfers;
     }
     // A drop or picker selection never starts network activity by itself.
+    fn navigate(&mut self,page:Page){
+        self.page=page;
+        self.photo_menu=false;
+        self.notice.clear();
+        self.clear_unlock_enrollment();
+        self.unlock_credential_confirm=false;
+    }
+    fn stage_window_drop(&mut self,paths:Vec<PathBuf>){
+        if self.stage_files(paths){self.navigate(Page::Devices);}
+    }
     fn stage_files(&mut self,paths:Vec<PathBuf>)->bool{
         if paths.is_empty(){return false;}
         let before=self.pending_files.len();
@@ -1534,10 +1544,6 @@ impl Desktop{
         }
         if self.settings_section==SettingsSection::Transfers{
             body=body.child(panel(c).child("File staging")
-                .child(switch("settings-page-drop","Drop zones on other pages",c,s.drop_on_other_pages,cx.listener(|this,_,_,cx|{
-                    let mut next=this.rt.settings.clone();next.drop_on_other_pages=!next.drop_on_other_pages;
-                    let result=this.rt.save_settings(next);this.report(result,"Drag-and-drop preference saved.");cx.notify();
-                })))
                 .child(subtitle(format!("Active receive directory: {}",self.rt.root.display()),c))
                 .child(subtitle("Dropping files only stages them. A device-targeted drop locks the recipient until explicitly changed.",c)));
         }
@@ -1779,31 +1785,42 @@ impl Render for Desktop{
         let overlay=self.incoming(&jobs,c,window,cx);
         let pending=jobs.iter().filter(|s|matches!(s.phase,Phase::Verify|Phase::AwaitingApproval)).count();
         let active=jobs.iter().filter(|s|!s.phase.terminal()).count();
-        let mut nav=div().w(px(208.)).flex_none().flex().flex_col().gap_2().p_3().bg(rgb(c.rail)).border_r_1().border_color(rgb(c.border))
-            .child(div().flex().items_center().gap_2().py_3().child(widgets::logo()).child(title("ShareCraft")));
+        let expanded=self.rt.settings.sidebar_expanded;
+        let mut nav=div().debug_selector(||"sidebar".into()).w(px(if expanded{208.}else{69.}))
+            .flex_none().flex().flex_col().gap_2().p_3().bg(rgb(c.rail)).border_r_1().border_color(rgb(c.border))
+            .child(widgets::sidebar_toggle(expanded,c,cx.listener(|this,_,_,cx|{
+                let mut next=this.rt.settings.clone();
+                next.sidebar_expanded=!next.sidebar_expanded;
+                if let Err(e)=this.rt.save_settings(next){this.notice=format!("Could not save sidebar preference. {e}");}
+                cx.notify();
+            })));
         for (page,icon) in [(Page::Devices,Icon::Laptop),(Page::Transfers,Icon::Transfers),(Page::History,Icon::History),(Page::Settings,Icon::Settings)]{
             if page==Page::Settings{nav=nav.child(div().flex_1());}
             let count=if page==Page::Transfers{active+self.send_queue.len()}else{0};
-            nav=nav.child(widgets::navigation(page.label(),icon,c,self.page==page,count,cx.listener(move|this,_,_,cx|{
-                this.page=page;this.photo_menu=false;this.notice.clear();this.clear_unlock_enrollment();this.unlock_credential_confirm=false;cx.notify();
+            nav=nav.child(widgets::navigation(page.label(),icon,c,self.page==page,count,expanded,cx.listener(move|this,_,_,cx|{
+                this.navigate(page);cx.notify();
             })));
         }
         let (status,online)=self.rt.sidebar_status();
         nav=nav.child(div().debug_selector(||"profile-footer".into()).flex_none().flex().items_center().gap_2().pt_3().border_t_1().border_color(rgb(c.border))
             .child(self.profile_avatar(c,44.))
-            .child(div().flex_1().min_w_0().flex().flex_col()
+            .when(expanded,|footer|footer.child(div().flex_1().min_w_0().flex().flex_col()
                 .child(div().w_full().font_weight(gpui::FontWeight::SEMIBOLD).truncate().child(self.rt.settings.device_name.clone()))
                 .child(div().flex().w_full().min_w_0().items_center().gap_1()
                     .when(online,|d|d.child(widgets::status_dot(c)))
-                    .child(subtitle(status,c).debug_selector(||"profile-status".into()).min_w_0().flex_1().truncate()))));
+                    .child(subtitle(status,c).debug_selector(||"profile-status".into()).min_w_0().flex_1().truncate())))));
         let content=match self.page{
             Page::Devices=>self.devices(c,window,cx),Page::Transfers=>self.transfers(c,cx),Page::History=>self.history(c,cx),
             Page::Settings=>self.settings(c,window,cx),
         };
-        let nav=nav.id("page-drop-zone").when(self.page!=Page::Devices&&self.rt.settings.drop_on_other_pages,|rail|rail
-            .drag_over::<ExternalPaths>(move|style,_,_,_|style.bg(rgb(c.raised)).border_color(rgb(c.focus)))
-            .on_drop(cx.listener(|this,paths:&ExternalPaths,_,cx|{if this.stage_files(paths.paths().to_vec()){this.page=Page::Devices;}cx.notify();})));
-        div().size_full().relative().flex().bg(rgb(c.bg)).text_color(rgb(c.text)).child(nav)
+        // GPUI consumes a drop on the innermost matching element first, so
+        // dropping on a device keeps its explicit recipient assignment.
+        div().id("desktop-window").size_full().relative().flex().bg(rgb(c.bg)).text_color(rgb(c.text))
+            .on_drop(cx.listener(|this,paths:&ExternalPaths,_,cx|{
+                this.stage_window_drop(paths.paths().to_vec());
+                cx.notify();
+            }))
+            .child(nav)
             .child(div().flex_1().min_w_0().min_h_0().flex().flex_col()
                 .child(div().id(("content-scroll",match self.page{Page::Settings=>100+self.settings_section as u32,Page::Transfers=>200+self.transfer_filter as u32,_=>self.page as u32})).flex_1().min_h_0().overflow_y_scroll().p_5().child(content))
                 .when(!self.notice.is_empty()||pending>0,|body|body.child(div().flex_none().px_4().py_2().flex().items_center().gap_2().border_t_1().border_color(rgb(c.border))
@@ -1895,7 +1912,7 @@ impl Launch{
         cx.activate(true);window.activate_window();
         if let Some(desktop)=&self.desktop{
             desktop.update(cx,|view,cx|{
-                view.page=Page::Devices;
+                view.navigate(Page::Devices);
                 if paths.is_empty(){view.notice="ShareCraft is already running.".into();}
                 else{view.stage_files(paths);}
                 cx.notify();

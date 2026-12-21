@@ -1,0 +1,2 @@
+// GPUI loads the window class icon from resource 1 in the process module.
+1 ICON "windows/sharecraft.ico"

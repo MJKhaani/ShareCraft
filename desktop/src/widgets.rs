@@ -40,6 +40,8 @@ pub fn logo() -> impl IntoElement {
 
 #[derive(Clone, Copy)]
 pub enum Icon {
+    ExpandSidebar,
+    CollapseSidebar,
     Sliders,
     Down,
     Up,
@@ -88,6 +90,12 @@ pub enum Icon {
 impl Icon {
     fn path(self) -> &'static str {
         match self {
+            Self::ExpandSidebar => {
+                "M4 4H20Q22 4 22 6V18Q22 20 20 20H4Q2 20 2 18V6Q2 4 4 4ZM9 4V20M14 9L17 12L14 15"
+            }
+            Self::CollapseSidebar => {
+                "M4 4H20Q22 4 22 6V18Q22 20 20 20H4Q2 20 2 18V6Q2 4 4 4ZM9 4V20M17 9L14 12L17 15"
+            }
             Self::Sliders => {
                 "M3 7H8M12 7H21M3 17H14M18 17H21M12 7A2 2 0 1 1 8 7A2 2 0 1 1 12 7M18 17A2 2 0 1 1 14 17A2 2 0 1 1 18 17"
             }
@@ -161,6 +169,8 @@ impl Icon {
     }
     fn name(self) -> &'static str {
         match self {
+            Self::ExpandSidebar => "expand-sidebar.svg",
+            Self::CollapseSidebar => "collapse-sidebar.svg",
             Self::Sliders => "sliders.svg",
             Self::Down => "down.svg",
             Self::Up => "up.svg",
@@ -209,7 +219,9 @@ impl Icon {
 
 // GPUI caches the monochrome mask at the requested pixel size. Tint is applied at paint.
 pub struct Icons;
-const ICONS: [Icon; 42] = [
+const ICONS: [Icon; 44] = [
+    Icon::ExpandSidebar,
+    Icon::CollapseSidebar,
     Icon::Sliders,
     Icon::Down,
     Icon::Up,
@@ -501,37 +513,101 @@ pub fn tab(
         .child(label.into())
         .on_click(click)
 }
+struct SidebarTip(&'static str, Colors);
+impl gpui::Render for SidebarTip {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .text_sm()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(self.1.border))
+            .bg(rgb(self.1.panel))
+            .text_color(rgb(self.1.text))
+            .child(self.0)
+    }
+}
+pub fn sidebar_toggle(
+    expanded: bool,
+    c: Colors,
+    click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let (icon, label) = if expanded {
+        (Icon::CollapseSidebar, "Collapse sidebar")
+    } else {
+        (Icon::ExpandSidebar, "Expand sidebar")
+    };
+    div()
+        .id("toggle-sidebar")
+        .debug_selector(|| "toggle-sidebar".into())
+        .size(px(44.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_md()
+        .cursor_pointer()
+        .hover(move |d| d.bg(rgb(c.raised)))
+        .tooltip(move |_, cx| cx.new(|_| SidebarTip(label, c)).into())
+        .child(icon.draw(c.text, 21.))
+        .on_click(click)
+}
 pub fn navigation(
     label: &'static str,
     icon: Icon,
     c: Colors,
     active: bool,
     count: usize,
+    expanded: bool,
     click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let ink = if active { c.focus } else { c.text };
     div()
         .id(label)
+        .debug_selector(move || label.into())
+        .flex_none()
+        .relative()
         .flex()
         .items_center()
+        .h(px(44.))
         .gap_3()
-        .p_2()
         .rounded_md()
         .cursor_pointer()
         .bg(rgb(if active { c.raised } else { c.rail }))
         .text_color(rgb(ink))
         .hover(move |d| d.bg(rgb(c.raised)))
+        .when(expanded, |d| d.px_3())
+        .when(!expanded, |d| {
+            d.justify_center()
+                .tooltip(move |_, cx| cx.new(|_| SidebarTip(label, c)).into())
+        })
         .child(icon.draw(ink, 20.))
-        .child(label)
+        .when(expanded, |d| d.child(label).child(div().flex_1()))
         .when(count > 0, |d| {
-            d.child(div().flex_1()).child(
+            d.child(
                 div()
                     .rounded_full()
-                    .px_2()
-                    .text_sm()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(expanded, |b| b.px_2().text_sm())
+                    .when(!expanded, |b| {
+                        b.absolute()
+                            .right_0()
+                            .top_0()
+                            .min_w(px(17.))
+                            .h(px(17.))
+                            .px(px(3.))
+                            .text_size(px(11.))
+                    })
                     .bg(rgb(c.accent))
                     .text_color(rgb(c.on_accent))
-                    .child(count.to_string()),
+                    .child(if !expanded && count > 99 {
+                        "99+".to_owned()
+                    } else {
+                        count.to_string()
+                    }),
             )
         })
         .on_click(click)

@@ -249,6 +249,27 @@ fn desktop_bounds() {
         cx.notify();
     });
     cx.run_until_parked();
+    let rail = cx.debug_bounds("sidebar").unwrap();
+    assert_eq!(rail.size.width, px(69.));
+    assert!(cx.debug_bounds("profile-status").is_none());
+    for page in [
+        Page::Devices,
+        Page::Transfers,
+        Page::History,
+        Page::Settings,
+    ] {
+        let icon = cx.debug_bounds(page.label()).unwrap();
+        assert!(icon.right() <= rail.right() && icon.size.width >= px(43.));
+    }
+    let toggle = cx.debug_bounds("toggle-sidebar").unwrap();
+    cx.simulate_click(toggle.center(), Default::default());
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("sidebar").unwrap().size.width, px(208.));
+    assert!(
+        Settings::load(&dir.join("settings.json"))
+            .unwrap()
+            .sidebar_expanded
+    );
     let list = cx.debug_bounds("device-list").unwrap();
     let compose = cx.debug_bounds("composer").unwrap();
     let footer = cx.debug_bounds("profile-footer").unwrap();
@@ -273,14 +294,40 @@ fn desktop_bounds() {
         "{send:?}"
     );
     for page in [Page::History, Page::Transfers, Page::Settings] {
+        let item = cx.debug_bounds(page.label()).unwrap();
+        cx.simulate_click(item.center(), Default::default());
+        cx.run_until_parked();
+        assert_eq!(footer, cx.debug_bounds("profile-footer").unwrap());
+        let path = dir.join(format!("{}.txt", page.label()));
+        std::fs::write(&path, b"window drop").unwrap();
         desktop.update(cx, |d, cx| {
-            d.page = page;
+            assert!(d.page == page);
+            let before = d.pending_files.len();
+            d.text_mode = true;
+            d.stage_window_drop(vec![path]);
+            assert!(d.page == Page::Devices && !d.text_mode);
+            assert_eq!(d.pending_files.len(), before + 1);
+            assert_eq!(d.pending_files.recipient(), Some("peer-0"));
+            assert!(d.rt.manager.snapshots().is_empty());
             cx.notify();
         });
         cx.run_until_parked();
-        assert_eq!(footer, cx.debug_bounds("profile-footer").unwrap());
     }
+    let settings = cx.debug_bounds("Settings").unwrap();
+    cx.simulate_click(settings.center(), Default::default());
+    cx.run_until_parked();
     let save = cx.debug_bounds("btn-save-profile").unwrap();
     eprintln!("Save changes {save:?}");
     assert!(save.size.width < px(200.) && save.origin.x > px(800.) && save.bottom() <= px(720.));
+    cx.simulate_click(toggle.center(), Default::default());
+    cx.run_until_parked();
+    assert_eq!(
+        cx.debug_bounds("sidebar").unwrap().size.width,
+        rail.size.width
+    );
+    assert!(
+        !Settings::load(&dir.join("settings.json"))
+            .unwrap()
+            .sidebar_expanded
+    );
 }

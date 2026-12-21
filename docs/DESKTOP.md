@@ -228,9 +228,9 @@ saved listener-affecting settings that differ from the current runtime (device
 name, bind address, visibility, download root, history). Discard saved restart
 changes restores those five settings only, leaving credentials, trusted devices
 and live preferences unchanged. A new receive directory is probed on a worker
-before saving. Theme, native notifications, tray close policy, auto-refresh and
-extra page drop-zone visibility are immediate preferences. New config fields
-have backward-compatible defaults (auto-refresh off, extra drop zones on).
+before saving. Theme, native notifications, tray close policy, auto-refresh and sidebar width
+take effect immediately. The sidebar starts collapsed and remembers the last
+choice. Use the top button to show or hide labels.
 
 External file drops highlight the staging zone or device row. A new selection
 with a selected peer, or a targeted device drop, binds the staged files to that
@@ -238,10 +238,9 @@ peer key; changing the Devices selection cannot silently retarget Send or Queue.
 Explicitly assign the new selected peer or remove the assignment in the file
 review. Generic unassigned selections still require explicit recipient/send
 review, and remote sends must match a bound peer key or remove the binding.
-Clear/removing the final item clears the assignment. Device targets, the
-general staging area, optional sidebar drop target on other pages, and the
-locked setup drop zone stage paths only; no network transfer or approval is
-automatic. Native shell drag payloads and GUI behavior need acceptance testing
+Clear/removing the final item clears the assignment. Drop files anywhere in the desktop
+window to open Devices and review the selection. Files dropped during setup
+wait for unlock. Every send requires an explicit action. Native shell drag payloads and GUI behavior need acceptance testing
 on Windows, macOS, Linux and FreeBSD desktops.
 
 Regression coverage includes bounded atomic drop assignments, old settings

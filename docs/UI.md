@@ -1,5 +1,7 @@
 # Desktop UI
 
+Use the button at the top of the icon-only sidebar to expand it. ShareCraft remembers the choice. Hover over an icon to see its label. Drop files anywhere in the main window to open **Devices** for review. Dropping directly on a device targets that recipient.
+
 Select **Settings → Profile → Appearance → Light or Midnight**. The choice saves immediately. The wizard reads the same preference. Existing dark profiles map to Midnight and existing light profiles stay light. Native file pickers, OS notifications, tray menus and window chrome follow their host OS.
 
 - **Devices** filters nearby peers by name, remembered label, address or device type. Search leaves the selected recipient intact. Click the selected row again or click × in the recipient header to remove the recipient. Switching between Files and Text keeps both drafts. A file drop returns to Files for review. Open the information button for device details or the … menu for additional file actions.

@@ -8,6 +8,13 @@ fn git(args: &[&str]) -> Option<String> {
 }
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        println!("cargo:rerun-if-changed=windows/sharecraft.rc");
+        println!("cargo:rerun-if-changed=windows/sharecraft.ico");
+        embed_resource::compile("windows/sharecraft.rc", embed_resource::NONE)
+            .manifest_required()
+            .expect("embed the ShareCraft window icon");
+    }
     println!("cargo:rerun-if-env-changed=GITHUB_SHA");
     let mut refs = vec!["HEAD".to_string(), "packed-refs".to_string()];
     if let Some(branch) = git(&["symbolic-ref", "-q", "HEAD"]) {

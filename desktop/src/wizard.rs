@@ -653,19 +653,10 @@ impl Render for Launch {
             .overflow_y_scroll()
             .bg(rgb(c.panel))
             .text_color(rgb(c.text))
-            .child(
-                div()
-                    .id("setup-drop-zone")
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(rgb(c.raised)))
-                    .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                        this.stage_launch(paths.paths().to_vec(), window, cx);
-                    }))
-                    .child(body),
-            )
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.stage_launch(paths.paths().to_vec(), window, cx);
+            }))
+            .child(div().w_full().flex().flex_col().items_center().child(body))
             .into_any_element()
     }
 }

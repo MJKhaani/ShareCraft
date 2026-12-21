@@ -1,4 +1,5 @@
 import plistlib
+import sys
 from pathlib import Path
 import tarfile
 import tempfile
@@ -9,6 +10,31 @@ import xml.etree.ElementTree as ET
 from package_desktop import package, TARGETS
 
 class PackageTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "win32", "Windows executable resources")
+    def test_window_icon(self):
+        # Match GPUI's LoadImageW call on the actual executable, before packaging.
+        from ctypes import WinDLL, c_void_p, c_uint, c_int, c_wchar_p, get_last_error
+        binary = Path(__file__).resolve().parents[1] / "desktop/target/release/sharecraft-desktop.exe"
+        if not binary.exists():
+            self.skipTest("Build the Windows release executable first")
+        kernel = WinDLL("kernel32", use_last_error=True)
+        user = WinDLL("user32", use_last_error=True)
+        kernel.LoadLibraryExW.argtypes = [c_wchar_p, c_void_p, c_uint]
+        kernel.LoadLibraryExW.restype = c_void_p
+        kernel.FreeLibrary.argtypes = [c_void_p]
+        user.LoadImageW.argtypes = [c_void_p, c_void_p, c_uint, c_int, c_int, c_uint]
+        user.LoadImageW.restype = c_void_p
+        user.DestroyIcon.argtypes = [c_void_p]
+        module = kernel.LoadLibraryExW(str(binary), None, 0x02)  # LOAD_LIBRARY_AS_DATAFILE
+        self.assertTrue(module, get_last_error())
+        try:
+            for side in (16, 20, 24, 32, 48, 64, 96, 256):
+                icon = user.LoadImageW(module, 1, 1, side, side, 0)  # resource 1, IMAGE_ICON
+                self.assertTrue(icon, (side, get_last_error()))
+                user.DestroyIcon(icon)
+        finally:
+            kernel.FreeLibrary(module)
+
     def test_native_mac_zip_signs_and_verifies_before_publish(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
