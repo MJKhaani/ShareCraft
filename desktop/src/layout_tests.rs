@@ -23,7 +23,10 @@ fn desktop_bounds() {
             .args(["--exact", "layout_tests::desktop_bounds", "--nocapture"])
             .env("SHARECRAFT_LAYOUT_CHILD", dir.path())
             .env("SHARECRAFT_CONFIG_DIR", dir.path())
-            .env("SHARECRAFT_IDENTITY", dir.path().join("sample.identity"))
+            .env_remove("SHARECRAFT_IDENTITY")
+            .env("XDG_CONFIG_HOME", dir.path())
+            .env("HOME", dir.path())
+            .env("APPDATA", dir.path())
             .status()
             .unwrap();
         assert!(status.success());
@@ -85,10 +88,11 @@ fn desktop_bounds() {
     s.save(&dir.join("settings.json")).unwrap();
     let key = identity();
     let path = identity_store::default_path().unwrap();
+    assert!(path.starts_with(&dir));
     let slot = identity_store::save_new_with_slot(&path, &key, b"layout test identity").unwrap();
     // A missing item falls back once. Rendering again must not loop.
     view.update(cx, |v, cx| {
-        v.settings = Some(s);
+        v.settings = Some(s.clone());
         v.mode = IdentityMode::Existing;
         v.last_step = None;
         cx.notify();
@@ -98,6 +102,89 @@ fn desktop_bounds() {
         assert!(v.checked_keychain && !v.busy() && v.desktop.is_none());
         assert!(v.notice.contains("No saved keychain"));
     });
+    // Exercise the real native field, not a direct assignment to the password.
+    let original = std::fs::read(&path).unwrap();
+    let recovery = cx.debug_bounds("btn-new-identity").unwrap();
+    cx.simulate_click(recovery.center(), Default::default());
+    cx.run_until_parked();
+    view.update(cx, |v, _| {
+        assert!(v.replacement && v.mode == IdentityMode::Create)
+    });
+    cx.simulate_input("discardedpassphrase");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("discardedpassphrase");
+    cx.simulate_keystrokes("enter");
+    view.update(cx, |v, cx| {
+        assert!(!v.busy() && v.desktop.is_none());
+        v.back_setup();
+        assert!(
+            v.mode == IdentityMode::Existing
+                && !v.replacement
+                && v.password.is_empty()
+                && v.confirmation.is_empty()
+        );
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    cx.simulate_input("incorrectphrase");
+    cx.simulate_keystrokes("enter");
+    let deadline = Instant::now() + Duration::from_secs(45);
+    loop {
+        if view.update(cx, |v, cx| {
+            v.poll(cx);
+            !v.busy()
+        }) {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(15));
+        cx.run_until_parked();
+    }
+    cx.run_until_parked();
+    view.update(cx, |v, _| {
+        assert!(v.desktop.is_none() && v.password.is_empty());
+        assert!(v.notice.contains("original ShareCraft"), "{}", v.notice);
+        v.settings.as_mut().unwrap().listen = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+    });
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    cx.simulate_input("layout");
+    cx.simulate_keystrokes("space");
+    cx.simulate_input("test");
+    cx.simulate_keystrokes("space");
+    cx.simulate_input("identity");
+    view.update(cx, |v, _| {
+        assert!(v.password.as_slice() == b"layout test identity")
+    });
+    cx.simulate_keystrokes("enter");
+    let deadline = Instant::now() + Duration::from_secs(45);
+    loop {
+        if view.update(cx, |v, cx| {
+            v.poll(cx);
+            !v.busy()
+        }) {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(15));
+        cx.run_until_parked();
+    }
+    view.update(cx, |v, cx| {
+        assert!(v.desktop.is_some(), "{}", v.notice);
+        v.desktop.as_ref().unwrap().update(cx, |d, _| {
+            assert_eq!(
+                sharecraft::public_id(&d.rt.key),
+                sharecraft::public_id(&key)
+            );
+            d.rt.pause_receiver();
+            assert_eq!(d.rt.sidebar_status(), ("LAN paused", false));
+        });
+    });
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    s.save(&dir.join("settings.json")).unwrap();
     // Use a fresh window. GPUI retains old debug bounds on reused frames.
     let second = tempfile::tempdir().unwrap();
     let instance::Start::Primary(instance) = instance::start(second.path(), &[]).unwrap() else {
@@ -144,6 +231,9 @@ fn desktop_bounds() {
     cx.simulate_resize(size(px(1060.), px(720.)));
     cx.run_until_parked();
     desktop.update(cx, |d, cx| {
+        assert_eq!(d.rt.sidebar_status(), ("Hidden on LAN", false));
+        d.rt.simulate_discovery_failure();
+        assert_eq!(d.rt.sidebar_status(), ("Direct IP only", false));
         d.rt.settings.dark_theme = true;
         d.peers = ["windows", "macos", "android", "linux"]
             .iter()
@@ -162,6 +252,8 @@ fn desktop_bounds() {
     let list = cx.debug_bounds("device-list").unwrap();
     let compose = cx.debug_bounds("composer").unwrap();
     let footer = cx.debug_bounds("profile-footer").unwrap();
+    let status = cx.debug_bounds("profile-status").unwrap();
+    assert!(status.right() <= footer.right() && status.bottom() <= footer.bottom());
     eprintln!("list {list:?} composer {compose:?} footer {footer:?}");
     assert_eq!(list.origin.y, compose.origin.y);
     assert!(list.right() < compose.origin.x && compose.right() <= px(1060.));

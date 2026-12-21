@@ -1,5 +1,6 @@
 //! Native GPUI development preview; portable core remains separately buildable.
 mod runtime;
+mod unlock;
 mod account_photo;
 mod file_icons;
 mod launch_args;
@@ -1787,9 +1788,14 @@ impl Render for Desktop{
                 this.page=page;this.photo_menu=false;this.notice.clear();this.clear_unlock_enrollment();this.unlock_credential_confirm=false;cx.notify();
             })));
         }
-        nav=nav.child(div().debug_selector(||"profile-footer".into()).flex().items_center().gap_2().pt_3().border_t_1().border_color(rgb(c.border))
-            .child(self.profile_avatar(c,44.)).child(div().flex_1().min_w_0().flex().flex_col()
-                .child(div().font_weight(gpui::FontWeight::SEMIBOLD).truncate().child(self.rt.settings.device_name.clone())).child(div().flex().items_center().gap_1().when(self.rt.settings.discoverable&&self.rt.receiver_running(),|d|d.child(widgets::status_dot(c))).child(subtitle(if self.rt.discovery_status=="Hidden; direct IP works"{"Hidden on LAN".into()}else{self.rt.discovery_status.clone()},c).truncate()))));
+        let (status,online)=self.rt.sidebar_status();
+        nav=nav.child(div().debug_selector(||"profile-footer".into()).flex_none().flex().items_center().gap_2().pt_3().border_t_1().border_color(rgb(c.border))
+            .child(self.profile_avatar(c,44.))
+            .child(div().flex_1().min_w_0().flex().flex_col()
+                .child(div().w_full().font_weight(gpui::FontWeight::SEMIBOLD).truncate().child(self.rt.settings.device_name.clone()))
+                .child(div().flex().w_full().min_w_0().items_center().gap_1()
+                    .when(online,|d|d.child(widgets::status_dot(c)))
+                    .child(subtitle(status,c).debug_selector(||"profile-status".into()).min_w_0().flex_1().truncate()))));
         let content=match self.page{
             Page::Devices=>self.devices(c,window,cx),Page::Transfers=>self.transfers(c,cx),Page::History=>self.history(c,cx),
             Page::Settings=>self.settings(c,window,cx),
@@ -1835,7 +1841,7 @@ fn masked(value:&[u8])->String{
     let n=std::str::from_utf8(value).map(|s|s.chars().count()).unwrap_or(0);
     "•".repeat(n.min(64))
 }
-struct Ready{rt:Runtime,remember:Option<(String,Zeroizing<Vec<u8>>)>}
+struct Ready{rt:Runtime,via_keychain:bool,remember:Option<(String,Zeroizing<Vec<u8>>)>}
 struct Launch{
     settings:Option<Settings>,path:Option<PathBuf>,step:SetupStep,
     identity_path:Option<PathBuf>,mode:IdentityMode,
@@ -1844,7 +1850,7 @@ struct Launch{
     setup_photo:Option<std::sync::Arc<gpui::RenderImage>>,
     avatar_menu:bool,advanced:bool,last_step:Option<SetupStep>,
     setup_name:Editor,setup_name_focus:FocusHandle,setup_listen:Editor,setup_listen_focus:FocusHandle,
-    remember:bool,checked_keychain:bool,keychain_busy:bool,forget_confirm:bool,
+    replacement:bool,original_slot:Option<String>,remember:bool,checked_keychain:bool,keychain_busy:bool,forget_confirm:bool,
     starting:Option<mpsc::Receiver<std::io::Result<Ready>>>,
     desktop:Option<gpui::Entity<Desktop>>,
     notice:String,picking:bool,
@@ -1883,7 +1889,7 @@ impl Launch{
         let setup_name=Editor::new(settings.as_ref().map(|s|s.device_name.clone()).unwrap_or_default());
         let setup_listen=Editor::new(settings.as_ref().map(|s|s.listen.to_string()).unwrap_or_default());
         let step=if settings.as_ref().is_some_and(|s|setup_flow::receive_path(s).is_ok()){SetupStep::Identity}else{SetupStep::Profile};
-        Self{setup_photo:settings.as_ref().and_then(photo::preview),avatar_menu:false,advanced:false,last_step:None,settings,path,step,identity_path,mode,setup_name,setup_name_focus:cx.focus_handle(),setup_listen,setup_listen_focus:cx.focus_handle(),password:Zeroizing::new(Vec::with_capacity(1024)),confirmation:Zeroizing::new(Vec::with_capacity(1024)),password_focus:cx.focus_handle(),confirm_focus:cx.focus_handle(),remember:false,checked_keychain:false,keychain_busy:false,forget_confirm:false,starting:None,desktop:None,notice,picking:false,initial_paths,instance,native_events,tray:None,tray_attempted:false,tray_pixels:None,close_policy,last_status:None}
+        Self{setup_photo:settings.as_ref().and_then(photo::preview),avatar_menu:false,advanced:false,last_step:None,settings,path,step,identity_path,mode,setup_name,setup_name_focus:cx.focus_handle(),setup_listen,setup_listen_focus:cx.focus_handle(),password:Zeroizing::new(Vec::with_capacity(1024)),confirmation:Zeroizing::new(Vec::with_capacity(1024)),password_focus:cx.focus_handle(),confirm_focus:cx.focus_handle(),replacement:false,original_slot:None,remember:false,checked_keychain:false,keychain_busy:false,forget_confirm:false,starting:None,desktop:None,notice,picking:false,initial_paths,instance,native_events,tray:None,tray_attempted:false,tray_pixels:None,close_policy,last_status:None}
     }
     fn stage_launch(&mut self,paths:Vec<PathBuf>,window:&mut Window,cx:&mut Context<Self>){
         cx.activate(true);window.activate_window();
@@ -2059,8 +2065,19 @@ impl Launch{
             Err(e)=>{if self.step==SetupStep::Profile{self.advanced=true;}self.notice=format!("Cannot continue: {e}");},
         }
     }
+    fn select_replacement(&mut self,enabled:bool){
+        if self.busy()||self.step!=SetupStep::Identity||self.original_slot.is_none()||std::env::var_os("SHARECRAFT_IDENTITY").is_some(){return;}
+        self.clear_secrets();
+        self.replacement=enabled;
+        self.mode=if enabled{IdentityMode::Create}else{IdentityMode::Existing};
+        self.forget_confirm=false;
+        self.remember=false;
+        self.last_step=None;
+        self.notice.clear();
+    }
     fn back_setup(&mut self){
         if self.busy()||self.picking{return;}
+        if self.replacement{self.select_replacement(false);return;}
         if let Some(previous)=self.step.previous(){
             self.clear_secrets();self.forget_confirm=false;self.step=previous;self.notice.clear();
         }
@@ -2080,7 +2097,7 @@ impl Launch{
         if self.mode==IdentityMode::Create&&(self.password.len()<12||*self.password!=*self.confirmation){
             self.notice="Use at least 12 UTF-8 bytes and matching passphrases.".into();return;
         }
-        if self.mode==IdentityMode::Existing&&self.password.is_empty(){self.notice="Enter the identity passphrase or unlock using the OS keychain.".into();return;}
+        if self.mode==IdentityMode::Existing&&self.password.len()<12{self.notice="Enter the full ShareCraft passphrase (at least 12 UTF-8 bytes).".into();return;}
         let secret=self.take_password();
         let remember=self.remember;self.start_with(secret,remember,None);
     }
@@ -2092,18 +2109,32 @@ impl Launch{
         if let Err(e)=settings.validate(){self.notice=format!("Invalid setup settings: {e}. Check device name and network.");return;}
         let mode=self.mode;
         if mode==IdentityMode::Unavailable{return;}
+        let backup_slot=if self.replacement {
+            if mode!=IdentityMode::Create||std::env::var_os("SHARECRAFT_IDENTITY").is_some(){return;}
+            let Some(slot)=self.original_slot.clone() else{return;};
+            Some(slot)
+        }else{None};
         let(tx,rx)=mpsc::sync_channel(1);
         match thread::Builder::new().name("desktop-startup".into()).spawn(move||{
             let result=(||->std::io::Result<Ready>{
                 settings.download_dir=Some(setup_flow::writable_receive_path(&settings)?);
                 let (key,slot):(SigningKey,Option<String>)=match mode{
                     IdentityMode::Existing=>{
-                        let (key,slot)=identity_store::load_with_slot(&id_path,&secret)?;
+                        let (key,slot)=identity_store::load_with_slot(&id_path,&secret).map_err(|e|{
+                            if !e.get_ref().is_some_and(|cause|cause.is::<identity_store::UnlockFailed>()){return e;}
+                            std::io::Error::new(e.kind(),if expected_slot.is_some(){
+                                "The saved credential did not unlock this identity. Enter its original ShareCraft passphrase."
+                            }else{
+                                "Could not unlock this identity. Check the original ShareCraft passphrase and keyboard layout. Removing a keychain entry does not reset it."
+                            })
+                        })?;
                         (key,Some(slot))
                     },
                     IdentityMode::Create=>{
                         let key=identity();
-                        let slot=identity_store::save_new_with_slot(&id_path,&key,&secret)?;
+                        let slot=if let Some(old)=backup_slot{
+                            identity_store::replace_with_backup(&id_path,&old,&key,&secret)?
+                        }else{identity_store::save_new_with_slot(&id_path,&key,&secret)?};
                         (key,Some(slot))
                     }
                     IdentityMode::Temporary=>{
@@ -2125,7 +2156,7 @@ impl Launch{
                 if enroll_notifications{integration::prepare_notification_launcher();}
                 let mut rt=Runtime::start(key,persistent)?;
                 rt.unlock_credential_slot=slot;
-                Ok(Ready{rt,remember:credential})
+                Ok(Ready{rt,via_keychain:expected_slot.is_some(),remember:credential})
             })();
             let _=tx.send(result);
         }){
@@ -2159,6 +2190,7 @@ impl Launch{
             let result=task.await.map(|item|item.map(|(name,secret)|(name,Zeroizing::new(secret))));
             let _=view.update(cx,|this,cx|{
                 this.keychain_busy=false;
+                this.original_slot=Some(slot.clone());
                 match result{
                     Ok(Some((account,secret)))=>{
                         if account=="ShareCraft identity"&&(12..=1024).contains(&secret.len()){
@@ -2203,7 +2235,7 @@ impl Launch{
     fn poll(&mut self,cx:&mut Context<Self>){
         let Some(rx)=self.starting.as_ref()else{return;};
         match rx.try_recv(){
-            Ok(Ok(Ready{rt,remember}))=>{
+            Ok(Ok(Ready{rt,remember,via_keychain}))=>{
                 self.starting=None;
                 if let Some((slot,secret))=remember{
                     self.keychain_busy=true;
@@ -2218,14 +2250,18 @@ impl Launch{
                             this.show_desktop(rt,Some(notice.into()),cx);
                         });
                     }).detach();
-                }else{self.show_desktop(rt,None,cx);}
+                }else{
+                    self.show_desktop(rt,via_keychain.then(||"Unlocked with the system keychain.".into()),cx);
+                }
                 cx.notify();
             }
             Ok(Err(e))=>{
                 self.starting=None;self.clear_secrets();
                 // Creation can succeed even if a later listener/config step fails.
-                if self.mode==IdentityMode::Create&&self.identity_path.as_ref().is_some_and(|p|std::fs::symlink_metadata(p).is_ok()){self.mode=IdentityMode::Existing;}
-                self.notice=format!("Startup failed: {e}. Enter passphrase again and retry.");cx.notify();
+                if self.mode==IdentityMode::Create&&self.identity_path.as_ref().is_some_and(|p|std::fs::symlink_metadata(p).is_ok()){
+                    self.mode=IdentityMode::Existing;self.replacement=false;self.original_slot=None;self.last_step=None;
+                }
+                self.notice=e.to_string();cx.notify();
             }
             Err(mpsc::TryRecvError::Disconnected)=>{self.starting=None;self.notice="Startup worker stopped.".into();cx.notify();}
             Err(mpsc::TryRecvError::Empty)=>{},
@@ -2280,37 +2316,41 @@ impl Launch{
                 if k.key=="backspace"{secret_edit(value,event);}
                 else if k.key=="v"&&(k.modifiers.control||k.modifiers.platform){
                     if let Some(raw)=cx.read_from_clipboard().and_then(|item|item.text()){
-                        let raw=Zeroizing::new(raw);append_secret(value,&raw);
+                        let raw=Zeroizing::new(raw);if !unlock::replace(value,None,&raw){this.notice="Paste rejected. Use a single line of at most 1024 bytes.".into();}
                     }
                 }else if k.key=="tab"&&this.mode==IdentityMode::Create{
                     window.focus(if confirm{&this.password_focus}else{&this.confirm_focus});
-                }else if k.key=="enter"{if !confirm&&this.mode==IdentityMode::Create{window.focus(&this.confirm_focus);}else{this.begin();}}
+                }else if k.key=="enter"{if !confirm&&this.mode==IdentityMode::Create{window.focus(&this.confirm_focus);}else if !this.replacement{this.begin();}}
                 else{return;}
                 cx.stop_propagation();cx.notify();
             }))).into_any_element()
     }
 }
-fn append_secret(value:&mut Zeroizing<Vec<u8>>,text:&str){
-    if text.len()<=1024-value.len()&&!text.chars().any(char::is_control){value.extend_from_slice(text.as_bytes());}
-}
+
 impl gpui::EntityInputHandler for Launch{
     fn text_for_range(&mut self,_:std::ops::Range<usize>,_:&mut Option<std::ops::Range<usize>>,_:&mut Window,_:&mut Context<Self>)->Option<String>{None}
-    fn selected_text_range(&mut self,_:bool,_:&mut Window,_:&mut Context<Self>)->Option<gpui::UTF16Selection>{Some(gpui::UTF16Selection{range:0..0,reversed:false})}
+    fn selected_text_range(&mut self,_:bool,window:&mut Window,_:&mut Context<Self>)->Option<gpui::UTF16Selection>{
+        let value=if self.password_focus.is_focused(window){&self.password}else if self.confirm_focus.is_focused(window){&self.confirmation}else{return None};
+        let end=unlock::end(value);
+        Some(gpui::UTF16Selection{range:end..end,reversed:false})
+    }
     fn marked_text_range(&self,_:&mut Window,_:&mut Context<Self>)->Option<std::ops::Range<usize>>{None}
     fn unmark_text(&mut self,_:&mut Window,_:&mut Context<Self>){}
     fn replace_and_mark_text_in_range(&mut self,_:Option<std::ops::Range<usize>>,_:&str,_:Option<std::ops::Range<usize>>,_:&mut Window,_:&mut Context<Self>){}
-    fn replace_text_in_range(&mut self,_:Option<std::ops::Range<usize>>,text:&str,window:&mut Window,cx:&mut Context<Self>){
+    fn replace_text_in_range(&mut self,range:Option<std::ops::Range<usize>>,text:&str,window:&mut Window,cx:&mut Context<Self>){
         if self.busy()||self.step!=SetupStep::Identity||self.desktop.is_some(){return;}
-        if self.password_focus.is_focused(window){append_secret(&mut self.password,text);}
-        else if self.confirm_focus.is_focused(window)&&self.mode==IdentityMode::Create{append_secret(&mut self.confirmation,text);}
+        let value=if self.password_focus.is_focused(window){&mut self.password}
+            else if self.confirm_focus.is_focused(window)&&self.mode==IdentityMode::Create{&mut self.confirmation}
+            else{return;};
+        if !unlock::replace(value,range,text){self.notice="Input rejected. Check the passphrase or paste it as one line.".into();}
         cx.notify();
     }
     fn bounds_for_range(&mut self,_:std::ops::Range<usize>,bounds:Bounds<gpui::Pixels>,_:&mut Window,_:&mut Context<Self>)->Option<Bounds<gpui::Pixels>>{Some(bounds)}
     fn character_index_for_point(&mut self,_:gpui::Point<gpui::Pixels>,_:&mut Window,_:&mut Context<Self>)->Option<usize>{None}
 }
 #[test] fn secret_commits_are_bounded_and_masked(){
-    let mut value=Zeroizing::new(Vec::new());append_secret(&mut value,"päss");assert_eq!(masked(&value),"••••");
-    append_secret(&mut value,"a\nb");append_secret(&mut value,&"x".repeat(1024));assert_eq!(value.as_slice(),"päss".as_bytes());
+    let mut value=Zeroizing::new(Vec::new());unlock::replace(&mut value,None,"päss");assert_eq!(masked(&value),"••••");
+    unlock::replace(&mut value,None,"a\nb");unlock::replace(&mut value,None,&"x".repeat(1024));assert_eq!(value.as_slice(),"päss".as_bytes());
 }
 mod wizard;
 #[cfg(all(test,feature="layout-tests"))]

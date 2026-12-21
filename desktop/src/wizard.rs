@@ -268,14 +268,32 @@ impl Launch {
         let mut id = div().flex().flex_col().gap_2();
         if matches!(self.mode, IdentityMode::Existing | IdentityMode::Create) {
             id = id
-                .child("Passphrase")
+                .child(div().flex().items_center().child("Passphrase")
+                    .when(self.mode==IdentityMode::Existing, |row|row.child(div().flex_1()).child(button(
+                        "paste-passphrase","Paste passphrase",c,false,cx.listener(|this,_,window,cx|{
+                            if this.busy(){return;}
+                            let pasted=cx.read_from_clipboard().and_then(|item|item.text()).map(Zeroizing::new);
+                            let end=unlock::end(&this.password);
+                            if pasted.as_ref().is_some_and(|raw|!raw.is_empty() && unlock::replace(&mut this.password, Some(0..end),raw)){
+                                this.notice.clear();
+                            }else{
+                                this.notice="Paste a single line of up to 1024 bytes. The field was left unchanged.".into();
+                            }
+                            window.focus(&this.password_focus);
+                            cx.notify();
+                        })
+                    ))))
                 .child(self.secret_field(false, c, window, cx));
             if self.mode == IdentityMode::Create {
                 id = id
                     .child("Confirm passphrase")
                     .child(self.secret_field(true, c, window, cx))
                     .child(subtitle(
-                        "This protects your local identity key. Use at least 12 UTF-8 bytes and keep a backup.",
+                        if self.replacement {
+                            "A new key changes how other devices recognize you. Your current encrypted identity will be backed up beside identity.scid. Settings and history stay on this device."
+                        } else {
+                            "This protects your local identity key. Use at least 12 UTF-8 bytes and keep a backup."
+                        },
                         c,
                     ));
             }
@@ -322,6 +340,21 @@ impl Launch {
                             }),
                         )),
                 );
+                if !self.forget_confirm
+                    && self.original_slot.is_some()
+                    && std::env::var_os("SHARECRAFT_IDENTITY").is_none()
+                {
+                    id = id.child(div().flex().child(button(
+                        "new-identity",
+                        "Forgot passphrase? Create a new identity",
+                        c,
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.select_replacement(true);
+                            cx.notify();
+                        }),
+                    )));
+                }
                 if self.forget_confirm {
                     id = id
                         .child(subtitle(
@@ -355,7 +388,9 @@ impl Launch {
                         );
                 }
             }
-            IdentityMode::Create if std::env::var_os("SHARECRAFT_IDENTITY").is_none() => {
+            IdentityMode::Create
+                if !self.replacement && std::env::var_os("SHARECRAFT_IDENTITY").is_none() =>
+            {
                 id = id.child(div().flex().child(button(
                     "temporary",
                     "Use a temporary identity",
@@ -410,7 +445,7 @@ impl Launch {
         if self.step.previous().is_some() {
             actions = actions.child(button(
                 "setup-back",
-                "Back",
+                if self.replacement { "Cancel" } else { "Back" },
                 c,
                 false,
                 cx.listener(|this, _, _, cx| {
@@ -440,7 +475,9 @@ impl Launch {
             if self.mode != IdentityMode::Unavailable {
                 actions = actions.child(button(
                     "setup-start",
-                    if self.mode == IdentityMode::Existing {
+                    if self.replacement {
+                        "Back up and create new identity"
+                    } else if self.mode == IdentityMode::Existing {
                         "Unlock ShareCraft"
                     } else {
                         "Start ShareCraft"
@@ -532,6 +569,9 @@ impl Render for Launch {
             )));
         }
         let label = match (self.step, self.mode) {
+            (SetupStep::Identity, IdentityMode::Create) if self.replacement => {
+                "Create a new identity"
+            }
             (SetupStep::Identity, IdentityMode::Existing) => "Unlock your identity",
             (SetupStep::Identity, IdentityMode::Temporary) => "Temporary identity",
             _ => self.step.label(),

@@ -53,6 +53,18 @@ impl Runtime {
         if self.receiver_running(){self.discovery_status=if enabled{"Visible on LAN"}else{"Hidden; direct IP works"}.into();}
         Ok(())
     }
+    #[cfg(all(test,feature="layout-tests"))]
+    pub fn simulate_discovery_failure(&mut self){
+        assert!(self._responder.is_none());
+        self.receiver_discoverable=true;
+        self.discovery_status="Discovery unavailable; direct IP works".into();
+    }
+    pub fn sidebar_status(&self)->(&'static str,bool){
+        if !self.receiver_running(){return ("LAN paused",false);}
+        if !self.receiver_discoverable{return ("Hidden on LAN",false);}
+        if self._responder.is_none(){return ("Direct IP only",false);}
+        ("Visible on LAN",true)
+    }
     pub fn receiver_running(&self)->bool{!self.stop.load(Ordering::Acquire)}
     /// Stop new LAN admissions and discovery; existing jobs retain their manager.
     pub fn pause_receiver(&mut self){

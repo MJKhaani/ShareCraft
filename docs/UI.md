@@ -22,6 +22,18 @@ Incoming file and text offers open over the current page. **Later** and Escape k
 
 **Settings → System** has separate request and result alerts under the main notifications switch. **Settings → Transfers** shows the receive directory, staging options, remembered contacts and local batch recovery. Changing the directory takes effect after restarting ShareCraft.
 
+## Unlock and recovery
+
+The original ShareCraft passphrase opens the saved identity. Removing the saved credential only removes the automatic unlock copy. If the keyboard layout or input method has changed, use **Paste passphrase** to replace the entire field with a single line. Spaces count. The app keeps the field masked.
+
+After a successful automatic unlock the desktop reports that the system keychain was used. Opening a second instance may also bring an already running desktop to the front. To require manual unlock, remove the saved credential in **Settings → Profile**, then quit the app fully.
+
+If you cannot recover your passphrase and accept a different device key, choose **Forgot passphrase? Create a new identity**. Enter and confirm a new passphrase, then click **Back up and create new identity**. Cancel leaves the original unchanged. This option is available for a readable default identity. Explicit `SHARECRAFT_IDENTITY` paths are excluded.
+
+The original encrypted file is kept as `identity-backup-*.scid` beside `identity.scid`. For macOS look in `~/Library/Application Support/ShareCraft/`. You still need the original passphrase to open that backup. Settings and history remain in place. Other devices may need to remember your new public key.
+
+**Direct IP only** in the sidebar means the LAN receiver is running but discovery is unavailable. See **Settings → Network** for details.
+
 ## Building a control
 
 Use the palette passed by the render method. The semantic colors in [theme.rs](../desktop/src/theme.rs) cover surfaces, focus, text, actions, errors and avatars. Avoid caching a palette in a view. Changes should appear on the next render, including in already-open controls.

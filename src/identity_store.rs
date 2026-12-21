@@ -6,6 +6,16 @@ use rand_core::{OsRng, RngCore};
 use std::{fs, io::{self, Read, Write}, path::{Path, PathBuf}};
 use zeroize::Zeroizing;
 
+mod replacement;
+pub use replacement::replace_with_backup;
+
+#[derive(Debug)]
+pub struct UnlockFailed;
+impl std::fmt::Display for UnlockFailed {
+    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{f.write_str("wrong passphrase or damaged identity")}
+}
+impl std::error::Error for UnlockFailed {}
+
 const MAGIC: &[u8; 8] = b"SCIDv001";
 const HEADER: usize = 36;
 const LENGTH: usize = HEADER + 32 + 16;
@@ -38,7 +48,7 @@ pub fn open(data: &[u8], password: &[u8]) -> io::Result<SigningKey> {
     let derived = derive(password, &data[8..24])?;
     let cipher = ChaCha20Poly1305::new_from_slice(&*derived).map_err(|_| err("identity cipher"))?;
     let raw = Zeroizing::new(cipher.decrypt(Nonce::from_slice(&data[24..36]), Payload { msg: &data[HEADER..], aad: &data[..HEADER] })
-        .map_err(|_| err("wrong passphrase or damaged identity"))?);
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData,UnlockFailed))?);
     SigningKey::from_slice(raw.as_slice()).map_err(|_| err("invalid decrypted identity"))
 }
 pub fn default_path() -> io::Result<PathBuf> {
