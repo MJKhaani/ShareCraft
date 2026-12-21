@@ -43,12 +43,12 @@ pub(super) fn pointer_index(layout:&TextLayout,text:&str,point:Point<Pixels>)->u
     let index=match layout.index_for_position(point){Ok(i)|Err(i)=>i};
     index.min(text.len())
 }
-pub(super) fn message_text(text:&str,marked:Option<Range<usize>>,selected:Range<usize>,focused:bool,hint:&str,accent:u32)->StyledText{
+pub(super) fn message_text(text:&str,marked:Option<Range<usize>>,selected:Range<usize>,focused:bool,hint:&str,c:super::Colors)->StyledText{
     let mut highlights=Vec::new();
     if focused{
-        let selection=HighlightStyle{background_color:Some(rgb(accent).into()),color:Some(rgb(0xffffff).into()),..Default::default()};
+        let selection=HighlightStyle{background_color:Some(rgb(c.accent).into()),color:Some(rgb(c.on_accent).into()),..Default::default()};
         if let Some(marked)=marked{
-            let underline=UnderlineStyle{thickness:px(1.),color:Some(rgb(accent).into()),wavy:false};
+            let underline=UnderlineStyle{thickness:px(1.),color:Some(rgb(c.focus).into()),wavy:false};
             let preedit=HighlightStyle{underline:Some(underline),..Default::default()};
             if marked.start<selected.start{highlights.push((marked.start..selected.start,preedit));}
             if !selected.is_empty(){highlights.push((selected.clone(),HighlightStyle{underline:Some(underline),..selection}));}
@@ -72,7 +72,7 @@ impl State{
 impl Desktop{
     pub(super) fn input_owner_for_render(&self,window:&Window)->Option<u8>{
         if !matches!(self.page,Page::Devices){return None;}
-        if self.draft_focus.is_focused(window){return Some(0);}
+        if self.text_mode&&self.draft_focus.is_focused(window)&&self.peers.iter().any(|p|self.selected.as_ref()==Some(&p.key)){return Some(0);}
         #[cfg(feature="remote-connectivity")]
         if self.remote_text_focus.is_focused(window){return Some(11);}
         None

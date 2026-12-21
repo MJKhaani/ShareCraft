@@ -1,0 +1,405 @@
+//! Shared GPUI controls. Event handlers and secret buffers belong to the caller.
+use super::{avatar, theme::Colors};
+use gpui::{
+    App, ClickEvent, Div, FocusHandle, IntoElement, SharedString, Window, div, prelude::*, px, rgb,
+};
+use std::sync::{Arc, LazyLock};
+
+pub fn logo() -> impl IntoElement {
+    static LOGO: LazyLock<Arc<gpui::Image>> = LazyLock::new(|| {
+        Arc::new(gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            include_bytes!("../../resources/logo.png").to_vec(),
+        ))
+    });
+    gpui::img(Arc::clone(&LOGO)).size(px(30.)).flex_none()
+}
+
+#[derive(Clone, Copy)]
+pub enum Icon {
+    Laptop,
+    Transfers,
+    History,
+    Settings,
+    Upload,
+    Download,
+    Folder,
+    Key,
+    Bell,
+    Search,
+}
+impl Icon {
+    fn path(self) -> &'static str {
+        match self {
+            Self::Laptop => {
+                "M4 16V6Q4 4 6 4H18Q20 4 20 6V16M4 16H20L22 19Q22 20 21 20H3Q2 20 2 19Z"
+            }
+            Self::Transfers => "M7 17V3M3 7L7 3L11 7M17 7V21M13 17L17 21L21 17",
+            Self::History => "M3 5V10H8M3.4 10A9 9 0 1 1 4 16M12 7V12L16 14",
+            Self::Settings => {
+                "M10 2H14L15 5L17 6L20 5L22 9L20 11V13L22 15L20 19L17 18L15 19L14 22H10L9 19L7 18L4 19L2 15L4 13V11L2 9L4 5L7 6L9 5ZM15.5 12A3.5 3.5 0 1 1 8.5 12A3.5 3.5 0 1 1 15.5 12Z"
+            }
+            Self::Upload => "M12 16V3M7 8L12 3L17 8M4 15V18Q4 21 7 21H17Q20 21 20 18V15",
+            Self::Download => "M12 3V16M7 11L12 16L17 11M4 15V18Q4 21 7 21H17Q20 21 20 18V15",
+            Self::Folder => {
+                "M2 7Q2 4 5 4H9L12 7H19Q22 7 22 10V17Q22 20 19 20H5Q2 20 2 17ZM12 17V10M9 13L12 10L15 13"
+            }
+            Self::Key => "M14 14A6 6 0 1 0 10 10L3 17V21H7V18H10V16ZM16 7H16.2",
+            Self::Bell => "M5 11A7 7 0 1 1 19 11Q19 15 21 17H3Q5 15 5 11ZM9 20Q12 24 15 20",
+            Self::Search => "M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10M15 15L21 21",
+        }
+    }
+    pub fn draw(self, ink: u32, side: f32) -> impl IntoElement {
+        gpui::svg()
+            .path(self.name())
+            .size(px(side))
+            .flex_none()
+            .text_color(rgb(ink))
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Self::Laptop => "laptop.svg",
+            Self::Transfers => "transfers.svg",
+            Self::History => "history.svg",
+            Self::Settings => "settings.svg",
+            Self::Upload => "upload.svg",
+            Self::Download => "download.svg",
+            Self::Folder => "folder.svg",
+            Self::Key => "key.svg",
+            Self::Bell => "bell.svg",
+            Self::Search => "search.svg",
+        }
+    }
+}
+
+// GPUI caches the monochrome mask at the requested pixel size. Tint is applied at paint.
+pub struct Icons;
+const ICONS: [Icon; 10] = [
+    Icon::Laptop,
+    Icon::Transfers,
+    Icon::History,
+    Icon::Settings,
+    Icon::Upload,
+    Icon::Download,
+    Icon::Folder,
+    Icon::Key,
+    Icon::Bell,
+    Icon::Search,
+];
+impl gpui::AssetSource for Icons {
+    fn load(&self, path: &str) -> gpui::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        Ok(ICONS.iter().find(|icon|icon.name()==path).map(|icon|{
+            let svg=format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="{}" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>"#,icon.path());
+            std::borrow::Cow::Owned(svg.into_bytes())
+        }))
+    }
+    fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
+        Ok(ICONS
+            .iter()
+            .filter(|icon| icon.name().starts_with(path))
+            .map(|icon| icon.name().into())
+            .collect())
+    }
+}
+
+pub fn button(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    c: Colors,
+    primary: bool,
+    click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id.into())
+        .px_3()
+        .py_2()
+        .rounded_md()
+        .cursor_pointer()
+        .border_1()
+        .border_color(rgb(if primary { c.accent } else { c.border }))
+        .bg(rgb(if primary { c.accent } else { c.panel }))
+        .text_color(rgb(if primary { c.on_accent } else { c.text }))
+        .text_sm()
+        .hover(move |d| d.border_color(rgb(c.focus)))
+        .child(label.into())
+        .on_click(click)
+}
+pub fn tab(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    c: Colors,
+    active: bool,
+    click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id.into())
+        .px_3()
+        .py_2()
+        .cursor_pointer()
+        .border_b_2()
+        .border_color(rgb(if active { c.focus } else { c.border }))
+        .text_color(rgb(if active { c.focus } else { c.text }))
+        .hover(move |d| d.bg(rgb(c.raised)))
+        .child(label.into())
+        .on_click(click)
+}
+pub fn navigation(
+    label: &'static str,
+    icon: Icon,
+    c: Colors,
+    active: bool,
+    count: usize,
+    click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let ink = if active { c.focus } else { c.text };
+    div()
+        .id(label)
+        .flex()
+        .items_center()
+        .gap_3()
+        .p_2()
+        .rounded_md()
+        .cursor_pointer()
+        .bg(rgb(if active { c.raised } else { c.rail }))
+        .text_color(rgb(ink))
+        .hover(move |d| d.bg(rgb(c.raised)))
+        .child(icon.draw(ink, 20.))
+        .child(label)
+        .when(count > 0, |d| {
+            d.child(div().flex_1()).child(
+                div()
+                    .rounded_full()
+                    .px_2()
+                    .text_sm()
+                    .bg(rgb(c.accent))
+                    .text_color(rgb(c.on_accent))
+                    .child(count.to_string()),
+            )
+        })
+        .on_click(click)
+}
+pub fn switch(
+    id: impl Into<SharedString>,
+    label: &'static str,
+    c: Colors,
+    on: bool,
+    click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id.into())
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .px_2()
+        .py_2()
+        .cursor_pointer()
+        .rounded_md()
+        .hover(move |d| d.bg(rgb(c.raised)))
+        .child(label)
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .w(px(40.))
+                .p(px(3.))
+                .rounded_full()
+                .bg(rgb(if on { c.accent } else { c.muted }))
+                .when(on, |d| d.justify_end())
+                .child(div().size(px(16.)).rounded_full().bg(rgb(if on {
+                    c.on_accent
+                } else {
+                    c.panel
+                }))),
+        )
+        .on_click(click)
+}
+pub fn progress(c: Colors, value: f32) -> Div {
+    div()
+        .h(px(7.))
+        .w_full()
+        .rounded_full()
+        .bg(rgb(c.raised))
+        .child(
+            div()
+                .h_full()
+                .w(gpui::relative(value.clamp(0., 1.)))
+                .rounded_full()
+                .bg(rgb(c.accent)),
+        )
+}
+pub fn panel(c: Colors) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .p_4()
+        .rounded_lg()
+        .border_1()
+        .border_color(rgb(c.border))
+        .bg(rgb(c.panel))
+}
+pub fn heading(icon: Icon, label: &'static str, c: Colors) -> Div {
+    div()
+        .flex()
+        .gap_2()
+        .items_center()
+        .child(icon.draw(c.focus, 20.))
+        .child(label)
+}
+pub fn title(s: impl Into<SharedString>) -> Div {
+    div()
+        .text_xl()
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .child(s.into())
+}
+pub fn subtitle(s: impl Into<SharedString>, c: Colors) -> Div {
+    div().text_sm().text_color(rgb(c.muted)).child(s.into())
+}
+
+pub fn device_avatar(key: &str, c: Colors) -> Div {
+    let (cells, color) = avatar::pattern(key);
+    let mut image = div()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .p_1()
+        .rounded_lg()
+        .bg(rgb(c.raised));
+    for row in cells.chunks_exact(5) {
+        let mut line = div().flex();
+        for &on in row {
+            line = line.child(div().size(px(6.)).rounded_full().bg(rgb(if on {
+                c.avatars[color]
+            } else {
+                c.raised
+            })));
+        }
+        image = image.child(line);
+    }
+    image
+}
+
+#[derive(Clone, Copy)]
+pub struct Input {
+    pub colors: Colors,
+    pub focused: bool,
+    pub empty: bool,
+    pub placeholder: &'static str,
+    pub error: Option<&'static str>,
+}
+impl Input {
+    pub fn frame(self, id: impl Into<gpui::ElementId>, focus: &FocusHandle) -> gpui::Stateful<Div> {
+        let c = self.colors;
+        div()
+            .id(id)
+            .track_focus(focus)
+            .relative()
+            .cursor_text()
+            .px_3()
+            .py_2()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(if self.error.is_some() {
+                c.error
+            } else if self.focused {
+                c.focus
+            } else {
+                c.border
+            }))
+            .bg(rgb(c.panel))
+            .text_color(rgb(if self.empty && !self.focused {
+                c.muted
+            } else {
+                c.text
+            }))
+    }
+    pub fn secret(self, masked: String) -> String {
+        let value = if self.empty { String::new() } else { masked };
+        if self.focused {
+            format!("{value}│")
+        } else if self.empty {
+            self.placeholder.into()
+        } else {
+            value
+        }
+    }
+    pub fn wrap(self, control: impl IntoElement) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .min_w_0()
+            .child(control)
+            .when_some(self.error, |d, msg| {
+                d.child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(self.colors.error))
+                        .child(msg),
+                )
+            })
+    }
+}
+pub fn profile_error(listen: bool, text: &str) -> Option<&'static str> {
+    let text = text.trim();
+    if listen {
+        if !text
+            .parse::<std::net::SocketAddr>()
+            .is_ok_and(|addr| addr.port() != 0)
+        {
+            return Some("Enter a numeric IP and port from 1 to 65535.");
+        }
+    } else if text.is_empty() || text.len() > 256 || text.chars().any(char::is_control) {
+        return Some("Enter a device name of up to 256 bytes.");
+    }
+    None
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn icon_names_resolve_to_unique_generated_masks() {
+        use gpui::AssetSource;
+        let names = Icons.list("").unwrap();
+        let mut seen = std::collections::HashSet::new();
+        for name in names {
+            let bytes = Icons.load(&name).unwrap().unwrap();
+            let svg = std::str::from_utf8(&bytes).unwrap();
+            assert!(svg.contains("viewBox=\"0 0 24 24\""));
+            assert!(seen.insert(bytes));
+        }
+        assert_eq!(seen.len(), ICONS.len());
+        assert!(Icons.load("other.svg").unwrap().is_none());
+    }
+
+    #[test]
+    fn secret_placeholder_is_never_part_of_the_typed_value() {
+        for midnight in [false, true] {
+            let mut input = Input {
+                colors: Colors::new(midnight),
+                focused: false,
+                empty: true,
+                placeholder: "Enter passphrase",
+                error: None,
+            };
+            assert_eq!(input.secret(String::new()), "Enter passphrase");
+            input.focused = true;
+            assert_eq!(input.secret(String::new()), "│");
+            input.empty = false;
+            assert_eq!(input.secret("•••".into()), "•••│");
+        }
+    }
+
+    #[test]
+    fn profile_validation() {
+        for address in ["", "localhost:50", "10.0.0.1", "[::]:0", "127.0.0.1:99999"] {
+            assert!(profile_error(true, address).is_some());
+        }
+        for address in ["0.0.0.0:52638", "[::1]:123"] {
+            assert_eq!(profile_error(true, address), None);
+        }
+        assert!(profile_error(false, "   ").is_some());
+        assert_eq!(profile_error(false, "Studio Mac"), None);
+    }
+}
