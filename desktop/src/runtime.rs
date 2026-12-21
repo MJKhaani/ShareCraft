@@ -2,13 +2,13 @@
 use k256::ecdsa::SigningKey;
 use sharecraft::diagnostics::{self,Event};
 use sharecraft::{discovery, manager::Manager, state::{self,History,Settings}};
-use std::{fs,io,net::{SocketAddr,TcpListener},path::PathBuf,sync::{Arc,atomic::{AtomicBool,Ordering}},thread,time::Duration};
+use std::{fs,io,net::{SocketAddr,TcpListener},path::PathBuf,sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}},thread,time::Duration};
 
 pub struct Runtime {
     pub manager:Manager,
     pub settings:Settings,
     pub settings_path:PathBuf,
-    started_settings:Settings,
+    socket:Option<Arc<Mutex<TcpListener>>>,
     pub root:PathBuf,
     pub history:Option<History>,
     pub listen:SocketAddr,
@@ -19,7 +19,7 @@ pub struct Runtime {
     stop:Arc<AtomicBool>,
     listener:Option<thread::JoinHandle<()>>,
     _responder:Option<discovery::Responder>,
-    receiver_name:String,receiver_discoverable:bool,
+    receive_root:Arc<Mutex<PathBuf>>,receiver_discoverable:bool,
 }
 impl Runtime {
     pub fn start(key:SigningKey,persistent_identity:bool)->io::Result<Self>{
@@ -37,19 +37,20 @@ impl Runtime {
         let history=if settings.retain_history{Some(History::open(config.join("history.json"))?)}else{None};
         let mut manager=Manager::new(key.clone(),settings.device_name.clone())?.with_lan_approval_only();
         if let Some(h)=history.clone(){manager=manager.with_history(h);}
-        let (listen,responder,discovery_status,stop,worker)=start_receiver(settings.listen,&key,&settings.device_name,settings.discoverable,&manager,&root)?;
-        let receiver_name=settings.device_name.clone();let receiver_discoverable=settings.discoverable;
-        Ok(Self{manager,started_settings:settings.clone(),settings,settings_path,root,history,listen,discovery_status,persistent_identity,unlock_credential_slot:None,key:Arc::new(key),stop,listener:Some(worker),_responder:responder,receiver_name,receiver_discoverable})
+        let receive_root=Arc::new(Mutex::new(root.clone()));
+        let (listen,responder,discovery_status,stop,worker,socket)=start_receiver(settings.listen,&key,&settings.device_name,settings.discoverable,&manager,&receive_root)?;
+        let receiver_discoverable=settings.discoverable;
+        Ok(Self{manager,socket:Some(socket),settings,settings_path,root,history,listen,discovery_status,persistent_identity,unlock_credential_slot:None,key:Arc::new(key),stop,listener:Some(worker),_responder:responder,receive_root,receiver_discoverable})
     }
     pub fn set_visibility(&mut self,enabled:bool)->io::Result<()>{
         let mut next=self.settings.clone();next.discoverable=enabled;
         let responder=if enabled&&self.receiver_running()&&self._responder.is_none(){
-            Some(discovery::start_responder(&self.key,&self.receiver_name,self.listen.port())?)
+            Some(discovery::start_responder(&self.key,&self.settings.device_name,self.listen.port())?)
         }else{None};
         self.save_settings(next)?;
         if let Some(r)=responder{self._responder=Some(r);}
         if !enabled{if let Some(r)=self._responder.take(){r.shutdown_async();}}
-        self.receiver_discoverable=enabled;self.started_settings.discoverable=enabled;
+        self.receiver_discoverable=enabled;
         if self.receiver_running(){self.discovery_status=if enabled{"Visible on LAN"}else{"Hidden; direct IP works"}.into();}
         Ok(())
     }
@@ -70,36 +71,52 @@ impl Runtime {
     pub fn pause_receiver(&mut self){
         self.stop.store(true,Ordering::Release);
         if let Some(responder)=self._responder.take(){responder.shutdown_async();}
-        drop(self.listener.take());
+        drop(self.listener.take());self.socket=None;
         self.discovery_status="LAN receiver paused; discovery stopped".into();
     }
     /// Resume the original effective listener configuration. No settings mutation.
     pub fn resume_receiver(&mut self)->io::Result<()>{
         if self.receiver_running(){return Ok(());}
         self.pause_receiver();
-        let (listen,responder,status,stop,worker)=start_receiver(self.listen,&self.key,&self.receiver_name,self.receiver_discoverable,&self.manager,&self.root)?;
-        self.listen=listen;self._responder=responder;self.discovery_status=status;self.stop=stop;self.listener=Some(worker);
+        let (listen,responder,status,stop,worker,socket)=start_receiver(self.listen,&self.key,&self.settings.device_name,self.receiver_discoverable,&self.manager,&self.receive_root)?;
+        self.listen=listen;self._responder=responder;self.discovery_status=status;self.stop=stop;self.listener=Some(worker);self.socket=Some(socket);
         Ok(())
     }
     pub fn reap_failed_receiver(&mut self){
         if !self.receiver_running()&&self.listener.is_some(){self.pause_receiver();self.discovery_status="LAN receiver stopped after failure; resume to retry".into();}
     }
-    pub fn pending_service_changes(&self)->Vec<&'static str>{
-        service_changes(&self.started_settings,&self.settings)
-    }
-    pub fn restore_service_settings(&mut self)->io::Result<()>{
-        let mut next=self.settings.clone();
-        next.device_name=self.started_settings.device_name.clone();
-        next.listen=self.started_settings.listen;
-        next.discoverable=self.started_settings.discoverable;
-        next.download_dir=self.started_settings.download_dir.clone();
-        next.retain_history=self.started_settings.retain_history;
-        self.save_settings(next)
-    }
     pub fn save_settings(&mut self,settings:Settings)->io::Result<()>{
+        let history=if settings.retain_history&&!self.settings.retain_history{
+            Some(History::open(self.settings_path.with_file_name("history.json"))?)
+        }else{None};
+        // Bind before publishing the change. Keep the old socket on any failure.
+        let replacement=if settings.listen!=self.settings.listen{
+            let socket=TcpListener::bind(settings.listen)?;
+            socket.set_nonblocking(true)?;
+            Some(socket)
+        }else{None};
         let result=settings.save(&self.settings_path);
         diagnostics::record(if result.is_ok(){Event::SettingsSaved}else{Event::SettingsFailed});
-        result?;self.settings=settings;Ok(())
+        result?;
+        if settings.device_name!=self.settings.device_name{
+            self.manager.set_device_name(&settings.device_name)?;
+        }
+        if let Some(socket)=replacement{
+            if let Some(active)=&self.socket{*active.lock().unwrap()=socket;}
+            self.listen=settings.listen;
+        }
+        if (settings.device_name!=self.settings.device_name||settings.listen!=self.settings.listen)&&let Some(r)=&self._responder{
+            r.update_advertisement(&settings.device_name,self.listen.port())?;
+        }
+        if settings.retain_history!=self.settings.retain_history{
+            self.manager.set_history(history.clone());
+            self.history=history;
+        }
+        if settings.download_dir!=self.settings.download_dir&&let Some(root)=&settings.download_dir{
+            self.root=root.clone();
+            *self.receive_root.lock().unwrap()=root.clone();
+        }
+        self.settings=settings;Ok(())
     }
 }
 impl Drop for Runtime {
@@ -111,17 +128,8 @@ impl Drop for Runtime {
     }
 }
 
-fn service_changes(active:&Settings,saved:&Settings)->Vec<&'static str>{
-    let mut changes=Vec::new();
-    if active.device_name!=saved.device_name{changes.push("device name");}
-    if active.listen!=saved.listen{changes.push("listener address");}
-    if active.discoverable!=saved.discoverable{changes.push("LAN visibility");}
-    if active.download_dir!=saved.download_dir{changes.push("receive directory");}
-    if active.retain_history!=saved.retain_history{changes.push("history retention");}
-    changes
-}
-type ReceiverParts=(SocketAddr,Option<discovery::Responder>,String,Arc<AtomicBool>,thread::JoinHandle<()>);
-fn start_receiver(address:SocketAddr,key:&SigningKey,name:&str,discoverable:bool,manager:&Manager,root:&std::path::Path)->io::Result<ReceiverParts>{
+type ReceiverParts=(SocketAddr,Option<discovery::Responder>,String,Arc<AtomicBool>,thread::JoinHandle<()>,Arc<Mutex<TcpListener>>);
+fn start_receiver(address:SocketAddr,key:&SigningKey,name:&str,discoverable:bool,manager:&Manager,root:&Arc<Mutex<PathBuf>>)->io::Result<ReceiverParts>{
         let listener=TcpListener::bind(address)?;
         listener.set_nonblocking(true)?;
         let listen=listener.local_addr()?;
@@ -134,13 +142,16 @@ fn start_receiver(address:SocketAddr,key:&SigningKey,name:&str,discoverable:bool
         let stop=Arc::new(AtomicBool::new(false));
         let flag=stop.clone();
         let worker_manager=manager.clone();
-        let worker_root=root.to_path_buf();
+        let worker_root=root.clone();
+        let socket=Arc::new(Mutex::new(listener));
+        let incoming=socket.clone();
         let worker=thread::Builder::new().name("desktop-receiver".into()).spawn(move||{
             while !flag.load(Ordering::Acquire){
                 for _ in 0..8{
                     if flag.load(Ordering::Acquire){break;}
-                    match listener.accept(){
-                        Ok((socket,_))=>{let _=worker_manager.receive(socket,worker_root.clone());}
+                    let accepted=incoming.lock().unwrap().accept();
+                    match accepted{
+                        Ok((socket,_))=>{let _=worker_manager.receive(socket,worker_root.lock().unwrap().clone());}
                         Err(e) if e.kind()==io::ErrorKind::WouldBlock=>break,
                         Err(e) if e.kind()==io::ErrorKind::Interrupted=>continue,
                         Err(e)=>{eprintln!("Receiver stopped: {}",e.kind());diagnostics::record(Event::ReceiverFailed);flag.store(true,Ordering::Release);break;}
@@ -149,26 +160,19 @@ fn start_receiver(address:SocketAddr,key:&SigningKey,name:&str,discoverable:bool
                 thread::sleep(Duration::from_millis(25));
             }
         })?;
-        Ok((listen,responder,discovery_status,stop,worker))
+        Ok((listen,responder,discovery_status,stop,worker,socket))
 }
 #[cfg(test)]
 mod tests{
     use super::*;
-    #[test]fn only_service_changes_need_restart(){
-        let active=Settings::default();let mut saved=active.clone();
-        saved.dark_theme=false;saved.native_notifications=true;saved.auto_refresh_devices=true;
-        assert!(service_changes(&active,&saved).is_empty());
-        saved.device_name="New".into();saved.retain_history=true;
-        assert_eq!(service_changes(&active,&saved),vec!["device name","history retention"]);
-    }
     #[test]fn listener_can_stop_and_rebind_without_replacing_manager(){
         let key=sharecraft::identity();let manager=Manager::new(key.clone(),"test".into()).unwrap();
         let dir=tempfile::tempdir().unwrap();
-        let (addr,responder,_,stop,worker)=start_receiver("127.0.0.1:0".parse().unwrap(),&key,"test",false,&manager,dir.path()).unwrap();
+        let (addr,responder,_,stop,worker,socket)=start_receiver("127.0.0.1:0".parse().unwrap(),&key,"test",false,&manager,&Arc::new(Mutex::new(dir.path().to_owned()))).unwrap();
         assert!(responder.is_none());
-        stop.store(true,Ordering::Release);worker.join().unwrap();
-        let (again,_,_,stop,worker)=start_receiver(addr,&key,"test",false,&manager,dir.path()).unwrap();
-        assert_eq!(again,addr);stop.store(true,Ordering::Release);worker.join().unwrap();
+        stop.store(true,Ordering::Release);worker.join().unwrap();drop(socket);
+        let (again,_,_,stop,worker,socket)=start_receiver(addr,&key,"test",false,&manager,&Arc::new(Mutex::new(dir.path().to_owned()))).unwrap();
+        assert_eq!(again,addr);stop.store(true,Ordering::Release);worker.join().unwrap();drop(socket);
         assert!(manager.snapshots().is_empty());
     }
 }

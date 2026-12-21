@@ -62,6 +62,8 @@ pub struct Settings{
     #[serde(default="default_dark_theme")]
     pub dark_theme:bool,
     #[serde(default)]
+    pub neutral_dark:bool,
+    #[serde(default)]
     pub background_on_close:bool,
     #[serde(default)]
     pub native_notifications:bool,
@@ -91,7 +93,7 @@ pub struct Settings{
     pub remote:crate::remote_config::RemoteConfig,
 }
 impl Default for Settings{
-    fn default()->Self{Self{version:1,device_name:"ShareCraft".into(),listen:"0.0.0.0:52638".parse().unwrap(),discoverable:false,download_dir:None,retain_history:false,dark_theme:true,background_on_close:false,native_notifications:false,notify_requests:true,notify_results:true,avatar_rgba:None,avatar_style:0,hide_account_photo:false,lan_contacts:BTreeMap::new(),auto_refresh_devices:false,sidebar_expanded:false,trusted_devices:BTreeMap::new(),presence_viewers:Default::default(),saved_endpoints:BTreeMap::new(),remote:Default::default()}}
+    fn default()->Self{Self{version:1,device_name:"ShareCraft".into(),listen:"0.0.0.0:52638".parse().unwrap(),discoverable:false,download_dir:None,retain_history:false,dark_theme:true,neutral_dark:false,background_on_close:false,native_notifications:false,notify_requests:true,notify_results:true,avatar_rgba:None,avatar_style:0,hide_account_photo:false,lan_contacts:BTreeMap::new(),auto_refresh_devices:false,sidebar_expanded:false,trusted_devices:BTreeMap::new(),presence_viewers:Default::default(),saved_endpoints:BTreeMap::new(),remote:Default::default()}}
 }
 impl Settings{
     pub fn avatar_pixels(&self)->Option<Vec<u8>>{

@@ -2,7 +2,7 @@
 use crate::{Discovery, DeviceInfo, GROUP, PORT, platform, public_id};
 use k256::ecdsa::SigningKey;
 use socket2::{Domain, Protocol, Socket, Type};
-use std::{collections::{HashMap, HashSet}, io, net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket}, sync::{Arc, atomic::{AtomicBool, Ordering}}, thread, time::{Duration, Instant}};
+use std::{collections::{HashMap, HashSet}, io, net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket}, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}}, thread, time::{Duration, Instant}};
 
 const MAX_PACKET: usize = 8192;
 const MAX_PEERS: usize = 256;
@@ -102,8 +102,16 @@ pub fn scan(key: &SigningKey, duration: Duration) -> io::Result<Vec<Peer>> {
     }
     Ok(cache.into_peers())
 }
-pub struct Responder { stop: Arc<AtomicBool>, worker: Option<thread::JoinHandle<()>> }
+pub struct Responder { reply:Arc<Mutex<Vec<u8>>>, stop: Arc<AtomicBool>, worker: Option<thread::JoinHandle<()>> }
 impl Responder {
+    pub fn update_advertisement(&self,name:&str,port:u16)->io::Result<()>{
+        if port==0||name.trim().is_empty()||name.len()>256||name.chars().any(char::is_control){return Err(io::Error::other("invalid discovery name"));}
+        let mut reply=self.reply.lock().unwrap();
+        let mut info:Discovery=serde_json::from_slice(&reply)?;
+        info.device_info.name=name.into();info.port=port;
+        *reply=serde_json::to_vec(&info)?;
+        Ok(())
+    }
     pub fn shutdown_async(mut self){
         self.stop.store(true,Ordering::Release);
         drop(self.worker.take());
@@ -130,6 +138,8 @@ pub fn start_responder(key: &SigningKey, name: &str, port: u16) -> io::Result<Re
     if !joined { eprintln!("Multicast unavailable, listening for broadcast discovery"); }
     sock.set_read_timeout(Some(Duration::from_millis(200)))?;
     let reply = serde_json::to_vec(&packet(key,name,port,true)).map_err(io::Error::other)?;
+    let reply=Arc::new(Mutex::new(reply));
+    let current=reply.clone();
     let id = public_id(key);
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
@@ -148,7 +158,9 @@ pub fn start_responder(key: &SigningKey, name: &str, port: u16) -> io::Result<Re
                         let request = probe.request;
                         probe.discoverable = true; probe.port = 1;
                         if !flag.load(Ordering::Acquire) && request && probe.public_key != id && probe.valid_peer() {
-                            count += 1; let _ = sock.send_to(&reply,from);
+                            count += 1;
+                            let bytes=current.lock().unwrap().clone();
+                            let _ = sock.send_to(&bytes,from);
                         }
                     }
                 }
@@ -158,11 +170,23 @@ pub fn start_responder(key: &SigningKey, name: &str, port: u16) -> io::Result<Re
             }
         }
     });
-    Ok(Responder { stop, worker: Some(worker) })
+    Ok(Responder { reply, stop, worker: Some(worker) })
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn live_updates_preserve_advertised_identity(){
+        let key=crate::identity();
+        let bytes=serde_json::to_vec(&packet(&key,"old",1234,true)).unwrap();
+        let responder=Responder{reply:Arc::new(Mutex::new(bytes)),stop:Arc::new(AtomicBool::new(false)),worker:None};
+        responder.update_advertisement("new",2345).unwrap();
+        assert!(responder.update_advertisement("",1234).is_err());
+        let info:Discovery=serde_json::from_slice(&responder.reply.lock().unwrap()).unwrap();
+        assert_eq!(info.public_key,public_id(&key));
+        assert_eq!(info.device_info.name,"new");
+        assert_eq!(info.port,2345);
+    }
     #[test]
     fn os_hint_is_optional_and_omitted_when_hidden() {
         let key = crate::identity();

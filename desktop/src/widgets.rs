@@ -303,12 +303,12 @@ fn action_icon(id: &str) -> Option<Icon> {
         | "clear-staged" | "clear-draft" => Close,
         "folders" | "root" | "setup-dir" | "remote-ca-picker" => OpenFolder,
         "files" | "setup-review" => Document,
-        "save-profile" | "save-network" | "remote-save" | "save-endpoint" => Save,
+        "save-endpoint" => Save,
         "enroll-unlock" | "save-unlock" | "unlock-keychain" | "turn-save" => Key,
         "setup-start" => Lock,
         "test-notification" => Bell,
         "notification-settings" | "history-settings" => Settings,
-        "view-history" | "reset-profile" | "reset-network" => History,
+        "view-history" => History,
         "send-draft" | "send-staged" | "remote-send-files" | "remote-send-text" => Send,
         "manual" | "clipboard" | "integration-copy" => Copy,
         "setup-back" | "previous-staged" | "history-prev" | "previous-batch" => Previous,
@@ -428,6 +428,7 @@ pub fn segment(
     let ink = if active { c.focus } else { c.text };
     div()
         .id(id)
+        .debug_selector(move || id.into())
         .flex()
         .flex_1()
         .justify_center()

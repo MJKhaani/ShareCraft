@@ -316,9 +316,73 @@ fn desktop_bounds() {
     let settings = cx.debug_bounds("Settings").unwrap();
     cx.simulate_click(settings.center(), Default::default());
     cx.run_until_parked();
-    let save = cx.debug_bounds("btn-save-profile").unwrap();
-    eprintln!("Save changes {save:?}");
-    assert!(save.size.width < px(200.) && save.origin.x > px(800.) && save.bottom() <= px(720.));
+    assert!(cx.debug_bounds("btn-save-profile").is_none());
+    let dark = cx.debug_bounds("theme-dark").unwrap();
+    let midnight = cx.debug_bounds("theme-midnight").unwrap();
+    assert!(dark.right() <= midnight.origin.x && midnight.right() <= px(1060.));
+    cx.simulate_click(dark.center(), Default::default());
+    cx.run_until_parked();
+    desktop.update(cx, |d, cx| {
+        let old = d.rt.settings.device_name.clone();
+        d.name_draft = Editor::new(" ".into());
+        d.apply_device_name();
+        assert_eq!(old, d.rt.settings.device_name);
+        d.name_draft = Editor::new("New desktop".into());
+        d.apply_device_name();
+        assert_eq!(
+            Settings::load(&d.rt.settings_path).unwrap().device_name,
+            "New desktop"
+        );
+        let mut next = d.rt.settings.clone();
+        assert_eq!(Theme::current(&next), Theme::Dark);
+        let folder = dir.join("new-receive-root");
+        std::fs::create_dir(&folder).unwrap();
+        next.download_dir = Some(folder.clone());
+        next.retain_history = true;
+        d.rt.save_settings(next.clone()).unwrap();
+        assert!(d.rt.history.is_some());
+        assert_eq!(d.rt.root, folder);
+        assert_eq!(
+            Theme::current(&Settings::load(&d.rt.settings_path).unwrap()),
+            Theme::Dark
+        );
+        let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        next.listen = occupied.local_addr().unwrap();
+        assert!(d.rt.save_settings(next.clone()).is_err());
+        assert_ne!(
+            Settings::load(&d.rt.settings_path).unwrap().listen,
+            next.listen
+        );
+        drop(occupied);
+        next.retain_history = false;
+        d.rt.save_settings(next.clone()).unwrap();
+        assert!(d.rt.history.is_none());
+        assert_eq!(d.rt.listen, next.listen);
+        assert!(std::net::TcpListener::bind(next.listen).is_err());
+        cx.notify();
+    });
+    desktop.update(cx, |d, cx| {
+        d.settings_section = SettingsSection::System;
+        d.integration.poll();
+        d.integration.rows = vec![integration::Row {
+            kind: integration::Kind::NotificationActivation,
+            state: integration::State::Repair,
+        }];
+        cx.notify();
+    });
+    cx.run_until_parked();
+    for (first, second) in [
+        ("btn-integration-refresh", "btn-integration-copy"),
+        (
+            "btn-integration-enable-notification-activation",
+            "btn-integration-disable-notification-activation",
+        ),
+    ] {
+        let a = cx.debug_bounds(first).unwrap();
+        let b = cx.debug_bounds(second).unwrap();
+        assert_eq!(a.origin.y, b.origin.y);
+        assert!(a.right() <= b.origin.x && b.right() <= px(1060.));
+    }
     cx.simulate_click(toggle.center(), Default::default());
     cx.run_until_parked();
     assert_eq!(

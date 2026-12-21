@@ -133,7 +133,7 @@ Native notification queue entries for pending review and incoming remote invitat
 
 The native tray now displays generic pending invitation counts and provides Review pending transfers and View incoming invitations navigation. These actions are enabled only when relevant, activate the main window and navigate to Needs review or Devices respectively. They never approve content, accept invitations or bypass identity checks. Remote invitation counts are zero in builds without remote connectivity. Native notification click callbacks remain pending bounded cancellation support; native tray runtime acceptance is still required.
 
-The tray and Diagnostics provide explicit Pause LAN receiver and Resume LAN receiver controls. Pausing stops new TCP admissions and discovery responses; active jobs continue and remote signaling is independent. Resume uses the original effective socket and discovery configuration from runtime startup, not pending restart-only edits. The preference is session-scoped; startup behavior remains unchanged. A bind failure leaves the receiver stopped and can be retried. Loopback lifecycle regression added; native desktop acceptance pending.
+The tray and Diagnostics provide explicit Pause LAN receiver and Resume LAN receiver controls. Pausing stops new TCP admissions and discovery responses; active jobs continue and remote signaling is independent. Resume uses the latest saved address and visibility. The preference is session-scoped; startup behavior remains unchanged. A bind failure leaves the receiver stopped and can be retried. Loopback lifecycle regression added; native desktop acceptance pending.
 
 Nonsecret desktop fields support Unicode word movement and deletion with Option+Left/Right/Backspace/Delete on macOS and Ctrl+Left/Right/Backspace/Delete elsewhere. Shift extends word selection. Multiline up/down preserves the preferred grapheme column across shorter logical lines until horizontal movement or edits. Masked password fields are deliberately unchanged. Full IME composition, pointer selection and wrapped visual-line navigation remain pending.
 
@@ -223,13 +223,19 @@ not replaced. Before Start, draft preferences are held in memory; cancelling
 or quitting does not commit them. Locked native file events and drops are
 bounded and can be cleared without deleting local files.
 
-Settings includes category filters and the All view. A restart banner lists the
-saved listener-affecting settings that differ from the current runtime (device
-name, bind address, visibility, download root, history). Discard saved restart
-changes restores those five settings only, leaving credentials, trusted devices
-and live preferences unchanged. A new receive directory is probed on a worker
-before saving. Theme, native notifications, tray close policy, auto-refresh and sidebar width
-take effect immediately. The sidebar starts collapsed and remembers the last
+Profile changes apply automatically. Choose Light, Dark (charcoal), or Midnight (navy)
+in setup or Settings. A valid device name appears in subsequent discovery replies
+and new transfers. Changing the receive folder affects new incoming connections
+after ShareCraft checks that the directory is writable. Turning off history stops
+new records and keeps existing history on disk.
+
+For network text fields, press Enter or leave the field to apply a complete value.
+ShareCraft binds a new address before releasing the current listener. If the new
+address is unavailable, the previous setting stays active. Disconnect remote
+sessions before editing their configuration. Changing settings never starts
+a remote connection.
+
+The sidebar starts collapsed and remembers the last
 choice. Use the top button to show or hide labels.
 
 External file drops highlight the staging zone or device row. A new selection

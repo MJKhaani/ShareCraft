@@ -4,23 +4,19 @@ use super::*;
 impl Launch {
     fn profile(&self, s: &Settings, c: Colors, window: &Window, cx: &mut Context<Self>) -> Div {
         let mut themes = widgets::segments(c);
-        for (label, dark) in [("Light", false), ("Midnight", true)] {
+        for (theme, label, icon, _, id) in Theme::OPTIONS {
             themes = themes.child(widgets::segment(
-                if dark {
-                    "setup-midnight"
-                } else {
-                    "setup-light"
-                },
-                if dark { Icon::Moon } else { Icon::Sun },
+                id,
+                icon,
                 label,
                 c,
-                s.dark_theme == dark,
+                Theme::current(s) == theme,
                 cx.listener(move |this, _, _, cx| {
                     if !this.busy()
                         && !this.picking
                         && let Some(s) = this.settings.as_mut()
                     {
-                        s.dark_theme = dark;
+                        theme.apply(s);
                         cx.notify();
                     }
                 }),
@@ -160,7 +156,7 @@ impl Launch {
         let path = s
             .download_dir
             .as_ref()
-            .map(|p| p.display().to_string())
+            .map(|p| display_path(p))
             .unwrap_or_else(|| "Choose a private folder".into());
         div()
             .flex()
@@ -521,7 +517,12 @@ impl Render for Launch {
             }
             return div().size_full().child(view.clone()).into_any_element();
         }
-        let c = Colors::new(self.settings.as_ref().is_some_and(|s| s.dark_theme));
+        let c = self
+            .settings
+            .as_ref()
+            .map(Theme::current)
+            .unwrap_or(Theme::Light)
+            .colors();
         if self.step == SetupStep::Identity && self.mode == IdentityMode::Existing {
             if !self.checked_keychain {
                 self.unlock_keychain(cx);

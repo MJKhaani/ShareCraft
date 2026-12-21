@@ -1,5 +1,7 @@
 //! UI-independent v2 protocol primitives. Discovery is untrusted.
 mod advertised_os;
+mod display_path;
+pub use display_path::display_path;
 pub mod discovery;
 pub mod identity_store;
 pub mod transfer;
