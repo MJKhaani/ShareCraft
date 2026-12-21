@@ -161,6 +161,7 @@ fn portable_login_state(path:&Path)->State{
 pub fn inspect(kind:Kind,exe:&Path)->io::Result<State>{
     if kind==Kind::NativeShare{return Ok(native_share_state(exe));}
     if !portable(){return if kind==Kind::Login{packaged_inspect()}else{Ok(State::Unavailable)};}
+    if kind==Kind::NotificationActivation{return super::win_protocol::inspect(exe);}
     let _apartment=Apartment::new()?;
     let (path,marker,args)=entry(kind)?;
     let state=inspect_at(&path,marker,args,exe)?;
@@ -168,6 +169,7 @@ pub fn inspect(kind:Kind,exe:&Path)->io::Result<State>{
 }
 pub fn apply(kind:Kind,change:Change,exe:&Path)->io::Result<()>{
     if !portable(){return if kind==Kind::Login{packaged_apply(change)}else{Err(invalid("packaged registration is managed by Windows"))};}
+    if kind==Kind::NotificationActivation{return super::win_protocol::apply(exe,change);}
     let _apartment=Apartment::new()?;
     let (path,marker,args)=entry(kind)?;
     if kind==Kind::Login&&change==Change::Enable&&inspect_at(&path,marker,args,exe)?==State::Enabled&&portable_login_state(&path)==State::LoginSuppressed{

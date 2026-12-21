@@ -68,3 +68,8 @@ The user may explicitly persist a preference to connect to the configured signal
 Encrypted sessions bound both reassembled bytes and authenticated record count, reject malformed encoded key lengths before decoding, zeroize intermediate plaintext buffers, and poison the session after replay/authentication errors, excessive fragmentation or nonce exhaustion. Native identity credential enrollment verifies the encrypted snapshot and running identity before keychain storage; keychain unlock rejects a changed slot. No plaintext credential fallback. These controls do not constitute an independent security audit.
 
 Handshake records are bounded to 4096 bytes before body allocation; the responder checks the contributory X25519 shared secret before sending its hello. Session keys are held in zeroizing buffers through handshake completion, and malformed authenticated JSON permanently closes the session API. These are local resource and error policies; the v2 wire format is unchanged.
+
+
+### Native notification activation boundaries
+
+Portable Windows cold activation is separately opt-in and permitted only after verifying the dedicated per-user URI resolves to the current executable. It accepts exactly one fixed open-window URI; external callers gain no file, transfer, navigation or identity privileges. Pending review/invitation alerts remain live-only. The registry owner marker is a conflict-management convention, not protection against another process running as the same Windows user. macOS checks the bundle identity and cancels stale waits; OS-retained result alerts contain generic text only. Notification expiry and removal remain best effort at the OS boundary.

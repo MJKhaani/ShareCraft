@@ -1278,7 +1278,7 @@ impl Desktop{
                 if matches!(state,integration::State::Disabled|integration::State::Repair|integration::State::XdgSuppressed){
                     item=item.child(button(format!("integration-enable-{}",kind.id()),if state==integration::State::Repair{"Repair"}else{"Enable"},c,false,cx.listener(move|this,_,_,cx|{this.integration.request(Some((kind,integration::Change::Enable)));cx.notify();})));
                 }
-                if matches!(state,integration::State::Enabled|integration::State::Repair|integration::State::ApprovalRequired|integration::State::LoginSuppressed|integration::State::LoginPolicyUnknown|integration::State::XdgSystemDefault|integration::State::PackageOverride){
+                if matches!(state,integration::State::Enabled|integration::State::Repair|integration::State::ApprovalRequired|integration::State::LoginSuppressed|integration::State::LoginPolicyUnknown|integration::State::AssociationPending|integration::State::XdgSystemDefault|integration::State::PackageOverride){
                     item=item.child(button(format!("integration-disable-{}",kind.id()),"Disable",c,false,cx.listener(move|this,_,_,cx|{this.integration.request(Some((kind,integration::Change::Disable)));cx.notify();})));
                 }
             }
@@ -1495,7 +1495,7 @@ impl Desktop{
                 .child(button("test-notification","Send test notification",c,false,cx.listener(|this,_,_,cx|{
                     this.notice=if this.notifier.test(){"Test queued; check OS notifications.".into()}else{"Enable notifications and allow five seconds between requests.".into()};cx.notify();
                 })))
-                .child(subtitle("Generic review and result alerts only. Stale queued review alerts are discarded when no review remains. No file names, device names, content or verification codes. Portable Windows requires the registered ShareCraft application launcher; enable or repair it in System integration. OS notification policy still applies.",c));
+                .child(subtitle("Generic review and result alerts only. Stale queued review alerts are discarded when no review remains. No file names, device names, content or verification codes. Portable Windows requires the registered ShareCraft application launcher; enable or repair it in System integration. Optional notification activation after exit uses a separate per-user registration for completed-transfer alerts. OS notification policy still applies.",c));
             #[cfg(windows)]
             if let Some(row)=self.integration.rows.iter().find(|row|row.kind==integration::Kind::Launcher){
                 notifications_panel=notifications_panel.child(subtitle(format!("Portable notification identity: {}",row.state.label()),c));

@@ -151,6 +151,7 @@ impl<S: Read + Write> Session<S> {
         if client { write_record(&mut stream, &serde_json::to_vec(&hello).map_err(io::Error::other)?)?; }
         let remote: Hello = serde_json::from_slice(&read_record_limited(&mut stream,MAX_HELLO_BYTES)?).map_err(io::Error::other)?;
         let remote_pk = verify_hello(&remote, !client)?;
+        if pk == remote_pk { return Err(invalid("reflected ephemeral key")); }
         let peer_id = STANDARD.encode(decode::<33>(&remote.public_key)?);
         if expected_peer.is_some_and(|p| p != peer_id) { return Err(invalid("peer identity mismatch")); }
         let shared = secret.diffie_hellman(&PublicKey::from(remote_pk));
@@ -255,8 +256,22 @@ mod tests {
     #[test] fn signed_hello() {
         let mut h=make_hello(&identity(),&[7;32],true).unwrap();
         assert_eq!(verify_hello(&h,true).unwrap(),[7;32]);
+        assert!(verify_hello(&h,false).is_err());
         h.ecdhe.public_key=STANDARD.encode([8;32]);
         assert!(verify_hello(&h,true).is_err());
+    }
+    #[test] fn server_rejects_invalid_peer_before_sending_hello(){
+        for (ephemeral,expected) in [([0u8;32],None),([7u8;32],Some("wrong peer"))] {
+            let hello=make_hello(&identity(),&ephemeral,true).unwrap();
+            let mut input=Vec::new();
+            write_record(&mut input, &serde_json::to_vec(&hello).unwrap()).unwrap();
+            struct Transcript<'a>{input:std::io::Cursor<Vec<u8>>,output:&'a mut Vec<u8>}
+            impl Read for Transcript<'_>{fn read(&mut self,b:&mut[u8])->io::Result<usize>{self.input.read(b)}}
+            impl Write for Transcript<'_>{fn write(&mut self,b:&[u8])->io::Result<usize>{self.output.write(b)}fn flush(&mut self)->io::Result<()>{Ok(())}}
+            let mut output=Vec::new();
+            assert!(Session::handshake(Transcript{input:std::io::Cursor::new(input),output:&mut output},&identity(),false,expected).is_err());
+            assert!(output.is_empty());
+        }
     }
     fn fixture_session(stream:std::io::Cursor<Vec<u8>>)->Session<std::io::Cursor<Vec<u8>>>{
         Session{stream,rx:ChaCha20Poly1305::new_from_slice(&[7;32]).unwrap(),tx:ChaCha20Poly1305::new_from_slice(&[7;32]).unwrap(),
