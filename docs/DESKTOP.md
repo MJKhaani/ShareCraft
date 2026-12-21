@@ -209,3 +209,43 @@ Build on the native amd64 FreeBSD release used by desktop CI: `python3 scripts/p
 ### Package-aware system integration
 
 For the native DEB/RPM (/usr) and FreeBSD PKG (/usr/local) layouts, Settings and headless status recognize the exact installed launcher when the running executable belongs to that layout. The package launcher is read-only; existing marked per-user duplicates can be removed, while foreign entries are never replaced. Windows shows a read-only native-share installation indicator based on package identity; macOS reports whether the Share Extension payload is present inside the app bundle. These indicators do not certify shell registration, signatures, OS approval or visible menu availability. Manage the native menu through the package installer or OS settings. Actual desktop-session verification is still required.
+
+### Guided setup, settings categories and recipient-safe drag-and-drop
+
+First run now uses four navigable steps: device profile (name, numeric listener,
+theme), writable receive directory, privacy (visibility/history/auto-refresh/
+notifications), and identity review/create/unlock. Profiles with an existing
+configured receive directory start at the direct identity screen; Review setup
+preferences opens the preceding steps. Back clears typed passphrases; credentials
+are never included in settings. The startup worker checks a private temporary
+file can be created and removed from the receive directory before creating a new
+encrypted identity. Startup errors are retryable, and an existing identity is
+not replaced. Before Start, draft preferences are held in memory; cancelling
+or quitting does not commit them. Locked native file events and drops are
+bounded and can be cleared without deleting local files.
+
+Settings includes category filters and the All view. A restart banner lists the
+saved listener-affecting settings that differ from the current runtime (device
+name, bind address, visibility, download root, history). Discard saved restart
+changes restores those five settings only, leaving credentials, trusted devices
+and live preferences unchanged. A new receive directory is probed on a worker
+before saving. Theme, native notifications, tray close policy, auto-refresh and
+extra page drop-zone visibility are immediate preferences. New config fields
+have backward-compatible defaults (auto-refresh off, extra drop zones on).
+
+External file drops highlight the staging zone or device row. A new selection
+with a selected peer, or a targeted device drop, binds the staged files to that
+peer key; changing the Devices selection cannot silently retarget Send or Queue.
+Explicitly assign the new selected peer or remove the assignment in the file
+review. Generic unassigned selections still require explicit recipient/send
+review, and remote sends must match a bound peer key or remove the binding.
+Clear/removing the final item clears the assignment. Device targets, the
+general staging area, optional sidebar drop target on other pages, and the
+locked setup drop zone stage paths only; no network transfer or approval is
+automatic. Native shell drag payloads and GUI behavior need acceptance testing
+on Windows, macOS, Linux and FreeBSD desktops.
+
+Regression coverage includes bounded atomic drop assignments, old settings
+schema defaults, pending service change calculation, wizard transitions and a
+writable-directory probe. Linux remote GUI acceptance exercises review steps
+for a configured profile and the fast unlock path for the other profile.

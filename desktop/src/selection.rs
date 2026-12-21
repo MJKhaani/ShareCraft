@@ -4,7 +4,7 @@ const MAX_PATHS:usize=1024;
 const MAX_PATH_BYTES:usize=1024*1024;
 const PAGE_SIZE:usize=12;
 #[derive(Default)]
-pub struct Selection{paths:Vec<PathBuf>,page:usize}
+pub struct Selection{paths:Vec<PathBuf>,page:usize,recipient:Option<String>}
 impl Selection{
     pub fn len(&self)->usize{self.paths.len()}
     pub fn is_empty(&self)->bool{self.paths.is_empty()}
@@ -17,10 +17,20 @@ impl Selection{
     }
     pub fn next(&mut self){self.page=(self.page+1).min(self.page_count()-1);}
     pub fn previous(&mut self){self.page=self.page.saturating_sub(1);}
-    pub fn clear(&mut self){self.paths.clear();self.page=0;}
+    pub fn recipient(&self)->Option<&str>{self.recipient.as_deref()}
+    pub fn assign(&mut self,key:String){if !self.is_empty(){self.recipient=Some(key);}}
+    pub fn unassign(&mut self){self.recipient=None;}
+    pub fn clear(&mut self){self.paths.clear();self.page=0;self.recipient=None;}
     pub fn remove(&mut self,path:&Path){
-        self.paths.retain(|p|p.as_path()!=path);self.page=self.page.min(self.page_count()-1);
+        self.paths.retain(|p|p.as_path()!=path);self.page=self.page.min(self.page_count()-1);if self.is_empty(){self.recipient=None;}
     }
+    pub fn add_for(&mut self,key:&str,paths:Vec<PathBuf>)->Result<(),&'static str>{
+        if !self.is_empty()&&self.recipient()!=Some(key){return Err("Staged files are unassigned or assigned elsewhere. Assign the selected device explicitly before dropping more files.");}
+        self.add(paths)?;
+        if !self.is_empty(){self.assign(key.to_owned());}
+        Ok(())
+    }
+    pub fn accepts(&self,key:&str)->bool{self.recipient().is_none_or(|target|target==key)}
     pub fn add(&mut self,paths:Vec<PathBuf>)->Result<(),&'static str>{
         if paths.len()>MAX_PATHS{return Err("Maximum 1024 items per selection; selection unchanged.");}
         let mut next=self.paths.clone();
@@ -39,6 +49,19 @@ impl Selection{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn targeted_drops_cannot_retarget_existing_selection(){
+        let root=std::env::current_dir().unwrap();let mut s=Selection::default();
+        let one=root.join("one");let two=root.join("two");
+        s.add_for("peer-a",vec![one.clone()]).unwrap();
+        assert!(s.add_for("peer-b",vec![two.clone()]).is_err());
+        assert_eq!(s.paths(),&[one.clone()]);assert!(!s.accepts("peer-b"));
+        assert!(s.add_for("peer-a",vec![PathBuf::from("relative")]).is_err());
+        assert_eq!(s.recipient(),Some("peer-a"));
+        s.assign("peer-b".into());s.add_for("peer-b",vec![two]).unwrap();
+        s.clear();assert!(s.recipient().is_none());
+        s.add(vec![one.clone()]).unwrap();assert!(s.add_for("peer-a",vec![one.clone()]).is_err());
+        s.assign("peer-a".into());s.remove(&one);assert!(s.recipient().is_none());
+    }
     #[test]fn page_remove_and_clamp(){
         let root=std::env::current_dir().unwrap();let mut s=Selection::default();
         let items=(0..25).map(|i|root.join(format!("file-{i}"))).collect::<Vec<_>>();

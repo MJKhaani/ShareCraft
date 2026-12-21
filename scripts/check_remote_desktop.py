@@ -319,9 +319,16 @@ class LoopbackJourney:
         click(receiver, "accept")
         find_text(sender, "text acknowledged", seconds=45)
         click(receiver, "copy received text")
-        contents = command("xclip", "-selection", "clipboard", "-out", capture_output=True).stdout
-        if contents != body.encode("utf-8"):
-            raise RuntimeError("Received remote message did not match the sent text")
+        # The X11 selection owner responds asynchronously after the UI click.
+        # Retry reading, not approving or copying again; exact bytes remain required.
+        deadline = time.monotonic() + 10
+        while True:
+            read = sp.run(("xclip", "-selection", "clipboard", "-out"), capture_output=True, timeout=5)
+            if read.returncode == 0 and read.stdout == body.encode("utf-8"):
+                break
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Received remote message did not match the sent text")
+            time.sleep(0.2)
         for window in (sender, receiver):
             command("xdotool", "windowraise", window, "windowfocus", "--sync", window)
             click(window, "devices")
@@ -339,6 +346,16 @@ class LoopbackJourney:
         for name, window in windows.items():
             command("xdotool", "windowraise", window, "windowfocus", "--sync", window)
             print(f"Unlocking disposable {name} profile.", flush=True)
+            if name == "sender":
+                # Exercise the full review wizard with an already configured
+                # folder. Receiver separately covers the direct unlock path.
+                click(window, "review setup preferences")
+                find_text(window, "listening address")
+                click(window, "continue")
+                find_text(window, "choose folder", control=True)
+                click(window, "continue")
+                find_text(window, "retain redacted history")
+                click(window, "continue")
             type_passphrase(window, self.passwords[name])
             click(window, "start sharecraft")
             find_text(window, "listening for invitations")

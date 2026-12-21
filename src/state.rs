@@ -50,6 +50,7 @@ pub fn endpoint_ok(a:SocketAddr)->bool{
     true
 }
 fn default_dark_theme()->bool{true}
+fn default_drop_on_other_pages()->bool{true}
 #[derive(Clone,Debug,Serialize,Deserialize)]
 pub struct Settings{
     pub version:u32,
@@ -64,6 +65,10 @@ pub struct Settings{
     pub background_on_close:bool,
     #[serde(default)]
     pub native_notifications:bool,
+    #[serde(default)]
+    pub auto_refresh_devices:bool,
+    #[serde(default="default_drop_on_other_pages")]
+    pub drop_on_other_pages:bool,
     pub trusted_devices:BTreeMap<String,String>,
     #[serde(default)]
     pub presence_viewers:std::collections::BTreeSet<String>,
@@ -73,7 +78,7 @@ pub struct Settings{
     pub remote:crate::remote_config::RemoteConfig,
 }
 impl Default for Settings{
-    fn default()->Self{Self{version:1,device_name:"ShareCraft".into(),listen:"0.0.0.0:52638".parse().unwrap(),discoverable:false,download_dir:None,retain_history:false,dark_theme:true,background_on_close:false,native_notifications:false,trusted_devices:BTreeMap::new(),presence_viewers:Default::default(),saved_endpoints:BTreeMap::new(),remote:Default::default()}}
+    fn default()->Self{Self{version:1,device_name:"ShareCraft".into(),listen:"0.0.0.0:52638".parse().unwrap(),discoverable:false,download_dir:None,retain_history:false,dark_theme:true,background_on_close:false,native_notifications:false,auto_refresh_devices:false,drop_on_other_pages:true,trusted_devices:BTreeMap::new(),presence_viewers:Default::default(),saved_endpoints:BTreeMap::new(),remote:Default::default()}}
 }
 impl Settings{
     pub fn validate(&self)->io::Result<()>{
@@ -157,14 +162,15 @@ mod tests{
     use super::*;
     #[test]fn settings_roundtrip_and_invalid_version(){
         let dir=tempfile::tempdir().unwrap();let path=dir.path().join("settings.json");
-        let mut s=Settings::load(&path).unwrap();assert!(!s.discoverable);assert!(!s.retain_history);
-        s.device_name="My Desktop".into();s.dark_theme=false;s.background_on_close=true;s.native_notifications=true;s.save(&path).unwrap();
+        let mut s=Settings::load(&path).unwrap();assert!(!s.discoverable);assert!(!s.retain_history);assert!(!s.auto_refresh_devices);assert!(s.drop_on_other_pages);
+        s.device_name="My Desktop".into();s.dark_theme=false;s.background_on_close=true;s.native_notifications=true;s.auto_refresh_devices=true;s.drop_on_other_pages=false;s.save(&path).unwrap();
+        assert!(Settings::load(&path).unwrap().auto_refresh_devices);assert!(!Settings::load(&path).unwrap().drop_on_other_pages);
         assert!(Settings::load(&path).unwrap().native_notifications);
         assert!(Settings::load(&path).unwrap().background_on_close);
         assert!(!Settings::load(&path).unwrap().dark_theme);
         assert_eq!(Settings::load(&path).unwrap().device_name,"My Desktop");
-        let mut raw:serde_json::Value=serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();raw.as_object_mut().unwrap().remove("dark_theme");raw.as_object_mut().unwrap().remove("background_on_close");raw.as_object_mut().unwrap().remove("native_notifications");
-        fs::write(&path,serde_json::to_vec(&raw).unwrap()).unwrap();assert!(Settings::load(&path).unwrap().dark_theme);assert!(!Settings::load(&path).unwrap().background_on_close);assert!(!Settings::load(&path).unwrap().native_notifications);
+        let mut raw:serde_json::Value=serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();raw.as_object_mut().unwrap().remove("dark_theme");raw.as_object_mut().unwrap().remove("background_on_close");raw.as_object_mut().unwrap().remove("native_notifications");raw.as_object_mut().unwrap().remove("auto_refresh_devices");raw.as_object_mut().unwrap().remove("drop_on_other_pages");
+        fs::write(&path,serde_json::to_vec(&raw).unwrap()).unwrap();assert!(!Settings::load(&path).unwrap().auto_refresh_devices);assert!(Settings::load(&path).unwrap().drop_on_other_pages);assert!(Settings::load(&path).unwrap().dark_theme);assert!(!Settings::load(&path).unwrap().background_on_close);assert!(!Settings::load(&path).unwrap().native_notifications);
         raw["version"]=9.into();
         fs::write(&path,serde_json::to_vec(&raw).unwrap()).unwrap();assert!(Settings::load(&path).is_err());
     }

@@ -160,3 +160,5 @@ Native installer previews include Debian DEB, Fedora RPM, FreeBSD PKG, macOS DMG
 Optional protected tag workflows build a trusted, timestamped Windows MSIX, notarized macOS DMGs with the Share Extension, and signed APT/RPM/FreeBSD repository snapshots. Configure signing credentials and deployment in [Native release signing](docs/RELEASE_SIGNING.md). Default releases remain unsigned previews until explicitly enabled.
 
 Free development builds now include a self-signed Windows MSIX test bundle, ad-hoc-signed macOS DMG previews, and three ephemeral-key package repository snapshots. These are not production trust anchors; see the [development installation and certificate guide](docs/RELEASE_SIGNING.md#free-development-distribution-no-purchased-credentials).
+
+First launch has a guided four-step setup; existing profiles retain direct unlock. Settings categories differentiate live preferences from restart-required service changes. File drops provide target feedback and keep an assigned device key until explicitly changed. See [desktop build guide](docs/DESKTOP.md#guided-setup-settings-categories-and-recipient-safe-drag-and-drop).

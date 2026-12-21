@@ -5,6 +5,7 @@ pub const MAX_BYTES:usize=1024*1024;
 /// Transactional merge of native launch batches while setup is locked.
 /// Bound native path bytes too; each source can deliver many individually valid batches.
 pub fn merge_paths(existing:&[PathBuf],incoming:Vec<PathBuf>)->Result<Vec<PathBuf>,&'static str>{
+    if existing.len()>MAX_PATHS||incoming.len()>MAX_PATHS{return Err("Native selection exceeds 1024 paths; previous selection preserved.");}
     let mut next=existing.to_vec();
     for path in incoming{
         if !path.is_absolute(){return Err("Native selection requires absolute local paths.");}
@@ -63,6 +64,7 @@ mod tests{
         assert!(service_paths(vec![]).is_err());
         let full:Vec<_>=(0..MAX_PATHS).map(|i|root.join(format!("item-{i}"))).collect();
         assert!(merge_paths(&full,vec![one.clone()]).is_err());
+        assert!(merge_paths(&[],vec![one.clone();MAX_PATHS+1]).is_err());
         assert_eq!(full.len(),MAX_PATHS);
         assert!(merge_paths(&[],vec![root.join("a".repeat(MAX_BYTES))]).is_err());
     }

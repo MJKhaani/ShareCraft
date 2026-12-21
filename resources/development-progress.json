@@ -34,7 +34,7 @@
     {
       "feature": "Settings and configuration",
       "label": "Settings & configuration",
-      "percent": 90
+      "percent": 96
     },
     {
       "feature": "Transfer history",
@@ -49,12 +49,12 @@
     {
       "feature": "Desktop GUI",
       "label": "Desktop GUI",
-      "percent": 89
+      "percent": 90
     },
     {
       "feature": "Graphical setup wizard",
       "label": "Graphical setup wizard",
-      "percent": 89
+      "percent": 96
     },
     {
       "feature": "CI and release automation",
@@ -74,7 +74,7 @@
     {
       "feature": "Drag-and-drop sharing",
       "label": "Drag-and-drop sharing",
-      "percent": 79
+      "percent": 92
     },
     {
       "feature": "Native share-menu integration",

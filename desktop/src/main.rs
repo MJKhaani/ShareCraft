@@ -12,6 +12,7 @@ mod integration;
 mod nautilus;
 mod text_edit;
 mod selection;
+mod setup_flow;
 mod rates;
 mod preflight;
 mod send_queue;
@@ -27,6 +28,7 @@ mod turn_secret;
 mod remote_reconnect;
 use text_edit::Editor;
 use selection::Selection;
+use setup_flow::Step as SetupStep;
 use std::{cell::Cell,rc::Rc};
 use gpui::{App,Application,Bounds,ClickEvent,ClipboardItem,Context,Div,IntoElement,PathPromptOptions,Render,SharedString,Window,WindowBounds,WindowOptions,div,prelude::*,px,rgb,size};
 use runtime::Runtime;
@@ -43,6 +45,12 @@ use std::{net::SocketAddr,sync::mpsc,thread,time::Duration};
 enum Page{Devices,Transfers,History,Settings,Diagnostics}
 impl Page{
     fn label(self)->&'static str{match self{Self::Devices=>"Devices",Self::Transfers=>"Transfers",Self::History=>"History",Self::Settings=>"Settings",Self::Diagnostics=>"Diagnostics"}}
+}
+#[derive(Clone,Copy,PartialEq,Eq)]
+enum SettingsSection{All,General,Sharing,Privacy,Remote,Integration,Devices}
+impl SettingsSection{
+    fn label(self)->&'static str{match self{Self::All=>"All",Self::General=>"General",Self::Sharing=>"Sharing",Self::Privacy=>"Privacy",Self::Remote=>"Remote",Self::Integration=>"Integration",Self::Devices=>"Remembered devices"}}
+    fn shows(self,section:Self)->bool{self==Self::All||self==section}
 }
 #[derive(Clone,Copy,PartialEq,Eq)]
 enum TransferFilter{All,Pending,Active,Queued,Finished}
@@ -85,7 +93,7 @@ fn title(s:impl Into<SharedString>)->Div{div().text_xl().font_weight(gpui::FontW
 fn subtitle(s:impl Into<SharedString>,c:Colors)->Div{div().text_sm().text_color(rgb(c.muted)).child(s.into())}
 
 struct Desktop{
-    rt:Runtime,page:Page,dark:bool,
+    rt:Runtime,page:Page,dark:bool,settings_section:SettingsSection,
     peers:Vec<Peer>,selected:Option<String>,
     scan:Option<mpsc::Receiver<std::io::Result<Vec<discovery::Peer>>>>,
     notice:String,opening_picker:bool,
@@ -145,6 +153,7 @@ impl Desktop{
             }
         }).detach();
         let dark=rt.settings.dark_theme;
+        let auto_scan=rt.settings.auto_refresh_devices;
         let notifier=notifications::Notifier::new(rt.settings.native_notifications);
         let name_draft=Editor::new(rt.settings.device_name.clone());let listen_draft=Editor::new(rt.settings.listen.to_string());
         let remote_enabled=rt.settings.remote.enabled;
@@ -161,7 +170,7 @@ impl Desktop{
             }
             controller
         };
-        Self{remote_enabled,remote_startup,remote_relay_only,remote_advertise,remote_query,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]turn_secret:None,#[cfg(feature="remote-connectivity")]turn_keychain_busy:false,#[cfg(feature="remote-connectivity")]turn_url:Editor::default(),#[cfg(feature="remote-connectivity")]turn_user:Editor::default(),#[cfg(feature="remote-connectivity")]turn_password:Zeroizing::new(Vec::new()),#[cfg(feature="remote-connectivity")]turn_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_controller,#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_text:Editor::default(),#[cfg(feature="remote-connectivity")]remote_text_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,dark,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,ime:Default::default(),integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),history_view:Default::default(),unlock_credential_busy:false,unlock_credential_confirm:false,#[cfg(target_os="macos")]share_inbox:Default::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
+        Self{remote_enabled,remote_startup,remote_relay_only,remote_advertise,remote_query,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]turn_secret:None,#[cfg(feature="remote-connectivity")]turn_keychain_busy:false,#[cfg(feature="remote-connectivity")]turn_url:Editor::default(),#[cfg(feature="remote-connectivity")]turn_user:Editor::default(),#[cfg(feature="remote-connectivity")]turn_password:Zeroizing::new(Vec::new()),#[cfg(feature="remote-connectivity")]turn_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_controller,#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_text:Editor::default(),#[cfg(feature="remote-connectivity")]remote_text_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,dark,settings_section:SettingsSection::All,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,ime:Default::default(),integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),history_view:Default::default(),unlock_credential_busy:false,unlock_credential_confirm:false,#[cfg(target_os="macos")]share_inbox:Default::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
     }
     fn tick(&mut self){
         self.rt.reap_failed_receiver();
@@ -279,10 +288,11 @@ impl Desktop{
     fn stage_files(&mut self,paths:Vec<PathBuf>)->bool{
         if paths.is_empty(){return false;}
         let before=self.pending_files.len();
+        let selected=self.selected_peer().map(|peer|peer.key);
         match self.pending_files.add(paths){
             Ok(())=>{
                 let added=self.pending_files.len()-before;
-                if added>0{self.preflight.invalidate();}
+                if added>0{self.preflight.invalidate();if before==0{if let Some(key)=selected{self.pending_files.assign(key);}}}
                 self.notice=format!("{added} new item(s) staged; {} total. Review files and recipient before sending.",self.pending_files.len());true
             }
             Err(message)=>{self.notice=message.into();false}
@@ -290,10 +300,30 @@ impl Desktop{
     }
     fn stage_for_peer(&mut self,key:&str,paths:Vec<PathBuf>){
         if !self.peers.iter().any(|p|p.key==key){self.notice="Device no longer available.".into();return;}
-        if !self.pending_files.is_empty()&&self.selected.as_deref()!=Some(key){
-            self.notice="Existing staged files are for another selection. Clear them or explicitly select this device before dropping.".into();return;
+        if paths.is_empty(){return;}
+        let before=self.pending_files.len();
+        match self.pending_files.add_for(key,paths){
+            Ok(())=>{
+                let added=self.pending_files.len()-before;
+                if added>0{self.preflight.invalidate();}
+                self.select_peer_key(key.to_owned());
+                self.notice=format!("{added} new item(s) staged for this device; {} total. Review before sending.",self.pending_files.len());
+            }
+            Err(message)=>self.notice=message.into(),
         }
-        if self.stage_files(paths){self.select_peer_key(key.to_owned());}
+    }
+    fn set_auto_refresh(&mut self){
+        let mut next=self.rt.settings.clone();next.auto_refresh_devices=!self.auto_scan;
+        let result=self.rt.save_settings(next);
+        if result.is_ok(){
+            self.auto_scan=self.rt.settings.auto_refresh_devices;
+            if self.auto_scan{self.refresh();}
+        }
+        self.report(result,"Auto-refresh preference saved.");
+    }
+    fn file_peer_allowed(&mut self,key:&str)->bool{
+        if self.pending_files.accepts(key){true}
+        else{self.notice="Staged files are assigned to another device. Review the selection and explicitly change its recipient.".into();false}
     }
     fn dispatch_queue(&mut self){
         if self.send_queue.is_empty()||self.send_queue.paused(){return;}
@@ -314,6 +344,7 @@ impl Desktop{
     fn enqueue_selected(&mut self,files:bool){
         if !files&&self.ime.active(0){self.notice="Finish or cancel text composition before queueing.".into();return;}
         let Some(peer)=self.selected_peer()else{self.notice="Select a recipient first.".into();return;};
+        if files&&!self.file_peer_allowed(&peer.key){return;}
         let recipient=send_queue::Recipient{address:peer.address,key:peer.key,label:peer.name};
         let payload=if files{send_queue::Payload::Files(self.pending_files.paths().to_vec())}
             else{send_queue::Payload::Text(self.draft.text().to_owned())};
@@ -336,7 +367,7 @@ impl Desktop{
     }
     fn send_pending(&mut self){
         let Some(peer)=self.selected_peer()else{self.notice="Select a recipient first.".into();return;};
-        if self.pending_files.is_empty(){return;}
+        if self.pending_files.is_empty()||!self.file_peer_allowed(&peer.key){return;}
         let result=self.rt.manager.send_files(peer.address,peer.key,self.pending_files.paths().to_vec());
         if result.is_ok(){self.pending_files.clear();self.preflight.invalidate();self.transfer_filter=TransferFilter::All;self.page=Page::Transfers;}
         self.report(result,"File job started. Compare codes with the recipient.");
@@ -616,6 +647,7 @@ impl Desktop{
             .child(button("remote-send-files","Send staged files remotely",c,false,cx.listener(|this,_,_,cx|{
                 let key=this.remote_peer.text().trim().to_owned();
                 if key==this.rt.manager.public_id(){this.notice="Cannot send to your own identity.".into();return;}
+                if !this.file_peer_allowed(&key){cx.notify();return;}
                 let result=this.remote_controller.files(key,this.pending_files.paths().to_vec());
                 this.report(result,"Remote file request queued; selection retained.");cx.notify();
             })))
@@ -797,24 +829,32 @@ impl Desktop{
         if self.opening_picker{return;}
         self.opening_picker=true;
         let picker=cx.prompt_for_paths(PathPromptOptions{files:false,directories:true,multiple:false,prompt:Some("Choose a private receive directory".into())});
+        let background=cx.background_executor().clone();
+        let mut draft=self.rt.settings.clone();
         cx.spawn(async move |view,cx|{
-            let result=picker.await;
+            let result=match picker.await{
+                Ok(Ok(Some(paths))) if !paths.is_empty()=>{
+                    draft.download_dir=paths.into_iter().next();
+                    background.spawn(async move{setup_flow::writable_receive_path(&draft)}).await.map(Some)
+                }
+                Ok(Ok(_))=>Ok(None),
+                _=>Err(std::io::Error::other("Native directory picker unavailable")),
+            };
             let _=view.update(cx,|this,cx|{
                 this.opening_picker=false;
-                if let Ok(Ok(Some(paths)))=result{
-                    if let Some(path)=paths.first(){
-                        match std::fs::canonicalize(path){
-                            Ok(path) if path.is_dir()=>{let mut s=this.rt.settings.clone();s.download_dir=Some(path);this.save(s);}
-                            _=>this.notice="Choose an existing directory.".into(),
-                        }
-                    }
+                match result{
+                    Ok(Some(path))=>{let mut s=this.rt.settings.clone();s.download_dir=Some(path);this.save(s);}
+                    Ok(None)=>this.notice="Directory selection cancelled.".into(),
+                    Err(e)=>this.notice=format!("Choose an existing writable receive directory: {e}"),
                 }
                 cx.notify();
             });
         }).detach();
     }
     fn save(&mut self,settings:Settings){
-        let r=self.rt.save_settings(settings);self.report(r,"Settings saved. Restart ShareCraft to apply service changes.");
+        let r=self.rt.save_settings(settings);
+        let message=if self.rt.pending_service_changes().is_empty(){"Settings saved; no restart required."}else{"Settings saved. Restart ShareCraft to apply service changes."};
+        self.report(r,message);
     }
     #[cfg(target_os="macos")]
     fn share_discard_idle(&self)->bool{
@@ -893,7 +933,7 @@ impl Desktop{
             .child(div().flex().flex_wrap().gap_2()
                 .child(button("scan",if self.scan.is_some(){"Scanning…"}else{"Refresh devices"},c,true,cx.listener(|this,_,_,cx|{this.refresh();cx.notify();})))
                 .child(button("manual","Paste peer address + key",c,false,cx.listener(|this,_,_,cx|{this.paste_peer(cx);cx.notify();})))
-                .child(button("auto-scan",if self.auto_scan{"Stop auto-refresh"}else{"Auto-refresh"},c,false,cx.listener(|this,_,_,cx|{this.auto_scan=!this.auto_scan;if this.auto_scan{this.refresh();}cx.notify();}))));
+                .child(button("auto-scan",if self.auto_scan{"Stop auto-refresh"}else{"Auto-refresh"},c,false,cx.listener(|this,_,_,cx|{this.set_auto_refresh();cx.notify();}))));
         #[cfg(feature="remote-connectivity")]
         {list=list.child(self.remote_devices(c,window,cx));}
         list=list.child(panel(c).child("Direct connection")
@@ -919,7 +959,7 @@ impl Desktop{
             let trusted=self.rt.settings.trusted_devices.get(&p.key);
             let label=if let Some(label)=trusted{format!("{label} · remembered key")}else{p.name.chars().filter(|ch|!ch.is_control()).take(80).collect::<String>()};
             let drop_key=key.clone();
-            list=list.child(panel(c).child(div().id(SharedString::from(format!("peer-drop-{}",p.key))).flex().items_center().justify_between().gap_2()
+            list=list.child(panel(c).child(div().id(SharedString::from(format!("peer-drop-{}",p.key))).rounded_md().border_1().border_color(rgb(c.border)).p_2().drag_over::<ExternalPaths>(move|style,_,_,_|style.bg(rgb(c.raised)).border_color(rgb(c.accent))).flex().items_center().justify_between().gap_2()
                 .child(device_avatar(&p.key,c))
                 .child(div().flex_1().min_w_0().flex().flex_col().gap_1().child(label).child(subtitle(format!("{} · {}",p.address,p.kind.chars().filter(|ch|!ch.is_control()).take(30).collect::<String>()),c)))
                 .child(button(format!("select-{}",p.key),if selected{"Selected"}else{"Select"},c,selected,cx.listener(move|this,_,_,cx|{this.select_peer_key(key.clone());cx.notify();})))
@@ -947,7 +987,7 @@ impl Desktop{
         {list=list.child(self.share_inbox_panel(c,cx));}
         list=list.child(panel(c).child("Prepare files and folders")
             .child(div().id("external-file-drop").p_5().rounded_lg().border_1().border_color(rgb(c.accent))
-                .bg(rgb(c.raised)).child("Drop files or folders here")
+                .bg(rgb(c.raised)).drag_over::<ExternalPaths>(move|style,_,_,_|style.border_color(rgb(c.text)).bg(rgb(c.panel))).child("Drop files or folders here")
                 .child(subtitle("Files are staged for review. No transfer starts from a drop. Up to 1024 items and 1 MiB of path data.",c))
                 .on_drop(cx.listener(|this,paths:&ExternalPaths,_,cx|{this.stage_files(paths.paths().to_vec());cx.notify();})))
             .child(div().flex().flex_wrap().gap_2()
@@ -956,6 +996,22 @@ impl Desktop{
         if !self.pending_files.is_empty(){
             let recipient=self.selected_peer().map(|p|format!("{} · {}",p.name.chars().filter(|ch|!ch.is_control()).take(80).collect::<String>(),p.address)).unwrap_or_else(||"No recipient selected".into());
             let mut review=panel(c).child(format!("{} selected item(s)",self.pending_files.len())).child(subtitle(format!("Recipient: {recipient}"),c));
+            if let Some(key)=self.pending_files.recipient(){
+                let name=self.peers.iter().find(|p|p.key==key).map(|p|p.name.chars().filter(|ch|!ch.is_control()).take(80).collect::<String>()).unwrap_or_else(||"Unavailable device".into());
+                review=review.child(subtitle(format!("Drop assignment: {name} · {key}"),c));
+                if self.selected.as_deref()!=Some(key){review=review.child(subtitle("Selected device differs from the assigned recipient. Sending is blocked until reviewed.",c));}
+                review=review.child(button("unassign-drop","Remove file recipient assignment",c,false,cx.listener(|this,_,_,cx|{this.pending_files.unassign();this.notice="Recipient assignment removed. Review the recipient before sending.".into();cx.notify();})));
+            }
+            if let Some(peer)=self.selected_peer(){
+                if self.pending_files.recipient()!=Some(peer.key.as_str()){
+                    let key=peer.key.clone();
+                    review=review.child(button("assign-drop","Assign files to selected device",c,false,cx.listener(move|this,_,_,cx|{
+                        if this.selected.as_deref()==Some(key.as_str()){
+                            this.pending_files.assign(key.clone());this.notice="File recipient assignment updated explicitly.".into();
+                        }cx.notify();
+                    })));
+                }
+            }
             for (index,path) in self.pending_files.visible().iter().enumerate(){
                 let selected=path.clone();
                 let name=path.file_name().map(|s|s.to_string_lossy().into_owned()).unwrap_or_else(||"Selected path".into());
@@ -1248,8 +1304,29 @@ impl Desktop{
     }
     fn settings(&self,c:Colors,window:&Window,cx:&mut Context<Self>)->Div{
         let s=&self.rt.settings;
-        let mut body=div().flex().flex_col().gap_3().child(title("Settings"))
-            .child(panel(c).child("Device and network")
+        let mut body=div().flex().flex_col().gap_3().child(title("Settings"));
+        let mut tabs=div().flex().flex_wrap().gap_2();
+        for section in [SettingsSection::All,SettingsSection::General,SettingsSection::Sharing,SettingsSection::Privacy,SettingsSection::Remote,SettingsSection::Integration,SettingsSection::Devices]{
+            tabs=tabs.child(button(format!("setting-section-{}",section.label()),section.label(),c,self.settings_section==section,cx.listener(move|this,_,_,cx|{
+                this.settings_section=section;this.ime.cancel();cx.notify();
+            })));
+        }
+        body=body.child(tabs);
+        let changes=self.rt.pending_service_changes();
+        if !changes.is_empty(){
+            body=body.child(panel(c).child("Restart required")
+                .child(subtitle(format!("Saved but not active: {}.",changes.join(", ")),c))
+                .child(button("restore-session-settings","Discard saved restart changes",c,false,cx.listener(|this,_,_,cx|{
+                    let result=this.rt.restore_service_settings();
+                    if result.is_ok(){
+                        this.name_draft=Editor::new(this.rt.settings.device_name.clone());
+                        this.listen_draft=Editor::new(this.rt.settings.listen.to_string());
+                    }
+                    this.report(result,"Saved service preferences restored to current session values.");cx.notify();
+                }))));
+        }
+        if self.settings_section.shows(SettingsSection::General){
+            body=body.child(panel(c).child("Device and network")
                 .child(div().flex().items_center().gap_2().child(device_avatar(&self.rt.manager.public_id(),c))
                     .child(div().flex().flex_col().gap_1().child(s.device_name.clone()).child(subtitle("Generated local avatar · not proof of identity",c))))
                 .child(subtitle("Device name",c)).child(self.field(1,c,window,cx))
@@ -1257,12 +1334,28 @@ impl Desktop{
                 .child(button("save-network","Save device and network settings",c,true,cx.listener(|this,_,_,cx|{this.save_network();cx.notify();})))
                 .child(button("reset-network","Reset unsaved edits",c,false,cx.listener(|this,_,_,cx|{this.name_draft=Editor::new(this.rt.settings.device_name.clone());this.listen_draft=Editor::new(this.rt.settings.listen.to_string());cx.notify();})))
                 .child(button("visible",if s.discoverable{"Disable visibility on next launch"}else{"Enable visibility on next launch"},c,false,cx.listener(|this,_,_,cx|{let mut s=this.rt.settings.clone();s.discoverable=!s.discoverable;this.save(s);cx.notify();})))
-                .child(button("theme",if self.dark{"Switch to light theme"}else{"Switch to dark theme"},c,false,cx.listener(|this,_,_,cx|{let mut next=this.rt.settings.clone();next.dark_theme=!this.dark;let r=this.rt.save_settings(next);if r.is_ok(){this.dark=this.rt.settings.dark_theme;}this.report(r,"Theme saved.");cx.notify();}))))
-            .child(self.remote_settings(c,window,cx))
-            .child(panel(c).child("Receive directory")
+                .child(button("theme",if self.dark{"Switch to light theme"}else{"Switch to dark theme"},c,false,cx.listener(|this,_,_,cx|{let mut next=this.rt.settings.clone();next.dark_theme=!this.dark;let r=this.rt.save_settings(next);if r.is_ok(){this.dark=this.rt.settings.dark_theme;}this.report(r,"Theme saved.");cx.notify();}))));
+        }
+        if self.settings_section.shows(SettingsSection::Remote){
+            body=body            .child(self.remote_settings(c,window,cx));
+        }
+        if self.settings_section.shows(SettingsSection::Sharing){
+            body=body            .child(panel(c).child("Receive directory")
                 .child(subtitle(s.download_dir.as_ref().map(|p|p.display().to_string()).unwrap_or_else(||"Not configured".into()),c))
-                .child(button("root","Choose receive directory",c,false,cx.listener(|this,_,_,cx|{this.choose_root(cx);cx.notify();}))))
-            .child(panel(c).child("Privacy")
+                .child(button("root","Choose receive directory",c,false,cx.listener(|this,_,_,cx|{this.choose_root(cx);cx.notify();}))));
+        }
+        if self.settings_section.shows(SettingsSection::Sharing){
+            body=body.child(panel(c).child("File staging and discovery")
+                .child(button("settings-auto-refresh",if self.auto_scan{"Auto-refresh devices: On"}else{"Auto-refresh devices: Off"},c,false,cx.listener(|this,_,_,cx|{this.set_auto_refresh();cx.notify();})))
+                .child(button("settings-page-drop",if s.drop_on_other_pages{"Drop zones on other pages: On"}else{"Drop zones on other pages: Off"},c,false,cx.listener(|this,_,_,cx|{
+                    let mut next=this.rt.settings.clone();next.drop_on_other_pages=!next.drop_on_other_pages;
+                    let result=this.rt.save_settings(next);this.report(result,"Drag-and-drop preference saved.");cx.notify();
+                })))
+                .child(subtitle(format!("Active receive directory: {}",self.rt.root.display()),c))
+                .child(subtitle("Dropping files only stages them. A device-targeted drop locks the recipient until explicitly changed.",c)));
+        }
+        if self.settings_section.shows(SettingsSection::Privacy){
+            body=body            .child(panel(c).child("Privacy")
                 .child(button("history-setting",if s.retain_history{"Disable history on next launch"}else{"Enable history on next launch"},c,false,cx.listener(|this,_,_,cx|{let mut s=this.rt.settings.clone();s.retain_history=!s.retain_history;this.save(s);cx.notify();}))))
             .child({
                 let mut credential=panel(c).child("Identity unlock credential")
@@ -1277,9 +1370,13 @@ impl Desktop{
                     }else{credential=credential.child(button("remove-unlock-credential","Remove saved unlock credential",c,false,cx.listener(|this,_,_,cx|{this.unlock_credential_confirm=true;cx.notify();})));}
                 }
                 credential
-            })
-            .child(self.system_integration(c,cx))
-            .child(panel(c).child("Background and system tray")
+            });
+        }
+        if self.settings_section.shows(SettingsSection::Integration){
+            body=body            .child(self.system_integration(c,cx));
+        }
+        if self.settings_section.shows(SettingsSection::Integration){
+            body=body            .child(panel(c).child("Background and system tray")
                 .child(subtitle(if self.tray_ready{"Native tray registered. Closing can minimize the window while the unlocked receiver stays active."}else{"Tray unavailable; closing exits normally. Use the ordinary minimize control."},c))
                 .child(button("background-close",if s.background_on_close{"Keep running on close: On"}else{"Keep running on close: Off"},c,false,cx.listener(|this,_,_,cx|{
                     let mut next=this.rt.settings.clone();next.background_on_close=!next.background_on_close;
@@ -1288,8 +1385,10 @@ impl Desktop{
                     this.report(result,"Background preference saved.");cx.notify();
                 })))
                 .child(subtitle("The receiver remains unlocked while minimized. Incoming transfers still require review and approval. Quit stops the receiver and cancels active transfers.",c))
-                .child(button("quit","Quit and cancel transfers",c,false,cx.listener(|this,_,_,cx|{this.close_policy.set(false);this.cancel_all_transfers();cx.quit();}))))
-            .child(panel(c).child("Native notifications")
+                .child(button("quit","Quit and cancel transfers",c,false,cx.listener(|this,_,_,cx|{this.close_policy.set(false);this.cancel_all_transfers();cx.quit();}))));
+        }
+        if self.settings_section.shows(SettingsSection::Integration){
+            body=body            .child(panel(c).child("Native notifications")
                 .child(subtitle(self.notifier.label(),c))
                 .child(button("native-notifications",if s.native_notifications{"Native notifications: On"}else{"Native notifications: Off"},c,false,cx.listener(|this,_,_,cx|{
                     let mut next=this.rt.settings.clone();next.native_notifications=!next.native_notifications;
@@ -1300,9 +1399,10 @@ impl Desktop{
                 .child(button("test-notification","Send test notification",c,false,cx.listener(|this,_,_,cx|{
                     this.notice=if this.notifier.test(){"Test queued; check OS notifications.".into()}else{"Enable notifications and allow five seconds between requests.".into()};cx.notify();
                 })))
-                .child(subtitle("Generic review and result alerts only. Stale queued review alerts are discarded when no review remains. No file names, device names, content or verification codes. OS notification policy still applies.",c)))
-            .child(subtitle("Restart to apply saved service changes. Theme changes take effect immediately.",c))
-            .child(title("Remembered devices"));
+                .child(subtitle("Generic review and result alerts only. Stale queued review alerts are discarded when no review remains. No file names, device names, content or verification codes. OS notification policy still applies.",c)));
+        }
+        if self.settings_section.shows(SettingsSection::Devices){
+            body=body.child(title("Remembered devices"));
         if s.trusted_devices.is_empty(){body=body.child(panel(c).child("No remembered devices."));}
         for (k,label) in &s.trusted_devices{
             let key=k.clone();
@@ -1330,6 +1430,7 @@ impl Desktop{
                 let mut next=this.rt.settings.clone();next.forget(&key);
                 let result=this.rt.save_settings(next);this.report(result,"Remembered device and endpoint removed.");cx.notify();
             }))));
+        }
         }
         body
     }
@@ -1436,6 +1537,12 @@ impl Render for Desktop{
             Page::Devices=>self.devices(c,window,cx),Page::Transfers=>self.transfers(c,cx),Page::History=>self.history(c,cx),
             Page::Settings=>self.settings(c,window,cx),Page::Diagnostics=>self.diagnostics(c,cx),
         };
+        if self.page!=Page::Devices&&self.rt.settings.drop_on_other_pages{
+            nav=nav.child(div().id("page-drop-zone").rounded_md().border_1().border_color(rgb(c.border)).p_3()
+                .drag_over::<ExternalPaths>(move|style,_,_,_|style.bg(rgb(c.raised)).border_color(rgb(c.accent)))
+                .child(subtitle("Drop files for review",c))
+                .on_drop(cx.listener(|this,paths:&ExternalPaths,_,cx|{if this.stage_files(paths.paths().to_vec()){this.page=Page::Devices;}cx.notify();})));
+        }
         div().size_full().flex().bg(rgb(c.bg)).text_color(rgb(c.text)).child(nav)
             .child(div().flex_1().min_w_0().min_h_0().flex().flex_col()
                 .child(div().flex_none().p_4().border_b_1().border_color(rgb(c.border))
@@ -1465,12 +1572,12 @@ fn masked(value:&[u8])->String{
 }
 struct Ready{rt:Runtime,remember:Option<(String,Zeroizing<Vec<u8>>)>}
 struct Launch{
-    settings:Option<Settings>,path:Option<PathBuf>,
+    settings:Option<Settings>,path:Option<PathBuf>,step:SetupStep,
     identity_path:Option<PathBuf>,mode:IdentityMode,
     password:Zeroizing<Vec<u8>>,confirmation:Zeroizing<Vec<u8>>,
     password_focus:FocusHandle,confirm_focus:FocusHandle,
-    setup_name:Editor,setup_name_focus:FocusHandle,
-    remember:bool,keychain_busy:bool,
+    setup_name:Editor,setup_name_focus:FocusHandle,setup_listen:Editor,setup_listen_focus:FocusHandle,
+    remember:bool,keychain_busy:bool,forget_confirm:bool,
     starting:Option<mpsc::Receiver<std::io::Result<Ready>>>,
     desktop:Option<gpui::Entity<Desktop>>,
     notice:String,picking:bool,
@@ -1506,7 +1613,9 @@ impl Launch{
             }
         }).detach();
         let setup_name=Editor::new(settings.as_ref().map(|s|s.device_name.clone()).unwrap_or_default());
-        Self{settings,path,identity_path,mode,setup_name,setup_name_focus:cx.focus_handle(),password:Zeroizing::new(Vec::new()),confirmation:Zeroizing::new(Vec::new()),password_focus:cx.focus_handle(),confirm_focus:cx.focus_handle(),remember:false,keychain_busy:false,starting:None,desktop:None,notice,picking:false,initial_paths,instance,native_events,tray:None,tray_attempted:false,close_policy,last_status:None}
+        let setup_listen=Editor::new(settings.as_ref().map(|s|s.listen.to_string()).unwrap_or_default());
+        let step=if settings.as_ref().is_some_and(|s|setup_flow::receive_path(s).is_ok()){SetupStep::Identity}else{SetupStep::Profile};
+        Self{settings,path,step,identity_path,mode,setup_name,setup_name_focus:cx.focus_handle(),setup_listen,setup_listen_focus:cx.focus_handle(),password:Zeroizing::new(Vec::new()),confirmation:Zeroizing::new(Vec::new()),password_focus:cx.focus_handle(),confirm_focus:cx.focus_handle(),remember:false,keychain_busy:false,forget_confirm:false,starting:None,desktop:None,notice,picking:false,initial_paths,instance,native_events,tray:None,tray_attempted:false,close_policy,last_status:None}
     }
     fn stage_launch(&mut self,paths:Vec<PathBuf>,window:&mut Window,cx:&mut Context<Self>){
         cx.activate(true);window.activate_window();
@@ -1656,14 +1765,39 @@ impl Launch{
             });
         }).detach();
     }
+    fn advance_setup(&mut self){
+        if self.busy()||self.picking{return;}
+        let Some(settings)=self.settings.as_ref()else{return;};
+        let mut draft=settings.clone();
+        if self.step==SetupStep::Profile{
+            match self.setup_listen.text().trim().parse::<SocketAddr>(){
+                Ok(address)=>draft.listen=address,
+                Err(_)=>{self.notice="Use a numeric IP:PORT listener address.".into();return;}
+            }
+        }
+        match self.step.next(&draft,self.setup_name.text()){
+            Ok(next)=>{self.settings=Some(draft);self.step=next;self.notice=format!("Step {} of 4",next.index());}
+            Err(e)=>self.notice=format!("Cannot continue: {e}"),
+        }
+    }
+    fn back_setup(&mut self){
+        if self.busy()||self.picking{return;}
+        if let Some(previous)=self.step.previous(){
+            self.clear_secrets();self.forget_confirm=false;self.step=previous;self.notice=format!("Step {} of 4",previous.index());
+        }
+    }
     fn clear_secrets(&mut self){self.password.zeroize();self.confirmation.zeroize();}
     fn take_password(&mut self)->Zeroizing<Vec<u8>>{
         self.confirmation.zeroize();
         std::mem::replace(&mut self.password,Zeroizing::new(Vec::new()))
     }
     fn begin(&mut self){
-        if self.busy()||self.picking{return;}
-        if self.settings.as_ref().and_then(|s|s.download_dir.as_ref()).is_none(){self.notice="Select a private receive directory first.".into();return;}
+        if self.busy()||self.picking||self.step!=SetupStep::Identity{return;}
+        if let Some(settings)=self.settings.as_ref(){
+            if let Err(e)=setup_flow::validate_profile(settings,self.setup_name.text()).and_then(|_|setup_flow::receive_path(settings).map(|_|())){
+                self.notice=format!("Review setup settings: {e}");return;
+            }
+        }else{return;}
         if self.mode==IdentityMode::Create&&(self.password.len()<12||*self.password!=*self.confirmation){
             self.notice="Use at least 12 UTF-8 bytes and matching passphrases.".into();return;
         }
@@ -1675,13 +1809,14 @@ impl Launch{
         if self.busy()||self.picking{return;}
         let (Some(mut settings),Some(path),Some(id_path))=(self.settings.clone(),self.path.clone(),self.identity_path.clone())else{return;};
         if settings.download_dir.is_none(){self.notice="Select a private receive directory first.".into();return;}
-        settings.device_name=self.setup_name.text().to_owned();
+        settings.device_name=self.setup_name.text().trim().to_owned();
         if let Err(e)=settings.validate(){self.notice=format!("Invalid setup settings: {e}. Check device name and network.");return;}
         let mode=self.mode;
         if mode==IdentityMode::Unavailable{return;}
         let(tx,rx)=mpsc::sync_channel(1);
         match thread::Builder::new().name("desktop-startup".into()).spawn(move||{
             let result=(||->std::io::Result<Ready>{
+                settings.download_dir=Some(setup_flow::writable_receive_path(&settings)?);
                 let (key,persistent):(SigningKey,bool)=match mode{
                     IdentityMode::Existing=>(identity_store::load(&id_path,&secret)?,true),
                     IdentityMode::Create=>{
@@ -1712,7 +1847,7 @@ impl Launch{
         }
     }
     fn unlock_keychain(&mut self,cx:&mut Context<Self>){
-        if self.busy()||self.picking||self.mode!=IdentityMode::Existing{return;}
+        if self.busy()||self.picking||self.step!=SetupStep::Identity||self.mode!=IdentityMode::Existing{return;}
         if self.settings.as_ref().and_then(|s|s.download_dir.as_ref()).is_none(){self.notice="Select a private receive directory first.".into();return;}
         let Some(path)=&self.identity_path else{return;};
         let slot=match identity_store::credential_slot(path){Ok(s)=>s,Err(_)=>{self.notice="Encrypted identity is unavailable or damaged.".into();return;}};
@@ -1737,7 +1872,8 @@ impl Launch{
         }).detach();
     }
     fn forget_keychain(&mut self,cx:&mut Context<Self>){
-        if self.busy()||self.mode!=IdentityMode::Existing{return;}
+        if self.busy()||self.mode!=IdentityMode::Existing||!self.forget_confirm{return;}
+        self.forget_confirm=false;
         let Some(path)=&self.identity_path else{return;};
         let Ok(slot)=identity_store::credential_slot(path)else{self.notice="Encrypted identity unavailable.".into();return;};
         self.keychain_busy=true;
@@ -1794,6 +1930,32 @@ impl Launch{
             Err(mpsc::TryRecvError::Empty)=>{},
         }
     }
+    fn setup_field(&self,listen:bool,c:Colors,window:&Window,cx:&mut Context<Self>)->impl IntoElement{
+        let (editor,focus)=if listen{(&self.setup_listen,&self.setup_listen_focus)}else{(&self.setup_name,&self.setup_name_focus)};
+        let focus=focus.clone();let focused=focus.is_focused(window);
+        div().id(if listen{"setup-listen"}else{"setup-device-name"}).track_focus(&focus).border_1()
+            .border_color(rgb(if focused{c.accent}else{c.border})).rounded_md().p_3()
+            .child(editor.display(focused,if listen{"Numeric IP:PORT"}else{"Device name"}))
+            .on_click(move|_,window,_|window.focus(&focus))
+            .on_key_down(cx.listener(move|this,event:&KeyDownEvent,_,cx|{
+                if this.busy(){return;}
+                let k=&event.keystroke;let shift=k.modifiers.shift;
+                let shortcut=(k.modifiers.control||k.modifiers.platform)&&!k.modifiers.alt;
+                let editor=if listen{&mut this.setup_listen}else{&mut this.setup_name};
+                let mut result=Ok(());
+                if shortcut{match k.key.as_str(){
+                    "a"=>editor.select_all(),
+                    "v"=>if let Some(text)=cx.read_from_clipboard().and_then(|item|item.text()){result=editor.insert(&text,256,false);},
+                    _=>return,
+                }}else{match k.key.as_str(){
+                    "left"=>editor.left(shift),"right"=>editor.right(shift),"home"=>editor.home(shift,true),"end"=>editor.end(shift,true),
+                    "backspace"=>editor.backspace(),"delete"=>editor.delete(),
+                    _=>if let Some(text)=&k.key_char{result=editor.insert(text,256,false);}else{return;},
+                }}
+                if let Err(message)=result{this.notice=message.into();}
+                cx.stop_propagation();cx.notify();
+            }))
+    }
     fn secret_field(&self,confirm:bool,c:Colors,cx:&mut Context<Self>)->impl IntoElement{
         let focus=if confirm{self.confirm_focus.clone()}else{self.password_focus.clone()};
         let text=if confirm{masked(&self.confirmation)}else{masked(&self.password)};
@@ -1816,46 +1978,53 @@ impl Render for Launch{
             .child(title("Welcome to ShareCraft"))
             .child(subtitle(if self.initial_paths.is_empty(){"No launch files staged".into()}else{format!("{} launch item(s) will be staged after setup; nothing is sent automatically.",self.initial_paths.len())},c))
             .child(subtitle("Private, local file and text sharing. Your device remains hidden unless you enable visibility.",c));
+        body=body.child(panel(c).child(format!("Step {} of 4 · {}",self.step.index(),self.step.label()))
+            .child(div().id("setup-drop-zone").rounded_md().border_1().border_color(rgb(c.border)).p_3()
+                .drag_over::<ExternalPaths>(move|style,_,_,_|style.bg(rgb(c.raised)).border_color(rgb(c.accent)))
+                .child(subtitle("Drop files or folders to stage after unlock",c))
+                .on_drop(cx.listener(|this,paths:&ExternalPaths,window,cx|{this.stage_launch(paths.paths().to_vec(),window,cx);}))));
+        if !self.initial_paths.is_empty(){
+            body=body.child(button("clear-setup-files","Clear staged launch files",c,false,cx.listener(|this,_,_,cx|{
+                this.initial_paths.clear();this.notice="Staged launch files cleared. No local files removed.".into();cx.notify();
+            })));
+        }
         if let Some(s)=&self.settings{
-            let name_focus=self.setup_name_focus.clone();
-            let focused=self.setup_name_focus.is_focused(_window);
+            if self.step==SetupStep::Profile{
             body=body.child(panel(c).child("Device profile")
-                .child(subtitle("Device name",c))
-                .child(div().id("setup-device-name").track_focus(&self.setup_name_focus).border_1().border_color(rgb(if focused{c.accent}else{c.border})).rounded_md().p_3()
-                    .child(self.setup_name.display(focused,"Device name"))
-                    .on_click(move|_,window,_|window.focus(&name_focus))
-                    .on_key_down(cx.listener(|this,event:&KeyDownEvent,_,cx|{
-                        if this.busy(){return;}
-                        let k=&event.keystroke;let shift=k.modifiers.shift;
-                        let shortcut=(k.modifiers.control||k.modifiers.platform)&&!k.modifiers.alt;
-                        let mut result=Ok(());
-                        if shortcut{match k.key.as_str(){
-                            "a"=>this.setup_name.select_all(),
-                            "v"=>if let Some(text)=cx.read_from_clipboard().and_then(|item|item.text()){result=this.setup_name.insert(&text,256,false);},
-                            _=>return,
-                        }}else{match k.key.as_str(){
-                            "left"=>this.setup_name.left(shift),"right"=>this.setup_name.right(shift),
-                            "home"=>this.setup_name.home(shift,true),"end"=>this.setup_name.end(shift,true),
-                            "backspace"=>this.setup_name.backspace(),"delete"=>this.setup_name.delete(),
-                            _=>if let Some(text)=&k.key_char{result=this.setup_name.insert(text,256,false);}else{return;},
-                        }}
-                        if let Err(message)=result{this.notice=message.into();}
-                        cx.stop_propagation();cx.notify();
-                    })))
-                .child(button("setup-theme",if s.dark_theme{"Theme: Dark"}else{"Theme: Light"},c,false,cx.listener(|this,_,_,cx|{if !this.busy(){if let Some(s)=this.settings.as_mut(){s.dark_theme=!s.dark_theme;}}cx.notify();}))))
-                .child(panel(c).child("1. Receive directory")
+                .child(subtitle("Device name",c)).child(self.setup_field(false,c,_window,cx))
+                .child(subtitle("Listening address (numeric IP:PORT)",c)).child(self.setup_field(true,c,_window,cx))
+                .child(button("setup-profile-visible",if s.discoverable{"LAN visibility: On"}else{"LAN visibility: Off"},c,false,cx.listener(|this,_,_,cx|{if !this.busy(){if let Some(s)=this.settings.as_mut(){s.discoverable=!s.discoverable;}}cx.notify();})))
+                .child(subtitle("Visibility requires a wildcard IPv4 listener (0.0.0.0).",c))
+                .child(button("setup-theme",if s.dark_theme{"Theme: Dark"}else{"Theme: Light"},c,false,cx.listener(|this,_,_,cx|{if !this.busy(){if let Some(s)=this.settings.as_mut(){s.dark_theme=!s.dark_theme;}}cx.notify();}))));
+            }
+            if self.step==SetupStep::Receive{
+                body=body.child(panel(c).child("Receive directory")
                 .child(subtitle(s.download_dir.as_ref().map(|p|p.display().to_string()).unwrap_or_else(||"Not selected".into()),c))
-                .child(button("setup-dir","Choose folder",c,false,cx.listener(|this,_,_,cx|{this.choose(cx);cx.notify();}))))
-                .child(panel(c).child("2. Privacy")
+                .child(button("setup-dir","Choose folder",c,false,cx.listener(|this,_,_,cx|{this.choose(cx);cx.notify();}))));
+            }
+            if self.step==SetupStep::Privacy{
+                body=body                .child(panel(c).child("Privacy")
                 .child(button("setup-visible",if s.discoverable{"LAN visibility: On"}else{"LAN visibility: Off"},c,false,cx.listener(|this,_,_,cx|{if !this.busy(){if let Some(s)=this.settings.as_mut(){s.discoverable=!s.discoverable;}}cx.notify();})))
-                .child(button("setup-history",if s.retain_history{"Retain redacted history: On"}else{"Retain redacted history: Off"},c,false,cx.listener(|this,_,_,cx|{if !this.busy(){if let Some(s)=this.settings.as_mut(){s.retain_history=!s.retain_history;}}cx.notify();}))));
-            let mut id=panel(c).child("3. Device identity");
+                .child(button("setup-history",if s.retain_history{"Retain redacted history: On"}else{"Retain redacted history: Off"},c,false,cx.listener(|this,_,_,cx|{if !this.busy(){if let Some(s)=this.settings.as_mut(){s.retain_history=!s.retain_history;}}cx.notify();})))
+                .child(button("setup-auto-refresh",if s.auto_refresh_devices{"Auto-refresh devices: On"}else{"Auto-refresh devices: Off"},c,false,cx.listener(|this,_,_,cx|{if !this.busy(){if let Some(s)=this.settings.as_mut(){s.auto_refresh_devices=!s.auto_refresh_devices;}}cx.notify();})))
+                .child(button("setup-notifications",if s.native_notifications{"Native notifications: On"}else{"Native notifications: Off"},c,false,cx.listener(|this,_,_,cx|{if !this.busy(){if let Some(s)=this.settings.as_mut(){s.native_notifications=!s.native_notifications;}}cx.notify();}))));
+            }
+            if self.step==SetupStep::Identity{
+            let mut id=panel(c).child("Device identity")
+                .child(subtitle(format!("Device: {} · Listener: {} · Visibility: {} · History: {}",self.setup_name.text(),s.listen,if s.discoverable{"On"}else{"Off"},if s.retain_history{"On"}else{"Off"}),c))
+                .child(subtitle(s.download_dir.as_ref().map(|p|p.display().to_string()).unwrap_or_else(||"Receive directory not selected".into()),c));
             match self.mode{
                 IdentityMode::Existing=>{
                     id=id.child(subtitle("Unlock the existing encrypted identity. No replacement or temporary bypass.",c))
                         .child(self.secret_field(false,c,cx))
                         .child(button("unlock-keychain","Unlock using OS keychain",c,false,cx.listener(|this,_,_,cx|{this.unlock_keychain(cx);cx.notify();})))
-                        .child(button("forget-keychain","Remove saved unlock credential",c,false,cx.listener(|this,_,_,cx|{this.forget_keychain(cx);cx.notify();})));
+                        .child(button("forget-keychain","Remove saved unlock credential",c,false,cx.listener(|this,_,_,cx|{if !this.busy(){this.forget_confirm=true;}cx.notify();})));
+                    if self.forget_confirm{
+                        id=id.child(subtitle("Remove the unlock credential? Your encrypted identity remains intact; manual passphrase required next time.",c))
+                            .child(div().flex().gap_2()
+                                .child(button("cancel-setup-forget","Cancel",c,false,cx.listener(|this,_,_,cx|{this.forget_confirm=false;cx.notify();})))
+                                .child(button("confirm-setup-forget","Remove credential",c,true,cx.listener(|this,_,_,cx|{this.forget_keychain(cx);cx.notify();}))));
+                    }
                 }
                 IdentityMode::Create=>{
                     id=id.child(subtitle("Create a persistent encrypted device identity. At least 12 UTF-8 bytes; retain your passphrase securely.",c))
@@ -1874,6 +2043,14 @@ impl Render for Launch{
                 id=id.child(button("remember-pass",if self.remember{"Remember passphrase in OS keychain: On"}else{"Remember passphrase in OS keychain: Off"},c,false,cx.listener(|this,_,_,cx|{if !this.busy(){this.remember=!this.remember;}cx.notify();})));
             }
             body=body.child(id).child(button("setup-start",if self.busy(){"Working…"}else{"Start ShareCraft"},c,true,cx.listener(|this,_,_,cx|{this.begin();cx.notify();})));
+            }
+            if !self.busy()&&!self.picking{
+                let mut actions=div().flex().flex_wrap().gap_2();
+                if self.step.previous().is_some(){actions=actions.child(button("setup-back","Back",c,false,cx.listener(|this,_,_,cx|{this.back_setup();cx.notify();})));}
+                if self.step!=SetupStep::Identity{actions=actions.child(button("setup-next","Continue",c,true,cx.listener(|this,_,_,cx|{this.advance_setup();cx.notify();})));}
+                else{actions=actions.child(button("setup-review","Review setup preferences",c,false,cx.listener(|this,_,_,cx|{this.clear_secrets();this.forget_confirm=false;this.step=SetupStep::Profile;cx.notify();})));}
+                body=body.child(actions);
+            }
         }
         body=body.child(subtitle(self.notice.clone(),c));
         div().id("setup-scroll").size_full().overflow_y_scroll().bg(rgb(c.bg)).text_color(rgb(c.text)).p_6().flex().justify_center().child(body).into_any_element()

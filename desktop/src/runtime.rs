@@ -8,6 +8,7 @@ pub struct Runtime {
     pub manager:Manager,
     pub settings:Settings,
     pub settings_path:PathBuf,
+    started_settings:Settings,
     pub root:PathBuf,
     pub history:Option<History>,
     pub listen:SocketAddr,
@@ -38,7 +39,7 @@ impl Runtime {
         if let Some(h)=history.clone(){manager=manager.with_history(h);}
         let (listen,responder,discovery_status,stop,worker)=start_receiver(settings.listen,&key,&settings.device_name,settings.discoverable,&manager,&root)?;
         let receiver_name=settings.device_name.clone();let receiver_discoverable=settings.discoverable;
-        Ok(Self{manager,settings,settings_path,root,history,listen,discovery_status,persistent_identity,unlock_credential_slot:None,key:Arc::new(key),stop,listener:Some(worker),_responder:responder,receiver_name,receiver_discoverable})
+        Ok(Self{manager,started_settings:settings.clone(),settings,settings_path,root,history,listen,discovery_status,persistent_identity,unlock_credential_slot:None,key:Arc::new(key),stop,listener:Some(worker),_responder:responder,receiver_name,receiver_discoverable})
     }
     pub fn receiver_running(&self)->bool{!self.stop.load(Ordering::Acquire)}
     /// Stop new LAN admissions and discovery; existing jobs retain their manager.
@@ -59,6 +60,18 @@ impl Runtime {
     pub fn reap_failed_receiver(&mut self){
         if !self.receiver_running()&&self.listener.is_some(){self.pause_receiver();self.discovery_status="LAN receiver stopped after failure; resume to retry".into();}
     }
+    pub fn pending_service_changes(&self)->Vec<&'static str>{
+        service_changes(&self.started_settings,&self.settings)
+    }
+    pub fn restore_service_settings(&mut self)->io::Result<()>{
+        let mut next=self.settings.clone();
+        next.device_name=self.started_settings.device_name.clone();
+        next.listen=self.started_settings.listen;
+        next.discoverable=self.started_settings.discoverable;
+        next.download_dir=self.started_settings.download_dir.clone();
+        next.retain_history=self.started_settings.retain_history;
+        self.save_settings(next)
+    }
     pub fn save_settings(&mut self,settings:Settings)->io::Result<()>{
         let result=settings.save(&self.settings_path);
         diagnostics::record(if result.is_ok(){Event::SettingsSaved}else{Event::SettingsFailed});
@@ -74,6 +87,15 @@ impl Drop for Runtime {
     }
 }
 
+fn service_changes(active:&Settings,saved:&Settings)->Vec<&'static str>{
+    let mut changes=Vec::new();
+    if active.device_name!=saved.device_name{changes.push("device name");}
+    if active.listen!=saved.listen{changes.push("listener address");}
+    if active.discoverable!=saved.discoverable{changes.push("LAN visibility");}
+    if active.download_dir!=saved.download_dir{changes.push("receive directory");}
+    if active.retain_history!=saved.retain_history{changes.push("history retention");}
+    changes
+}
 type ReceiverParts=(SocketAddr,Option<discovery::Responder>,String,Arc<AtomicBool>,thread::JoinHandle<()>);
 fn start_receiver(address:SocketAddr,key:&SigningKey,name:&str,discoverable:bool,manager:&Manager,root:&std::path::Path)->io::Result<ReceiverParts>{
         let listener=TcpListener::bind(address)?;
@@ -108,6 +130,13 @@ fn start_receiver(address:SocketAddr,key:&SigningKey,name:&str,discoverable:bool
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn only_service_changes_need_restart(){
+        let active=Settings::default();let mut saved=active.clone();
+        saved.dark_theme=false;saved.native_notifications=true;saved.auto_refresh_devices=true;
+        assert!(service_changes(&active,&saved).is_empty());
+        saved.device_name="New".into();saved.retain_history=true;
+        assert_eq!(service_changes(&active,&saved),vec!["device name","history retention"]);
+    }
     #[test]fn listener_can_stop_and_rebind_without_replacing_manager(){
         let key=sharecraft::identity();let manager=Manager::new(key.clone(),"test".into()).unwrap();
         let dir=tempfile::tempdir().unwrap();
