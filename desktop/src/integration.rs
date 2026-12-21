@@ -60,6 +60,8 @@ pub fn prepare_notification_launcher(){
     }
 }
 #[cfg(windows)]
+pub fn portable_notifications()->bool{win::portable()}
+#[cfg(windows)]
 pub fn portable_notification_id()->io::Result<&'static str>{win::portable_notification_id()}
 #[cfg(windows)]
 pub fn set_portable_process_id(){win::set_portable_process_id()}

@@ -40,7 +40,10 @@ impl Tray{
         for item in [&status,&open,&transfers,&review,&devices,&pause,&resume,&quit]{
             menu.append(item).map_err(|_|io::Error::other("tray menu unavailable"))?;
         }
-        let icon=TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("ShareCraft")
+        let builder=TrayIconBuilder::new();
+        #[cfg(windows)]
+        let builder=builder.with_guid(crate::notifications::tray_guid());
+        let icon=builder.with_menu(Box::new(menu)).with_tooltip("ShareCraft")
             .with_icon(icon).build().map_err(|_|io::Error::other("native tray unavailable"))?;
         Ok(Self{_icon:icon,status,open:open.id().clone(),transfers:transfers.id().clone(),review,devices,pause,resume,quit:quit.id().clone(),last:None})
     }

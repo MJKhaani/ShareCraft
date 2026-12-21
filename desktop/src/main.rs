@@ -7,6 +7,7 @@ mod launch_args;
 mod instance;
 mod tray;
 mod notifications;
+mod notice_timer;
 mod native_input;
 mod native_open;
 #[cfg(any(target_os="macos",test))]
@@ -77,7 +78,7 @@ struct Desktop{
     rt:Runtime,page:Page,text_mode:bool,search:Editor,search_focus:FocusHandle,show_direct:bool,settings_section:SettingsSection,
     peers:Vec<Peer>,selected:Option<String>,peer_details:bool,file_details:bool,refresh_metadata:bool,photo_menu:bool,
     scan:Option<mpsc::Receiver<std::io::Result<Vec<discovery::Peer>>>>,
-    notice:String,opening_picker:bool,
+    notice:String,notice_timer:notice_timer::NoticeTimer,opening_picker:bool,
     auto_scan:bool,next_scan:Instant,seen:HashMap<u64,Phase>,
     pending_files:Selection,draft:Editor,draft_focus:FocusHandle,
     name_draft:Editor,listen_draft:Editor,name_focus:FocusHandle,listen_focus:FocusHandle,
@@ -155,9 +156,11 @@ impl Desktop{
             }
             controller
         };
-        Self{photo:photo::preview(&rt.settings),remote_enabled,remote_startup,remote_relay_only,remote_advertise,remote_query,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]turn_secret:None,#[cfg(feature="remote-connectivity")]turn_keychain_busy:false,#[cfg(feature="remote-connectivity")]turn_url:Editor::default(),#[cfg(feature="remote-connectivity")]turn_user:Editor::default(),#[cfg(feature="remote-connectivity")]turn_password:Zeroizing::new(Vec::with_capacity(1024)),#[cfg(feature="remote-connectivity")]turn_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_controller,#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_text:Editor::default(),#[cfg(feature="remote-connectivity")]remote_text_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,text_mode:false,search:Editor::default(),search_focus:cx.focus_handle(),show_direct:false,settings_section:SettingsSection::Profile,peers:Vec::new(),selected:None,peer_details:false,file_details:false,refresh_metadata:false,photo_menu:false,scan:None,notice:String::new(),opening_picker:false,auto_scan,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,ime:Default::default(),integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default(),review:Default::default(),review_focus:cx.focus_handle(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),history_view:Default::default(),unlock_credential_busy:false,unlock_credential_confirm:false,unlock_enroll:false,unlock_password:Zeroizing::new(Vec::with_capacity(1024)),unlock_focus:cx.focus_handle(),#[cfg(target_os="macos")]show_inbox:false,#[cfg(target_os="macos")]share_inbox:Default::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
+        Self{photo:photo::preview(&rt.settings),remote_enabled,remote_startup,remote_relay_only,remote_advertise,remote_query,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]turn_secret:None,#[cfg(feature="remote-connectivity")]turn_keychain_busy:false,#[cfg(feature="remote-connectivity")]turn_url:Editor::default(),#[cfg(feature="remote-connectivity")]turn_user:Editor::default(),#[cfg(feature="remote-connectivity")]turn_password:Zeroizing::new(Vec::with_capacity(1024)),#[cfg(feature="remote-connectivity")]turn_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_controller,#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_text:Editor::default(),#[cfg(feature="remote-connectivity")]remote_text_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,text_mode:false,search:Editor::default(),search_focus:cx.focus_handle(),show_direct:false,settings_section:SettingsSection::Profile,peers:Vec::new(),selected:None,peer_details:false,file_details:false,refresh_metadata:false,photo_menu:false,scan:None,notice:String::new(),notice_timer:Default::default(),opening_picker:false,auto_scan,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,ime:Default::default(),integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default(),review:Default::default(),review_focus:cx.focus_handle(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),history_view:Default::default(),unlock_credential_busy:false,unlock_credential_confirm:false,unlock_enroll:false,unlock_password:Zeroizing::new(Vec::with_capacity(1024)),unlock_focus:cx.focus_handle(),#[cfg(target_os="macos")]show_inbox:false,#[cfg(target_os="macos")]share_inbox:Default::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
     }
     fn tick(&mut self){
+        self.notice_timer.update(&mut self.notice,Instant::now());
+        if let Some(result)=self.notifier.test_result(){self.notice=result;}
         self.rt.reap_failed_receiver();
         self.notifier.categories(self.rt.settings.notify_requests,self.rt.settings.notify_results);
         #[cfg(feature="remote-connectivity")]
@@ -1826,7 +1829,7 @@ impl Render for Desktop{
                 .when(!self.notice.is_empty()||pending>0,|body|body.child(div().flex_none().px_4().py_2().flex().items_center().gap_2().border_t_1().border_color(rgb(c.border))
                     .child(div().flex_1().min_w_0().child(subtitle(self.notice.clone(),c)))
                     .when(pending>0,|row|row.child(button("review-incoming",format!("Review pending ({pending})"),c,true,cx.listener(|this,_,_,cx|{this.review.reopen();this.page=Page::Transfers;this.transfer_filter=TransferFilter::Pending;cx.notify();}))))
-                    .when(!self.notice.is_empty(),|row|row.child(button("dismiss-notice","Dismiss",c,false,cx.listener(|this,_,_,cx|{this.notice.clear();cx.notify();}))))))
+                    .when(!self.notice.is_empty(),|row|row.child(button("dismiss-notice","Dismiss",c,false,cx.listener(|this,_,_,cx|{this.notice.clear();this.notice_timer=Default::default();cx.notify();}))))))
                 .when(self.page==Page::Devices,|body|body.when_some(jobs.iter().find(|job|job.phase==Phase::Transferring&&job.total>0),|body,job|{
                     let fraction=job.done as f32/job.total as f32;
                     body.child(div().flex_none().flex().items_center().gap_3().p_3().border_t_1().border_color(rgb(c.border)).bg(rgb(c.panel))

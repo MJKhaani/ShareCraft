@@ -137,7 +137,16 @@ fn apply_at(path:&Path,marker:&str,args:&str,exe:&Path,change:Change)->io::Resul
     let out=tmp.path().join("ShareCraft.lnk");let value=wide(out.as_os_str());
     unsafe{persist.Save(PCWSTR(value.as_ptr()),false).map_err(err)?;}
     let data=read_entry(&out)?.ok_or_else(||invalid("shortcut serialization failed"))?;
-    publish(path,&data,0o644,state!=State::Disabled)
+    publish(path,&data,0o644,state!=State::Disabled)?;
+    if marker==LAUNCH{
+        use windows::Win32::UI::Shell::{SHChangeNotify,SHCNE_CREATE,SHCNE_UPDATEITEM,SHCNF_PATHW,SHCNF_FLUSHNOWAIT};
+        let target=wide(path.as_os_str());
+        let event=if state==State::Disabled{SHCNE_CREATE}else{SHCNE_UPDATEITEM};
+        // The shortcut is published by rename, outside the shell. Invalidate
+        // its cached app identity after creating or repairing the final file.
+        unsafe{SHChangeNotify(event,SHCNF_PATHW|SHCNF_FLUSHNOWAIT,Some(target.as_ptr().cast()),None);}
+    }
+    Ok(())
 }
 // StartupApproved is a Windows implementation detail, not a supported
 // policy API. Recognize only known exact binary values and never write it.

@@ -22,6 +22,8 @@ The passphrase encrypts the local identity key. It never travels over the LAN. S
 
 Incoming file and text offers open over the current page. **Later** and Escape keep the request pending until the sender withdraws it or the deadline passes. Open **Transfers → Needs review** to return to it. The file review shows the active destination and five names per page. **Remember this device** saves a LAN contact only after acceptance. Every offer needs a separate decision. Remote sessions retain their verification step.
 
+Desktop banners clear after three seconds. Transfer approvals and pending review actions remain available. In **Settings → System**, use **Send test notification** to check delivery. The latest submission result stays in the panel after the banner disappears. On portable Windows, ShareCraft can use the tray for a passive alert if the toast fails. Open the app to review the request. Windows notification permissions still apply.
+
 **Settings → System** has separate request and result alerts under the main notifications switch. **Settings → Transfers** shows the receive directory, staging options, remembered contacts and local batch recovery. Changing the directory takes effect after restarting ShareCraft.
 
 ## Unlock and recovery
