@@ -17,10 +17,12 @@ rand_core = { version = "0.6", features = ["getrandom"] }
 hmac = "0.12"
 sha2 = "0.10"
 tempfile = "3"
-notify-rust = "=4.19.0"
 url = "2"
 unicode-segmentation = "1.12"
 image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+notify-rust = "=4.19.0"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_Storage_EnhancedStorage", "Win32_Storage_FileSystem", "Win32_System_WinRT", "ApplicationModel", "Foundation", "Data_Xml_Dom", "UI_Notifications"] }

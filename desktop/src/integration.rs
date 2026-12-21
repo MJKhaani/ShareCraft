@@ -18,6 +18,8 @@ impl Kind{
     pub fn parse(value:&str)->Option<Self>{[Self::Launcher,Self::Gnome,Self::Kde,Self::SendTo,Self::Login,Self::NativeShare,Self::NotificationActivation].into_iter().find(|k|k.id()==value)}
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
+// Status vocabulary is shared by platform-specific backends and the common UI.
+#[allow(dead_code)]
 pub enum State{Disabled,Enabled,Repair,Conflict,Unavailable,ApprovalRequired,PolicyEnabled,PolicyDisabled,UserDisabled,LoginSuppressed,LoginPolicyUnknown,AssociationPending,XdgSystemDefault,XdgSuppressed,PackageManaged,PackageOverride,BundleManaged,NotBundled}
 impl State{
     pub fn label(self)->&'static str{match self{Self::Disabled=>"Not registered",Self::Enabled=>"Registered",Self::Repair=>"Registered; repair recommended",Self::Conflict=>"Unmanaged entry; left untouched",Self::Unavailable=>"Unavailable or inaccessible",Self::ApprovalRequired=>"Requires approval in macOS System Settings → Login Items",Self::PolicyEnabled=>"Enabled by system policy",Self::PolicyDisabled=>"Disabled by system policy",Self::UserDisabled=>"Disabled by user in Windows Startup Apps; re-enable there",Self::LoginSuppressed=>"Shortcut registered; Windows Startup Apps indicates disabled",Self::LoginPolicyUnknown=>"Shortcut registered; check Windows Startup Apps for approval",Self::AssociationPending=>"Registered; Windows has not selected this URL handler",Self::XdgSystemDefault=>"System autostart entry; desktop rules apply",Self::XdgSuppressed=>"Disabled by per-user autostart override",Self::PackageManaged=>"Installed by native package; manage through package manager",Self::PackageOverride=>"Duplicate user launcher; remove to use system launcher",Self::BundleManaged=>"Supplied by installation; OS availability not verified",Self::NotBundled=>"Native share menu not included in this installation"}}
@@ -48,6 +50,15 @@ pub fn platform_note()->&'static str{
 }
 #[cfg(target_os="macos")]
 pub fn open_login_settings()->bool{mac::open_login_settings()}
+#[cfg(windows)]
+pub fn prepare_notification_launcher(){
+    if !win::portable(){return;}
+    if let Ok(exe)=executable(){
+        if matches!(inspect(Kind::Launcher,&exe),State::Disabled|State::Repair){
+            if let Err(e)=apply_verified(Kind::Launcher,Change::Enable,&exe){eprintln!("Notification launcher unavailable: {}",e.kind());}
+        }
+    }
+}
 #[cfg(windows)]
 pub fn portable_notification_id()->io::Result<&'static str>{win::portable_notification_id()}
 #[cfg(windows)]

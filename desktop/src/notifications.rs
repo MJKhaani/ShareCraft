@@ -91,10 +91,10 @@ impl Notifier{
                 // At most one OS action waiter. A desktop that never closes
                 // its notification cannot starve passive notification delivery.
                 #[cfg(windows)]
-                let success=delivery.as_mut().is_ok_and(|delivery|delivery.show(request,action_tx.clone(),
-                    worker_generation.clone(),worker_review.clone(),worker_invitation.clone(),worker_shutdown.clone()).is_ok());
+                let outcome=delivery.as_mut().map_err(|_|std::io::Error::other("Windows notification runtime unavailable")).and_then(|delivery|delivery.show(request,action_tx.clone(),
+                    worker_generation.clone(),worker_review.clone(),worker_invitation.clone(),worker_shutdown.clone()));
                 #[cfg(target_os="macos")]
-                let success=delivery.show(request,action_tx.clone(),worker_generation.clone(),worker_review.clone(),worker_invitation.clone(),worker_shutdown.clone()).is_ok();
+                let outcome=delivery.show(request,action_tx.clone(),worker_generation.clone(),worker_review.clone(),worker_invitation.clone(),worker_shutdown.clone());
                 #[cfg(all(unix,not(target_os="macos")))]
                 let success={
                 let interactive=request.notice!=Notice::Test&&waiting.compare_exchange(false,true,Ordering::AcqRel,Ordering::Acquire).is_ok();
@@ -130,7 +130,16 @@ impl Notifier{
                     Err(_)=>false
                 }
                 };
-                worker_status.store(status_value(request.generation,if success{1}else{2}),Ordering::Release);
+                #[cfg(any(windows,target_os="macos"))]
+                let code=match outcome{
+                    Ok(())=>1,
+                    Err(e) if e.kind()==std::io::ErrorKind::PermissionDenied=>3,
+                    Err(e)=>{eprintln!("ShareCraft notification: {e}");2}
+                };
+                #[cfg(all(unix,not(target_os="macos")))]
+                let code=if success{1}else{2};
+                let success=code==1;
+                worker_status.store(status_value(request.generation,code),Ordering::Release);
                 diagnostics::record(if success{Event::NotificationSubmitted}else{Event::NotificationFailed});
             }
             #[cfg(windows)]
@@ -186,14 +195,22 @@ impl Notifier{
         }
         None
     }
-    pub fn test(&mut self)->bool{self.enqueue(Notice::Test)}
+    pub fn test(&mut self)->bool{
+        self.enqueue(Notice::Test)
+    }
     pub fn label(&self)->&'static str{
         if self.generation.load(Ordering::Acquire)%2==0{return "Notifications disabled";}
         if self.tx.is_none(){return "Notification worker unavailable";}
         match current_status(self.status.load(Ordering::Acquire),self.generation.load(Ordering::Acquire)){
             0=>"Notifications enabled; not yet submitted",
             1=>"Last notification submitted to OS (display not guaranteed)",
-            2=>"Last notification failed; check OS permissions, application launcher or package identity",
+            3=>"Notifications blocked or authorization timed out. Allow ShareCraft in system notification settings and retry.",
+            #[cfg(windows)]
+            2=>"Windows could not submit the alert. Repair the Start menu launcher and retry.",
+            #[cfg(target_os="macos")]
+            2=>"Open the signed ShareCraft.app bundle from Applications and retry the alert.",
+            #[cfg(all(unix,not(target_os="macos")))]
+            2=>"Check that the desktop notification service is running.",
             _=>"Notification worker unavailable",
         }
     }
@@ -408,6 +425,7 @@ mod mac_delivery{
             self.active.retain(|item|{
                 if item.request.notice==request.notice{item.stop(true);false}else{true}
             });
+            if !valid(){return Err(std::io::Error::other("notification withdrawn"));}
             let (title,body)=request.notice.text();
             let ttl=toast_ttl(request.notice);
             let mut id_bytes=[0u8;16];

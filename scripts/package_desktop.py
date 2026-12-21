@@ -4,6 +4,8 @@ import argparse
 import os
 import re
 import stat
+import subprocess
+import sys
 import plistlib
 from pathlib import Path
 import shutil
@@ -106,6 +108,15 @@ def package(target, binary, logo, output, version, icon=None, msix=None):
         executable.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(binary, executable)
         executable.chmod(0o755)
+        # The notification center requires a signed application bundle. Sign
+        # real native builds after copying every resource, before ZIP creation.
+        if target.startswith("macos-") and sys.platform == "darwin":
+            with executable.open("rb") as stream:
+                magic = stream.read(4)
+            if magic in (bytes.fromhex("cffaedfe"), bytes.fromhex("cafebabe"), bytes.fromhex("cafebabf")):
+                app = root / "ShareCraft.app"
+                subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", str(app)], check=True)
+                subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "--deep", str(app)], check=True)
         if target.startswith(("windows-", "macos-")):
             result = output / (name + ".zip")
             candidate = staged / result.name

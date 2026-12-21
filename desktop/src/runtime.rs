@@ -35,18 +35,30 @@ impl Runtime {
         let root=fs::canonicalize(settings.download_dir.as_ref().ok_or_else(||io::Error::other("Configure an existing private download directory with sharecraft settings download DIR"))?)?;
         if !root.is_dir(){return Err(io::Error::other("download root is not a directory"));}
         let history=if settings.retain_history{Some(History::open(config.join("history.json"))?)}else{None};
-        let mut manager=Manager::new(key.clone(),settings.device_name.clone())?;
+        let mut manager=Manager::new(key.clone(),settings.device_name.clone())?.with_lan_approval_only();
         if let Some(h)=history.clone(){manager=manager.with_history(h);}
         let (listen,responder,discovery_status,stop,worker)=start_receiver(settings.listen,&key,&settings.device_name,settings.discoverable,&manager,&root)?;
         let receiver_name=settings.device_name.clone();let receiver_discoverable=settings.discoverable;
         Ok(Self{manager,started_settings:settings.clone(),settings,settings_path,root,history,listen,discovery_status,persistent_identity,unlock_credential_slot:None,key:Arc::new(key),stop,listener:Some(worker),_responder:responder,receiver_name,receiver_discoverable})
     }
+    pub fn set_visibility(&mut self,enabled:bool)->io::Result<()>{
+        let mut next=self.settings.clone();next.discoverable=enabled;
+        let responder=if enabled&&self.receiver_running()&&self._responder.is_none(){
+            Some(discovery::start_responder(&self.key,&self.receiver_name,self.listen.port())?)
+        }else{None};
+        self.save_settings(next)?;
+        if let Some(r)=responder{self._responder=Some(r);}
+        if !enabled{if let Some(r)=self._responder.take(){r.shutdown_async();}}
+        self.receiver_discoverable=enabled;self.started_settings.discoverable=enabled;
+        if self.receiver_running(){self.discovery_status=if enabled{"Visible on LAN"}else{"Hidden; direct IP works"}.into();}
+        Ok(())
+    }
     pub fn receiver_running(&self)->bool{!self.stop.load(Ordering::Acquire)}
     /// Stop new LAN admissions and discovery; existing jobs retain their manager.
     pub fn pause_receiver(&mut self){
         self.stop.store(true,Ordering::Release);
-        self._responder.take();
-        if let Some(worker)=self.listener.take(){let _=worker.join();}
+        if let Some(responder)=self._responder.take(){responder.shutdown_async();}
+        drop(self.listener.take());
         self.discovery_status="LAN receiver paused; discovery stopped".into();
     }
     /// Resume the original effective listener configuration. No settings mutation.

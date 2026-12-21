@@ -66,6 +66,10 @@ pub struct Settings{
     #[serde(default)]
     pub native_notifications:bool,
     #[serde(default)]
+    pub avatar_style:u8,
+    #[serde(default)]
+    pub lan_contacts:BTreeMap<String,String>,
+    #[serde(default)]
     pub auto_refresh_devices:bool,
     #[serde(default="default_drop_on_other_pages")]
     pub drop_on_other_pages:bool,
@@ -78,13 +82,14 @@ pub struct Settings{
     pub remote:crate::remote_config::RemoteConfig,
 }
 impl Default for Settings{
-    fn default()->Self{Self{version:1,device_name:"ShareCraft".into(),listen:"0.0.0.0:52638".parse().unwrap(),discoverable:false,download_dir:None,retain_history:false,dark_theme:true,background_on_close:false,native_notifications:false,auto_refresh_devices:false,drop_on_other_pages:true,trusted_devices:BTreeMap::new(),presence_viewers:Default::default(),saved_endpoints:BTreeMap::new(),remote:Default::default()}}
+    fn default()->Self{Self{version:1,device_name:"ShareCraft".into(),listen:"0.0.0.0:52638".parse().unwrap(),discoverable:false,download_dir:None,retain_history:false,dark_theme:true,background_on_close:false,native_notifications:false,avatar_style:0,lan_contacts:BTreeMap::new(),auto_refresh_devices:false,drop_on_other_pages:true,trusted_devices:BTreeMap::new(),presence_viewers:Default::default(),saved_endpoints:BTreeMap::new(),remote:Default::default()}}
 }
 impl Settings{
     pub fn validate(&self)->io::Result<()>{
         if self.version!=1{return Err(invalid("unsupported settings schema; file left untouched"));}
         if !label_ok(&self.device_name)||self.listen.port()==0{return Err(invalid("invalid device name or port"));}
         if self.discoverable&&(!self.listen.is_ipv4()||!self.listen.ip().is_unspecified()){return Err(invalid("visible mode requires wildcard IPv4 bind"));}
+        if self.avatar_style>6||self.lan_contacts.len()>MAX_TRUST||self.lan_contacts.iter().any(|(k,v)|!key_ok(k)||!label_ok(v)){return Err(invalid("invalid local profile"));}
         if self.trusted_devices.len()>MAX_TRUST||self.trusted_devices.iter().any(|(k,v)|!key_ok(k)||!label_ok(v)){return Err(invalid("invalid trusted device list"));}
         if self.saved_endpoints.len()>MAX_TRUST||self.saved_endpoints.iter().any(|(k,a)|!self.trusted_devices.contains_key(k)||!endpoint_ok(*a)){return Err(invalid("invalid saved endpoint list"));}
         if self.presence_viewers.len()>64||self.presence_viewers.iter().any(|k|!self.trusted_devices.contains_key(k)){return Err(invalid("invalid presence viewer list"));}
@@ -134,27 +139,27 @@ pub struct HistoryEntry{
 #[derive(Clone,Default,Serialize,Deserialize)]
 struct HistoryDocument{version:u32,entries:Vec<HistoryEntry>}
 #[derive(Clone)]
-pub struct History{path:PathBuf,doc:Arc<Mutex<HistoryDocument>>}
+pub struct History{path:PathBuf,writer:Arc<Mutex<()>>,doc:Arc<Mutex<HistoryDocument>>}
 impl History{
     pub fn open(path:PathBuf)->io::Result<Self>{
         let doc:HistoryDocument=read(&path)?.unwrap_or_else(||HistoryDocument{version:1,entries:Vec::new()});
         if doc.version!=1||doc.entries.len()>MAX_HISTORY||doc.entries.iter().any(|e|e.done>e.total||!matches!(e.outcome.as_str(),"completed"|"failed"|"cancelled"|"declined")){
             return Err(invalid("invalid or unsupported history"));
         }
-        Ok(Self{path,doc:Arc::new(Mutex::new(doc))})
+        Ok(Self{path,writer:Default::default(),doc:Arc::new(Mutex::new(doc))})
     }
     pub fn entries(&self)->Vec<HistoryEntry>{self.doc.lock().unwrap().entries.clone()}
     pub fn record(&self,s:&Snapshot)->io::Result<()>{
         let outcome=match s.phase{Phase::Completed=>"completed",Phase::Failed=>"failed",Phase::Cancelled=>"cancelled",Phase::Declined=>"declined",_=>return Err(invalid("job is not terminal"))};
-        let mut doc=self.doc.lock().unwrap();
-        let mut next=doc.clone();
+        let _writer=self.writer.lock().unwrap();
+        let mut next=self.doc.lock().unwrap().clone();
         next.entries.push(HistoryEntry{timestamp:now(),outgoing:s.outgoing,outcome:outcome.into(),done:s.done.min(s.total),total:s.total});
         if next.entries.len()>MAX_HISTORY{let excess=next.entries.len()-MAX_HISTORY;next.entries.drain(..excess);}
-        write(&self.path,&next)?;*doc=next;Ok(())
+        write(&self.path,&next)?;*self.doc.lock().unwrap()=next;Ok(())
     }
     pub fn clear(&self)->io::Result<()>{
-        let mut doc=self.doc.lock().unwrap();let next=HistoryDocument{version:1,entries:Vec::new()};
-        write(&self.path,&next)?;*doc=next;Ok(())
+        let _writer=self.writer.lock().unwrap();let next=HistoryDocument{version:1,entries:Vec::new()};
+        write(&self.path,&next)?;*self.doc.lock().unwrap()=next;Ok(())
     }
 }
 #[cfg(test)]

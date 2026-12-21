@@ -45,6 +45,7 @@ pub struct ApprovalPrompt {
 struct Prompt { deadline: Instant, files: Option<Arc<[transfer::FileInfo]>> }
 struct State { snapshot: Snapshot, decision: Option<bool>, prompt: Option<Prompt>, received_directory: Option<PathBuf> }
 struct Job {
+    lan_approval_only:bool,
     state: Mutex<State>, changed: Condvar,
     cancelled: AtomicBool, socket: Mutex<Option<TcpStream>>,
     #[cfg(feature="webrtc-engine")]
@@ -170,15 +171,17 @@ impl Write for Wire {
 
 struct Inner { next:u64, jobs:BTreeMap<u64,Arc<Job>> }
 #[derive(Clone)]
-pub struct Manager { inner:Arc<Mutex<Inner>>, key:Arc<SigningKey>, name:Arc<String>, history:Option<crate::state::History>, #[cfg(feature="webrtc-engine")] relay_only:bool }
+pub struct Manager { lan_approval_only:bool, inner:Arc<Mutex<Inner>>, key:Arc<SigningKey>, name:Arc<String>, history:Option<crate::state::History>, #[cfg(feature="webrtc-engine")] relay_only:bool }
 impl Manager {
     pub fn new(key:SigningKey,name:String)->io::Result<Self> {
         if name.is_empty()||name.len()>256||name.chars().any(char::is_control){return Err(error("invalid device name"));}
-        Ok(Self{inner:Arc::new(Mutex::new(Inner{next:1,jobs:BTreeMap::new()})),key:Arc::new(key),name:Arc::new(name),history:None,#[cfg(feature="webrtc-engine")]relay_only:false})
+        Ok(Self{lan_approval_only:false,inner:Arc::new(Mutex::new(Inner{next:1,jobs:BTreeMap::new()})),key:Arc::new(key),name:Arc::new(name),history:None,#[cfg(feature="webrtc-engine")]relay_only:false})
     }
     /// Explicitly restrict remote ICE to relay candidates. LAN jobs are unchanged.
     #[cfg(feature="webrtc-engine")]
     pub fn with_relay_only(mut self,enabled:bool)->Self{self.relay_only=enabled;self}
+    /// Direct TCP only. Keep first-use contacts separate from SAS-verified identities.
+    pub fn with_lan_approval_only(mut self)->Self{self.lan_approval_only=true;self}
     pub fn with_history(mut self,history:crate::state::History)->Self {self.history=Some(history);self}
     pub fn verified_peer(&self,id:u64)->io::Result<String> {
         let j=self.get(id)?;let s=j.state.lock().unwrap();
@@ -208,7 +211,7 @@ impl Manager {
         }
         let id=inner.next;
         inner.next=inner.next.checked_add(1).ok_or_else(||error("job identifier exhausted"))?;
-        let job=Arc::new(Job{state:Mutex::new(State{snapshot:Snapshot{id,outgoing,phase:Phase::Connecting,verified:false,verification_code:None,peer_id:None,description:String::new(),done:0,total:0,result:None},decision:None,prompt:None,received_directory:None}),changed:Condvar::new(),cancelled:AtomicBool::new(false),socket:Mutex::new(None),#[cfg(feature="webrtc-engine")]remote_cancel:Default::default()});
+        let job=Arc::new(Job{lan_approval_only:self.lan_approval_only,state:Mutex::new(State{snapshot:Snapshot{id,outgoing,phase:Phase::Connecting,verified:false,verification_code:None,peer_id:None,description:String::new(),done:0,total:0,result:None},decision:None,prompt:None,received_directory:None}),changed:Condvar::new(),cancelled:AtomicBool::new(false),socket:Mutex::new(None),#[cfg(feature="webrtc-engine")]remote_cancel:Default::default()});
         inner.jobs.insert(id,job.clone());
         let k=self.key.clone();let name=self.name.clone();let j=job.clone();let history=self.history.clone();
         if let Err(e)=thread::Builder::new().name(format!("sharecraft-{id}")).spawn(move||{
@@ -222,7 +225,7 @@ impl Manager {
     /// from a result string. Session only; never stored in redacted history.
     pub fn received_directory(&self,id:u64)->Option<PathBuf>{
         let j=self.get(id).ok()?;let s=j.state.lock().unwrap();
-        if s.snapshot.phase!=Phase::Completed||s.snapshot.outgoing||!s.snapshot.verified{return None;}
+        if s.snapshot.phase!=Phase::Completed||s.snapshot.outgoing||(!s.snapshot.verified&&!j.lan_approval_only){return None;}
         s.received_directory.clone()
     }
     /// Read-only, process-local review data. Never added to snapshots or history.
@@ -320,7 +323,11 @@ impl Manager {
 fn authenticate(stream:TcpStream,j:Arc<Job>,key:&SigningKey,peer:Option<&str>,client:bool)->io::Result<Session<Wire>> {
     j.phase(Phase::Handshake);
     let mut session=Session::handshake(Wire::new(stream,j.clone())?,key,client,peer)?;
-    verify_session(&mut session,&j)?;
+    if j.lan_approval_only {
+        j.check()?;
+        j.state.lock().unwrap().snapshot.peer_id=Some(session.peer_id.clone());
+        session.code.clear();
+    } else {verify_session(&mut session,&j)?;}
     Ok(session)
 }
 fn verify_session<S:Read+Write>(session:&mut Session<S>,j:&Job)->io::Result<()>{
@@ -450,6 +457,19 @@ mod tests {
             assert!(!s.phase.terminal()&&Instant::now()<until,"unexpected job state: {:?}",s.phase);
             thread::sleep(Duration::from_millis(10));
         }
+    }
+    #[test] fn lan_approval_does_not_grant_verified_trust(){
+        let a=Manager::new(crate::identity(),"a".into()).unwrap().with_lan_approval_only();
+        let b=Manager::new(crate::identity(),"b".into()).unwrap().with_lan_approval_only();
+        let root=tempfile::tempdir().unwrap();
+        let l=TcpListener::bind("127.0.0.1:0").unwrap();
+        let aid=a.send_text(l.local_addr().unwrap(),b.public_id(),"hello".into()).unwrap();
+        let bid=b.receive(l.accept().unwrap().0,root.path().to_owned()).unwrap();
+        let prompt=wait_for(&b,bid,Phase::AwaitingApproval);
+        assert!(prompt.verification_code.is_none()&&!prompt.verified);
+        assert!(b.verified_peer(bid).is_err());
+        b.approve(bid,true).unwrap();
+        wait_for(&b,bid,Phase::Completed);wait_for(&a,aid,Phase::Completed);
     }
     #[test] fn managed_text_approval_and_completion(){
         let a=Manager::new(crate::identity(),"a".into()).unwrap();

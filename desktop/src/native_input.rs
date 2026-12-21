@@ -78,11 +78,13 @@ impl Desktop{
         None
     }
     pub(super) fn input_editor(&self,which:u8)->&Editor{
+        let _=which;
         #[cfg(feature="remote-connectivity")]
         if which==11{return &self.remote_text;}
         &self.draft
     }
     pub(super) fn input_parts(&mut self,which:u8)->(&mut State,&mut Editor){
+        let _=which;
         #[cfg(feature="remote-connectivity")]
         if which==11{return (&mut self.ime,&mut self.remote_text);}
         (&mut self.ime,&mut self.draft)

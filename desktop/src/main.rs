@@ -66,8 +66,8 @@ struct Peer{key:String,name:String,address:SocketAddr,kind:String,manual:bool}
 struct Colors{bg:u32,panel:u32,raised:u32,border:u32,text:u32,muted:u32,accent:u32}
 impl Colors{
     fn new(dark:bool)->Self{
-        if dark{Self{bg:0x11151d,panel:0x171d28,raised:0x222b3a,border:0x303a49,text:0xe8edf5,muted:0x9ba9bd,accent:0x3478d8}}
-        else{Self{bg:0xf3f5f9,panel:0xffffff,raised:0xe9eef5,border:0xd5dce7,text:0x172437,muted:0x516075,accent:0x2866c1}}
+        if dark{Self{bg:0x0e1420,panel:0x171f2f,raised:0x222b3a,border:0x303a49,text:0xe8edf5,muted:0x9ba9bd,accent:0x3565ce}}
+        else{Self{bg:0xf3f6fc,panel:0xffffff,raised:0xe9eef5,border:0xd5dce7,text:0x172437,muted:0x516075,accent:0x2866c1}}
     }
 }
 fn button(id:impl Into<SharedString>,label:impl Into<SharedString>,c:Colors,primary:bool,click:impl Fn(&ClickEvent,&mut Window,&mut App)+'static)->impl IntoElement{
@@ -93,7 +93,7 @@ fn title(s:impl Into<SharedString>)->Div{div().text_xl().font_weight(gpui::FontW
 fn subtitle(s:impl Into<SharedString>,c:Colors)->Div{div().text_sm().text_color(rgb(c.muted)).child(s.into())}
 
 struct Desktop{
-    rt:Runtime,page:Page,dark:bool,settings_section:SettingsSection,
+    rt:Runtime,page:Page,dark:bool,show_direct:bool,settings_section:SettingsSection,
     peers:Vec<Peer>,selected:Option<String>,
     scan:Option<mpsc::Receiver<std::io::Result<Vec<discovery::Peer>>>>,
     notice:String,opening_picker:bool,
@@ -171,7 +171,7 @@ impl Desktop{
             }
             controller
         };
-        Self{remote_enabled,remote_startup,remote_relay_only,remote_advertise,remote_query,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]turn_secret:None,#[cfg(feature="remote-connectivity")]turn_keychain_busy:false,#[cfg(feature="remote-connectivity")]turn_url:Editor::default(),#[cfg(feature="remote-connectivity")]turn_user:Editor::default(),#[cfg(feature="remote-connectivity")]turn_password:Zeroizing::new(Vec::with_capacity(1024)),#[cfg(feature="remote-connectivity")]turn_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_controller,#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_text:Editor::default(),#[cfg(feature="remote-connectivity")]remote_text_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,dark,settings_section:SettingsSection::All,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,ime:Default::default(),integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),history_view:Default::default(),unlock_credential_busy:false,unlock_credential_confirm:false,unlock_enroll:false,unlock_password:Zeroizing::new(Vec::with_capacity(1024)),unlock_focus:cx.focus_handle(),#[cfg(target_os="macos")]share_inbox:Default::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
+        Self{remote_enabled,remote_startup,remote_relay_only,remote_advertise,remote_query,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]turn_secret:None,#[cfg(feature="remote-connectivity")]turn_keychain_busy:false,#[cfg(feature="remote-connectivity")]turn_url:Editor::default(),#[cfg(feature="remote-connectivity")]turn_user:Editor::default(),#[cfg(feature="remote-connectivity")]turn_password:Zeroizing::new(Vec::with_capacity(1024)),#[cfg(feature="remote-connectivity")]turn_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_controller,#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_text:Editor::default(),#[cfg(feature="remote-connectivity")]remote_text_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,dark,show_direct:false,settings_section:SettingsSection::General,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,ime:Default::default(),integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),history_view:Default::default(),unlock_credential_busy:false,unlock_credential_confirm:false,unlock_enroll:false,unlock_password:Zeroizing::new(Vec::with_capacity(1024)),unlock_focus:cx.focus_handle(),#[cfg(target_os="macos")]share_inbox:Default::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
     }
     fn tick(&mut self){
         self.rt.reap_failed_receiver();
@@ -207,6 +207,9 @@ impl Desktop{
         self.seen.retain(|id,_|snapshots.iter().any(|s|s.id==*id));
         self.review_pages.retain(|id,_|snapshots.iter().any(|s|s.id==*id&&s.phase==Phase::AwaitingApproval));
         let has_pending=snapshots.iter().any(|s|matches!(s.phase,Phase::Verify|Phase::AwaitingApproval));
+        if has_pending&&snapshots.iter().any(|s|!s.outgoing&&s.phase==Phase::AwaitingApproval&&self.seen.get(&s.id)!=Some(&s.phase)){
+            self.notice="Incoming transfer ready for review in Transfers.".into();
+        }
         for s in snapshots{
             if self.seen.insert(s.id,s.phase)!=Some(s.phase){diagnostics::record(Event::JobPhase(s.phase));self.notifier.observe(s.phase);}
         }
@@ -288,7 +291,7 @@ impl Desktop{
         let Some(peer)=self.selected_peer()else{self.notice="Select a device first.".into();return;};
         let Some(text)=cx.read_from_clipboard().and_then(|v|v.text())else{self.notice="Clipboard contains no text.".into();return;};
         let r=self.rt.manager.send_text(peer.address,peer.key,text);
-        self.report(r,"Text job started. Compare codes before sending.");self.page=Page::Transfers;
+        self.report(r,"Text job started. Waiting for the recipient.");self.page=Page::Transfers;
     }
     // A drop or picker selection never starts network activity by itself.
     fn stage_files(&mut self,paths:Vec<PathBuf>)->bool{
@@ -342,7 +345,7 @@ impl Desktop{
                 send_queue::Payload::Text(text)=>manager.send_text(address,key,text.clone()),
             }
         }){
-            send_queue::Dispatch::Started(id)=>self.notice=format!("Queued job started as transfer #{id}. Compare verification codes."),
+            send_queue::Dispatch::Started(id)=>self.notice=format!("Queued transfer #{id} started."),
             send_queue::Dispatch::Paused(kind)=>self.notice=format!("Queue paused: could not start job ({kind}). Review, remove or resume."),
             _=>{}
         }
@@ -376,7 +379,7 @@ impl Desktop{
         if self.pending_files.is_empty()||!self.file_peer_allowed(&peer.key){return;}
         let result=self.rt.manager.send_files(peer.address,peer.key,self.pending_files.paths().to_vec());
         if result.is_ok(){self.pending_files.clear();self.preflight.invalidate();self.transfer_filter=TransferFilter::All;self.page=Page::Transfers;}
-        self.report(result,"File job started. Compare codes with the recipient.");
+        self.report(result,"File job started. Waiting for the recipient.");
     }
     fn send_draft(&mut self){
         if self.ime.active(0){self.notice="Finish or cancel text composition before sending.".into();return;}
@@ -384,7 +387,7 @@ impl Desktop{
         if self.draft.is_empty(){self.notice="Enter text before sending.".into();return;}
         let result=self.rt.manager.send_text(peer.address,peer.key,self.draft.text().to_owned());
         if result.is_ok(){self.draft.clear();self.transfer_filter=TransferFilter::All;self.page=Page::Transfers;}
-        self.report(result,"Text job started. Compare codes with the recipient.");
+        self.report(result,"Text job started. Waiting for the recipient.");
     }
     fn save_network(&mut self){
         let mut next=self.rt.settings.clone();
@@ -932,22 +935,36 @@ impl Desktop{
         }
         card
     }
+    fn profile_avatar(&self,c:Colors)->Div{
+        let style=self.rt.settings.avatar_style;
+        if style==0{return device_avatar(&self.rt.manager.public_id(),c);}
+        let color=[0x355bc5,0x067867,0x803bb2,0xb84062,0xb45619,0x385475][usize::from(style-1)%6];
+        let initials=self.rt.settings.device_name.split_whitespace().filter_map(|s|s.chars().next()).take(2).collect::<String>().to_uppercase();
+        div().size(px(44.)).rounded_full().flex().items_center().justify_center().bg(rgb(color)).text_color(rgb(0xffffff)).child(initials)
+    }
+    fn clear_recipient(&mut self){
+        self.selected=None;self.label_draft.clear();self.notice="Recipient cleared. Staged files and queued jobs are unchanged.".into();
+    }
     fn devices(&self,c:Colors,window:&Window,cx:&mut Context<Self>)->Div{
-        let mut list=div().flex().flex_col().gap_2()
+        let mut list=div().flex().flex_col().gap_3()
             .child(title("Nearby devices"))
             .child(subtitle("Select a peer, or drop files onto a device to stage them for review.",c))
             .child(div().flex().flex_wrap().gap_2()
                 .child(button("scan",if self.scan.is_some(){"Scanning…"}else{"Refresh devices"},c,true,cx.listener(|this,_,_,cx|{this.refresh();cx.notify();})))
+                .child(button("toggle-direct",if self.show_direct{"Hide direct connection"}else{"Connect by address"},c,false,cx.listener(|this,_,_,cx|{this.show_direct=!this.show_direct;cx.notify();})))
+                .child(button("visibility-now",if self.rt.settings.discoverable{"Visible on LAN"}else{"Hidden on LAN"},c,false,cx.listener(|this,_,_,cx|{
+                    let r=this.rt.set_visibility(!this.rt.settings.discoverable);this.report(r,"LAN visibility updated.");cx.notify();
+                })))
                 .child(button("manual","Paste peer address + key",c,false,cx.listener(|this,_,_,cx|{this.paste_peer(cx);cx.notify();})))
                 .child(button("auto-scan",if self.auto_scan{"Stop auto-refresh"}else{"Auto-refresh"},c,false,cx.listener(|this,_,_,cx|{this.set_auto_refresh();cx.notify();}))));
         #[cfg(feature="remote-connectivity")]
         {list=list.child(self.remote_devices(c,window,cx));}
-        list=list.child(panel(c).child("Direct connection")
+        if self.show_direct{list=list.child(panel(c).child("Direct connection")
             .child(subtitle("Enter a numeric IP:PORT and public key, including brackets for IPv6. Adding an endpoint does not connect.",c))
             .child(self.field(3,c,window,cx))
             .child(button("add-direct","Add direct peer",c,false,cx.listener(|this,_,_,cx|{
                 let text=this.direct_draft.text().to_owned();this.add_direct_peer(&text);cx.notify();
-            }))));
+            }))));}
         if !self.rt.settings.saved_endpoints.is_empty(){
             let mut saved=panel(c).child("Saved endpoints")
                 .child(subtitle("Saved addresses are routing hints, not online status or identity verification.",c));
@@ -962,20 +979,24 @@ impl Desktop{
         if self.peers.is_empty(){list=list.child(panel(c).child("No devices to display").child(subtitle("Check LAN connectivity, or paste a known numeric address and public key.",c)));}
         for p in &self.peers{
             let key=p.key.clone();let selected=self.selected.as_ref()==Some(&p.key);
-            let trusted=self.rt.settings.trusted_devices.get(&p.key);
+            let trusted=self.rt.settings.trusted_devices.get(&p.key).or_else(||self.rt.settings.lan_contacts.get(&p.key));
             let label=if let Some(label)=trusted{format!("{label} · remembered key")}else{p.name.chars().filter(|ch|!ch.is_control()).take(80).collect::<String>()};
             let drop_key=key.clone();
             list=list.child(panel(c).child(div().id(SharedString::from(format!("peer-drop-{}",p.key))).rounded_md().border_1().border_color(rgb(c.border)).p_2().drag_over::<ExternalPaths>(move|style,_,_,_|style.bg(rgb(c.raised)).border_color(rgb(c.accent))).flex().items_center().justify_between().gap_2()
                 .child(device_avatar(&p.key,c))
                 .child(div().flex_1().min_w_0().flex().flex_col().gap_1().child(label).child(subtitle(format!("{} · {}",p.address,p.kind.chars().filter(|ch|!ch.is_control()).take(30).collect::<String>()),c)))
-                .child(button(format!("select-{}",p.key),if selected{"Selected"}else{"Select"},c,selected,cx.listener(move|this,_,_,cx|{this.select_peer_key(key.clone());cx.notify();})))
+                .child(button(format!("select-{}",p.key),if selected{"Deselect"}else{"Select"},c,selected,cx.listener(move|this,_,_,cx|{if this.selected.as_ref()==Some(&key){this.clear_recipient();}else{this.select_peer_key(key.clone());}cx.notify();})))
                 .on_drop(cx.listener(move|this,paths:&ExternalPaths,_,cx|{this.stage_for_peer(&drop_key,paths.paths().to_vec());cx.notify();}))));
+        }
+        if self.selected.is_some()&&self.selected_peer().is_none(){
+            list=list.child(button("clear-missing","Clear unavailable recipient",c,false,cx.listener(|this,_,_,cx|{this.clear_recipient();cx.notify();})));
         }
         if let Some(peer)=self.selected_peer(){
             let key=peer.key.clone();
             let mut selected=panel(c).child(div().flex().items_center().gap_2().child(device_avatar(&peer.key,c)).child("Selected device"))
                 .child(subtitle(format!("{} · {}",peer.address,peer.key),c))
-                .child(subtitle("Always compare codes before sending. Discovery and saved addresses are not proof of identity.",c));
+                .child(subtitle("Confirm the recipient before sending. Nearby names can be imitated.",c))
+                .child(button("clear-recipient","Clear selection",c,false,cx.listener(|this,_,_,cx|{this.clear_recipient();cx.notify();})));
             if self.rt.settings.trusted_devices.contains_key(&peer.key){
                 selected=selected.child(self.field(4,c,window,cx))
                     .child(button("rename-remembered","Save remembered label",c,false,cx.listener(|this,_,_,cx|{this.update_selected_label();cx.notify();})))
@@ -1114,7 +1135,7 @@ impl Desktop{
                 let seconds=prompt.remaining.as_millis().div_ceil(1000);
                 card=card.child(subtitle(format!("Decision expires in {seconds}s"),c));
                 if let Some(key)=s.peer_id.as_ref(){
-                    let label=self.rt.settings.trusted_devices.get(key).map(String::as_str).unwrap_or("Not remembered");
+                    let label=self.rt.settings.trusted_devices.get(key).or_else(||self.rt.settings.lan_contacts.get(key)).map(String::as_str).unwrap_or("New device");
                     card=card.child(subtitle(format!("Peer key: {key} · {label}"),c));
                 }
                 if s.phase==Phase::Verify{
@@ -1126,6 +1147,19 @@ impl Desktop{
                                 .child(button(format!("deny-code-{id}"),"Do not match",c,false,cx.listener(move|this,_,_,cx|{let r=this.rt.manager.approve(id,false);this.report(r,"Verification rejected.");cx.notify();}))));
                     }
                 }else{
+                    if !s.verified{
+                        if let Some(key)=s.peer_id.clone().filter(|k|!self.rt.settings.lan_contacts.contains_key(k)&&!self.rt.settings.trusted_devices.contains_key(k)){
+                            card=card.child(button(format!("accept-remember-{id}"),"Accept and remember this device",c,false,cx.listener(move|this,_,_,cx|{
+                                let result=this.rt.manager.approve(id,true);
+                                if result.is_ok(){
+                                    let mut next=this.rt.settings.clone();
+                                    next.lan_contacts.insert(key.clone(),format!("LAN device {}",key.chars().take(8).collect::<String>()));
+                                    this.notice=if this.rt.save_settings(next).is_ok(){"Accepted and remembered. Future transfers still require approval."}else{"Accepted, but the device could not be saved."}.into();
+                                }else{this.report(result,"Accepted.");}
+                                cx.notify();
+                            })));
+                        }
+                    }
                     if let Some(files)=prompt.files.as_ref(){card=card.child(self.offer_review(id,files,c,cx));}
                     card=card.child(div().flex().gap_2()
                         .child(button(format!("accept-{id}"),"Accept",c,true,cx.listener(move|this,_,_,cx|{let r=this.rt.manager.approve(id,true);this.report(r,"Transfer accepted.");cx.notify();})))
@@ -1411,14 +1445,25 @@ impl Desktop{
                 }))));
         }
         if self.settings_section.shows(SettingsSection::General){
+            for key in s.lan_contacts.keys(){
+                let key=key.clone();
+                body=body.child(button(format!("forget-lan-{key}"),format!("Forget LAN device {}",key.chars().take(8).collect::<String>()),c,false,cx.listener(move|this,_,_,cx|{
+                    let mut next=this.rt.settings.clone();next.lan_contacts.remove(&key);this.save(next);cx.notify();
+                })));
+            }
             body=body.child(panel(c).child("Device and network")
-                .child(div().flex().items_center().gap_2().child(device_avatar(&self.rt.manager.public_id(),c))
-                    .child(div().flex().flex_col().gap_1().child(s.device_name.clone()).child(subtitle("Generated local avatar · not proof of identity",c))))
+                .child(div().flex().items_center().gap_2().child(self.profile_avatar(c))
+                    .child(div().flex().flex_col().gap_1().child(s.device_name.clone()).child(subtitle("Local profile picture",c))))
+                .child(div().flex().gap_2().child(button("avatar-cycle","Change avatar",c,false,cx.listener(|this,_,_,cx|{
+                    let mut next=this.rt.settings.clone();next.avatar_style=next.avatar_style%6+1;this.save(next);cx.notify();
+                }))).child(button("avatar-reset","Use generated icon",c,false,cx.listener(|this,_,_,cx|{
+                    let mut next=this.rt.settings.clone();next.avatar_style=0;this.save(next);cx.notify();
+                }))))
                 .child(subtitle("Device name",c)).child(self.field(1,c,window,cx))
                 .child(subtitle("Listening address (numeric IP:PORT)",c)).child(self.field(2,c,window,cx))
                 .child(button("save-network","Save device and network settings",c,true,cx.listener(|this,_,_,cx|{this.save_network();cx.notify();})))
                 .child(button("reset-network","Reset unsaved edits",c,false,cx.listener(|this,_,_,cx|{this.name_draft=Editor::new(this.rt.settings.device_name.clone());this.listen_draft=Editor::new(this.rt.settings.listen.to_string());cx.notify();})))
-                .child(button("visible",if s.discoverable{"Disable visibility on next launch"}else{"Enable visibility on next launch"},c,false,cx.listener(|this,_,_,cx|{let mut s=this.rt.settings.clone();s.discoverable=!s.discoverable;this.save(s);cx.notify();})))
+                .child(button("visible",if s.discoverable{"Hide on LAN"}else{"Show on LAN"},c,false,cx.listener(|this,_,_,cx|{let r=this.rt.set_visibility(!this.rt.settings.discoverable);this.report(r,"LAN visibility updated.");cx.notify();})))
                 .child(button("theme",if self.dark{"Switch to light theme"}else{"Switch to dark theme"},c,false,cx.listener(|this,_,_,cx|{let mut next=this.rt.settings.clone();next.dark_theme=!this.dark;let r=this.rt.save_settings(next);if r.is_ok(){this.dark=this.rt.settings.dark_theme;}this.report(r,"Theme saved.");cx.notify();}))));
         }
         if self.settings_section.shows(SettingsSection::Remote){
@@ -1484,18 +1529,26 @@ impl Desktop{
                 .child(button("quit","Quit and cancel transfers",c,false,cx.listener(|this,_,_,cx|{this.close_policy.set(false);this.cancel_all_transfers();cx.quit();}))));
         }
         if self.settings_section.shows(SettingsSection::Integration){
-            let mut notifications_panel=panel(c).child("Native notifications")
+            let notifications_panel=panel(c).child("Native notifications")
                 .child(subtitle(self.notifier.label(),c))
                 .child(button("native-notifications",if s.native_notifications{"Native notifications: On"}else{"Native notifications: Off"},c,false,cx.listener(|this,_,_,cx|{
                     let mut next=this.rt.settings.clone();next.native_notifications=!next.native_notifications;
                     let result=this.rt.save_settings(next);
-                    if result.is_ok(){this.notifier.set_enabled(this.rt.settings.native_notifications);}
+                    if result.is_ok(){
+                        this.notifier.set_enabled(this.rt.settings.native_notifications);
+                        #[cfg(windows)]
+                        if this.rt.settings.native_notifications&&this.integration.rows.iter().any(|r|r.kind==integration::Kind::Launcher&&matches!(r.state,integration::State::Disabled|integration::State::Repair)){
+                            this.integration.request(Some((integration::Kind::Launcher,integration::Change::Enable)));
+                        }
+                    }
                     this.report(result,"Notification preference saved.");cx.notify();
                 })))
                 .child(button("test-notification","Send test notification",c,false,cx.listener(|this,_,_,cx|{
                     this.notice=if this.notifier.test(){"Test queued; check OS notifications.".into()}else{"Enable notifications and allow five seconds between requests.".into()};cx.notify();
                 })))
-                .child(subtitle("Generic review and result alerts only. Stale queued review alerts are discarded when no review remains. No file names, device names, content or verification codes. Portable Windows requires the registered ShareCraft application launcher; enable or repair it in System integration. Optional notification activation after exit uses a separate per-user registration for completed-transfer alerts. OS notification policy still applies.",c));
+                .child(subtitle("Alerts hide file names and message content. Enabling alerts on portable Windows also sets up the ShareCraft Start menu shortcut.",c));
+            #[cfg(windows)]
+            let mut notifications_panel=notifications_panel;
             #[cfg(windows)]
             if let Some(row)=self.integration.rows.iter().find(|row|row.kind==integration::Kind::Launcher){
                 notifications_panel=notifications_panel.child(subtitle(format!("Portable notification identity: {}",row.state.label()),c));
@@ -1505,6 +1558,10 @@ impl Desktop{
                     })));
                 }
             }
+            #[cfg(target_os="macos")]
+            let notifications_panel=notifications_panel.child(button("notification-settings","Open macOS notification settings",c,false,cx.listener(|_,_,_,cx|cx.open_url("x-apple.systempreferences:com.apple.Notifications-Settings.extension"))));
+            #[cfg(windows)]
+            let notifications_panel=notifications_panel.child(button("notification-settings","Open Windows notification settings",c,false,cx.listener(|_,_,_,cx|cx.open_url("ms-settings:notifications"))));
             body=body.child(notifications_panel);
         }
         if self.settings_section.shows(SettingsSection::Devices){
@@ -1632,13 +1689,13 @@ impl Render for Desktop{
         let jobs=self.rt.manager.snapshots();
         let pending=jobs.iter().filter(|s|matches!(s.phase,Phase::Verify|Phase::AwaitingApproval)).count();
         let active=jobs.iter().filter(|s|!s.phase.terminal()).count();
-        let mut nav=div().w(px(190.)).flex_none().flex().flex_col().gap_2().p_4().bg(rgb(c.panel)).border_r_1().border_color(rgb(c.border))
+        let mut nav=div().w(px(212.)).flex_none().flex().flex_col().gap_2().p_4().bg(rgb(c.panel)).border_r_1().border_color(rgb(c.border))
             .child(title("ShareCraft")).child(subtitle("LAN sharing",c));
         for page in [Page::Devices,Page::Transfers,Page::History,Page::Settings,Page::Diagnostics]{
             let label=if page==Page::Transfers&&pending>0{format!("Transfers ({pending})")}else{page.label().into()};
             nav=nav.child(button(format!("page-{}",page.label()),label,c,self.page==page,cx.listener(move|this,_,_,cx|{this.page=page;this.clear_unlock_enrollment();this.unlock_credential_confirm=false;cx.notify();})));
         }
-        nav=nav.child(div().flex_1()).child(subtitle(self.rt.settings.device_name.clone(),c)).child(subtitle(self.rt.discovery_status.clone(),c));
+        nav=nav.child(div().flex_1()).child(self.profile_avatar(c)).child(self.rt.settings.device_name.clone()).child(subtitle(self.rt.discovery_status.clone(),c));
         let content=match self.page{
             Page::Devices=>self.devices(c,window,cx),Page::Transfers=>self.transfers(c,cx),Page::History=>self.history(c,cx),
             Page::Settings=>self.settings(c,window,cx),Page::Diagnostics=>self.diagnostics(c,cx),
@@ -1652,7 +1709,9 @@ impl Render for Desktop{
         div().size_full().flex().bg(rgb(c.bg)).text_color(rgb(c.text)).child(nav)
             .child(div().flex_1().min_w_0().min_h_0().flex().flex_col()
                 .child(div().flex_none().p_4().border_b_1().border_color(rgb(c.border))
-                    .child(format!("{active} active · {} queued · {pending} awaiting your decision",self.send_queue.len())).child(subtitle(self.notice.clone(),c)))
+                    .child(div().flex().items_center().justify_between()
+                        .child(format!("{active} active · {} queued",self.send_queue.len()))
+                        .when(pending>0,|row|row.child(button("review-incoming",format!("Review pending ({pending})"),c,true,cx.listener(|this,_,_,cx|{this.page=Page::Transfers;this.transfer_filter=TransferFilter::Pending;cx.notify();}))))).child(subtitle(self.notice.clone(),c)))
                 .child(div().id("content-scroll").flex_1().min_h_0().overflow_y_scroll().p_5().child(content)))
     }
 }
@@ -1945,7 +2004,11 @@ impl Launch{
                 if expected_slot.as_ref().is_some_and(|expected|slot.as_ref()!=Some(expected)){return Err(std::io::Error::other("Encrypted identity changed during keychain unlock"));}
                 let persistent=slot.is_some();
                 let credential=if persistent&&remember{Some((slot.clone().ok_or_else(||std::io::Error::other("Unlock credential slot unavailable"))?,secret))}else{None};
+                #[cfg(windows)]
+                let enroll_notifications=settings.native_notifications&&!Settings::load(&path).map(|old|old.native_notifications).unwrap_or(false);
                 settings.save(&path)?;
+                #[cfg(windows)]
+                if enroll_notifications{integration::prepare_notification_launcher();}
                 let mut rt=Runtime::start(key,persistent)?;
                 rt.unlock_credential_slot=slot;
                 Ok(Ready{rt,remember:credential})
@@ -2066,19 +2129,55 @@ impl Launch{
                 cx.stop_propagation();cx.notify();
             }))
     }
-    fn secret_field(&self,confirm:bool,c:Colors,cx:&mut Context<Self>)->impl IntoElement{
+    fn secret_field(&self,confirm:bool,c:Colors,window:&Window,cx:&mut Context<Self>)->gpui::AnyElement{
         let focus=if confirm{self.confirm_focus.clone()}else{self.password_focus.clone()};
         let text=if confirm{masked(&self.confirmation)}else{masked(&self.password)};
-        div().id(if confirm{"confirm-field"}else{"password-field"}).track_focus(&focus)
-            .border_1().border_color(rgb(c.border)).bg(rgb(c.raised)).rounded_md().p_3()
-            .child(text).on_click(move|_,window,_|window.focus(&focus))
-            .on_key_down(cx.listener(move|this,event:&KeyDownEvent,_,cx|{
-                if !this.busy(){
-                    if confirm{secret_edit(&mut this.confirmation,event);}else{secret_edit(&mut this.password,event);}
-                    cx.notify();
-                }
-            }))
+        let input_focus=focus.clone();let entity=cx.entity();let focused=focus.is_focused(window);
+        div().id(if confirm{"confirm-field"}else{"password-field"}).track_focus(&focus).relative().cursor_text()
+            .border_1().border_color(rgb(if focused{c.accent}else{c.border})).bg(rgb(c.raised)).rounded_md().p_3()
+            .child(if focused{format!("{text}│")}else{text})
+            .child(gpui::canvas(|_,_,_|(),move|bounds,(),window,cx|{
+                if input_focus.is_focused(window){window.handle_input(&input_focus,gpui::ElementInputHandler::new(bounds,entity),cx);}
+            }).absolute().size_full().top_0().left_0())
+            .on_mouse_down(gpui::MouseButton::Left,cx.listener(move|_,_,window,cx|{window.focus(&focus);cx.notify();}))
+            .on_key_down(cx.listener(move|this,event:&KeyDownEvent,window,cx|{
+                if this.busy(){return;}
+                let k=&event.keystroke;
+                let value=if confirm{&mut this.confirmation}else{&mut this.password};
+                if k.key=="backspace"{secret_edit(value,event);}
+                else if k.key=="v"&&(k.modifiers.control||k.modifiers.platform){
+                    if let Some(raw)=cx.read_from_clipboard().and_then(|item|item.text()){
+                        let raw=Zeroizing::new(raw);append_secret(value,&raw);
+                    }
+                }else if k.key=="tab"&&this.mode==IdentityMode::Create{
+                    window.focus(if confirm{&this.password_focus}else{&this.confirm_focus});
+                }else if k.key=="enter"{if !confirm&&this.mode==IdentityMode::Create{window.focus(&this.confirm_focus);}else{this.begin();}}
+                else{return;}
+                cx.stop_propagation();cx.notify();
+            })).into_any_element()
     }
+}
+fn append_secret(value:&mut Zeroizing<Vec<u8>>,text:&str){
+    if text.len()<=1024-value.len()&&!text.chars().any(char::is_control){value.extend_from_slice(text.as_bytes());}
+}
+impl gpui::EntityInputHandler for Launch{
+    fn text_for_range(&mut self,_:std::ops::Range<usize>,_:&mut Option<std::ops::Range<usize>>,_:&mut Window,_:&mut Context<Self>)->Option<String>{None}
+    fn selected_text_range(&mut self,_:bool,_:&mut Window,_:&mut Context<Self>)->Option<gpui::UTF16Selection>{Some(gpui::UTF16Selection{range:0..0,reversed:false})}
+    fn marked_text_range(&self,_:&mut Window,_:&mut Context<Self>)->Option<std::ops::Range<usize>>{None}
+    fn unmark_text(&mut self,_:&mut Window,_:&mut Context<Self>){}
+    fn replace_and_mark_text_in_range(&mut self,_:Option<std::ops::Range<usize>>,_:&str,_:Option<std::ops::Range<usize>>,_:&mut Window,_:&mut Context<Self>){}
+    fn replace_text_in_range(&mut self,_:Option<std::ops::Range<usize>>,text:&str,window:&mut Window,cx:&mut Context<Self>){
+        if self.busy()||self.step!=SetupStep::Identity||self.desktop.is_some(){return;}
+        if self.password_focus.is_focused(window){append_secret(&mut self.password,text);}
+        else if self.confirm_focus.is_focused(window)&&self.mode==IdentityMode::Create{append_secret(&mut self.confirmation,text);}
+        cx.notify();
+    }
+    fn bounds_for_range(&mut self,_:std::ops::Range<usize>,bounds:Bounds<gpui::Pixels>,_:&mut Window,_:&mut Context<Self>)->Option<Bounds<gpui::Pixels>>{Some(bounds)}
+    fn character_index_for_point(&mut self,_:gpui::Point<gpui::Pixels>,_:&mut Window,_:&mut Context<Self>)->Option<usize>{None}
+}
+#[test] fn secret_commits_are_bounded_and_masked(){
+    let mut value=Zeroizing::new(Vec::new());append_secret(&mut value,"päss");assert_eq!(masked(&value),"••••");
+    append_secret(&mut value,"a\nb");append_secret(&mut value,&"x".repeat(1024));assert_eq!(value.as_slice(),"päss".as_bytes());
 }
 impl Render for Launch{
     fn render(&mut self,_window:&mut Window,cx:&mut Context<Self>)->impl IntoElement{
@@ -2117,6 +2216,7 @@ impl Render for Launch{
                 .child(button("setup-visible",if s.discoverable{"LAN visibility: On"}else{"LAN visibility: Off"},c,false,cx.listener(|this,_,_,cx|{if !this.busy(){if let Some(s)=this.settings.as_mut(){s.discoverable=!s.discoverable;}}cx.notify();})))
                 .child(button("setup-history",if s.retain_history{"Retain redacted history: On"}else{"Retain redacted history: Off"},c,false,cx.listener(|this,_,_,cx|{if !this.busy(){if let Some(s)=this.settings.as_mut(){s.retain_history=!s.retain_history;}}cx.notify();})))
                 .child(button("setup-auto-refresh",if s.auto_refresh_devices{"Auto-refresh devices: On"}else{"Auto-refresh devices: Off"},c,false,cx.listener(|this,_,_,cx|{if !this.busy(){if let Some(s)=this.settings.as_mut(){s.auto_refresh_devices=!s.auto_refresh_devices;}}cx.notify();})))
+                .child(subtitle("Portable Windows uses a ShareCraft Start menu shortcut for alerts.",c))
                 .child(button("setup-notifications",if s.native_notifications{"Native notifications: On"}else{"Native notifications: Off"},c,false,cx.listener(|this,_,_,cx|{if !this.busy(){if let Some(s)=this.settings.as_mut(){s.native_notifications=!s.native_notifications;}}cx.notify();}))));
             }
             if self.step==SetupStep::Identity{
@@ -2126,7 +2226,7 @@ impl Render for Launch{
             match self.mode{
                 IdentityMode::Existing=>{
                     id=id.child(subtitle("Unlock the existing encrypted identity. No replacement or temporary bypass.",c))
-                        .child(self.secret_field(false,c,cx))
+                        .child(self.secret_field(false,c,_window,cx))
                         .child(button("unlock-keychain","Unlock using OS keychain",c,false,cx.listener(|this,_,_,cx|{this.unlock_keychain(cx);cx.notify();})))
                         .child(button("forget-keychain","Remove saved unlock credential",c,false,cx.listener(|this,_,_,cx|{if !this.busy(){this.forget_confirm=true;}cx.notify();})));
                     if self.forget_confirm{
@@ -2138,7 +2238,7 @@ impl Render for Launch{
                 }
                 IdentityMode::Create=>{
                     id=id.child(subtitle("Create a persistent encrypted device identity. At least 12 UTF-8 bytes; retain your passphrase securely.",c))
-                        .child(self.secret_field(false,c,cx)).child(subtitle("Confirm passphrase",c)).child(self.secret_field(true,c,cx));
+                        .child(self.secret_field(false,c,_window,cx)).child(subtitle("Confirm passphrase",c)).child(self.secret_field(true,c,_window,cx));
                     if std::env::var_os("SHARECRAFT_IDENTITY").is_none(){
                         id=id.child(button("temporary","Use temporary identity instead",c,false,cx.listener(|this,_,_,cx|{if !this.busy(){this.clear_secrets();this.mode=IdentityMode::Temporary;this.remember=false;}cx.notify();})));
                     }

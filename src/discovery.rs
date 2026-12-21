@@ -103,6 +103,12 @@ pub fn scan(key: &SigningKey, duration: Duration) -> io::Result<Vec<Peer>> {
     Ok(cache.into_peers())
 }
 pub struct Responder { stop: Arc<AtomicBool>, worker: Option<thread::JoinHandle<()>> }
+impl Responder {
+    pub fn shutdown_async(mut self){
+        self.stop.store(true,Ordering::Release);
+        drop(self.worker.take());
+    }
+}
 impl Drop for Responder {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
@@ -113,12 +119,15 @@ pub fn start_responder(key: &SigningKey, name: &str, port: u16) -> io::Result<Re
     if name.is_empty() || name.len() > 256 || name.chars().any(char::is_control) || port == 0 {
         return Err(io::Error::other("invalid discovery name or port"));
     }
-    let sock = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, PORT))?;
+    let socket=Socket::new(Domain::IPV4,Type::DGRAM,Some(Protocol::UDP))?;
+    socket.set_reuse_address(true)?;
+    socket.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED,PORT).into())?;
+    let sock:UdpSocket=socket.into();
     let mut joined = false;
     for (ip,_) in interfaces()? {
         joined |= sock.join_multicast_v4(&group(), &ip).is_ok();
     }
-    if !joined { return Err(io::Error::other("could not join discovery multicast group")); }
+    if !joined { eprintln!("Multicast unavailable, listening for broadcast discovery"); }
     sock.set_read_timeout(Some(Duration::from_millis(200)))?;
     let reply = serde_json::to_vec(&packet(key,name,port,true)).map_err(io::Error::other)?;
     let id = public_id(key);
@@ -138,13 +147,13 @@ pub fn start_responder(key: &SigningKey, name: &str, port: u16) -> io::Result<Re
                         let mut probe = p;
                         let request = probe.request;
                         probe.discoverable = true; probe.port = 1;
-                        if request && probe.public_key != id && probe.valid_peer() {
+                        if !flag.load(Ordering::Acquire) && request && probe.public_key != id && probe.valid_peer() {
                             count += 1; let _ = sock.send_to(&reply,from);
                         }
                     }
                 }
                 Ok(_) => {},
-                Err(e) if matches!(e.kind(),io::ErrorKind::WouldBlock|io::ErrorKind::TimedOut|io::ErrorKind::Interrupted) => {},
+                Err(e) if matches!(e.kind(),io::ErrorKind::WouldBlock|io::ErrorKind::TimedOut|io::ErrorKind::Interrupted|io::ErrorKind::ConnectionReset|io::ErrorKind::ConnectionRefused) => {},
                 Err(_) => { eprintln!("Discovery responder stopped after socket error"); break; }
             }
         }
