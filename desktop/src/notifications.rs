@@ -66,13 +66,23 @@ impl Notifier{
         let review_epoch=Arc::new(AtomicU64::new(0));let invitation_epoch=Arc::new(AtomicU64::new(0));
         let worker_review=review_epoch.clone();let worker_invitation=invitation_epoch.clone();
         let worker=thread::Builder::new().name("desktop-notifications".into()).spawn(move||{
-            while let Ok(request)=rx.recv(){
+            #[cfg(windows)]
+            let mut delivery=WindowsDelivery::new();
+            loop{
+                #[cfg(windows)]
+                if let Ok(delivery)=delivery.as_mut(){delivery.prune(&worker_generation,&worker_review,&worker_invitation);}
+                let request=match rx.recv_timeout(Duration::from_secs(1)){
+                    Ok(request)=>request,
+                    Err(mpsc::RecvTimeoutError::Timeout)=>continue,
+                    Err(mpsc::RecvTimeoutError::Disconnected)=>break,
+                };
                 if request.generation%2!=1||worker_generation.load(Ordering::Acquire)!=request.generation{continue;}
                 if !current_notice(&request,&worker_review,&worker_invitation){continue;}
                 // At most one OS action waiter. A desktop that never closes
                 // its notification cannot starve passive notification delivery.
                 #[cfg(windows)]
-                let success=show_windows(request.notice).is_ok();
+                let success=delivery.as_mut().is_ok_and(|delivery|delivery.show(request,action_tx.clone(),
+                    worker_generation.clone(),worker_review.clone(),worker_invitation.clone()).is_ok());
                 #[cfg(not(windows))]
                 let success={
                 let interactive=request.notice!=Notice::Test&&waiting.compare_exchange(false,true,Ordering::AcqRel,Ordering::Acquire).is_ok();
@@ -83,11 +93,26 @@ impl Notifier{
                             let tx=action_tx.clone();let generation=worker_generation.clone();let review=worker_review.clone();let invitation=worker_invitation.clone();
                             let _=thread::Builder::new().name("notification-action".into()).spawn(move||{
                                 let _slot=slot;
-                                handle.wait_for_action(move|action|{
-                                    if valid_action(&request,&generation,&review,&invitation){
+                                let expires=Instant::now()+toast_ttl(request.notice);
+                                let route=|action:&str|{
+                                    if Instant::now()<expires&&valid_action(&request,&generation,&review,&invitation){
                                         if let Some(route)=navigation(request.notice,action){let _=tx.try_send((request,route));}
                                     }
-                                });
+                                };
+                                #[cfg(target_os="macos")]
+                                handle.wait_for_action(route);
+                                #[cfg(all(unix,not(target_os="macos")))]
+                                {
+                                    // The pinned notify-rust default uses zbus. Drop the
+                                    // action future on expiry/opt-out instead of leaking a
+                                    // permanent action slot when a daemon ignores timeout.
+                                    let future=handle.wait_for_action_async(|response|match response{
+                                        notify_rust::NotificationResponse::Default=>route("default"),
+                                        notify_rust::NotificationResponse::Action(action)=>route(action),
+                                        _=>{},
+                                    });
+                                    wait_bounded(future,expires,||valid_action(&request,&generation,&review,&invitation));
+                                }
                             });
                         }
                         true
@@ -154,7 +179,7 @@ impl Notifier{
         match current_status(self.status.load(Ordering::Acquire),self.generation.load(Ordering::Acquire)){
             0=>"Notifications enabled; not yet submitted",
             1=>"Last notification submitted to OS (display not guaranteed)",
-            2=>"Last notification failed; check OS permissions or package identity",
+            2=>"Last notification failed; check OS permissions, application launcher or package identity",
             _=>"Notification worker unavailable",
         }
     }
@@ -189,29 +214,118 @@ fn toast_xml(notice:Notice,aumid:&str)->Option<String>{
     // Text is fixed by Notice::text; no interpolated peer, file or user data.
     Some(format!(r#"<toast activationType="protocol" launch="{uri}" protocolActivationTargetApplicationPfn="{family}"><visual><binding template="ToastGeneric"><text>{title}</text><text>{body}</text></binding></visual><actions><action content="Open ShareCraft" arguments="{uri}" activationType="protocol" protocolActivationTargetApplicationPfn="{family}"/></actions></toast>"#))
 }
+// A portable application uses its own managed Start-menu AUMID and a
+// foreground callback. No global URI handler or COM server is installed.
+#[cfg(any(windows,test))]
+fn portable_toast_xml(notice:Notice)->String{
+    let (title,body)=notice.text();
+    let actions=if notice==Notice::Test{""}else{r#"<actions><action content="Open ShareCraft" arguments="open" activationType="foreground"/></actions>"#};
+    format!(r#"<toast launch="open" activationType="foreground"><visual><binding template="ToastGeneric"><text>{title}</text><text>{body}</text></binding></visual>{actions}</toast>"#)
+}
+fn toast_ttl(notice:Notice)->Duration{
+    Duration::from_secs(match notice{Notice::Review|Notice::Invitation=>120,Notice::Finished=>600,Notice::Test=>30})
+}
 #[cfg(windows)]
-fn show_windows(notice:Notice)->std::io::Result<()>{
-    use windows::{core::HSTRING,Data::Xml::Dom::XmlDocument,UI::Notifications::{ToastNotification,ToastNotificationManager},
+mod windows_delivery{
+    use super::*;
+    use windows::{core::{HSTRING,IInspectable,Interface},Data::Xml::Dom::XmlDocument,
+        Foundation::{DateTime,IReference,PropertyValue,TypedEventHandler},
+        UI::Notifications::{NotificationSetting,ToastNotification,ToastNotificationManager,ToastNotifier},
         Win32::System::WinRT::{RoInitialize,RoUninitialize,RO_INIT_MULTITHREADED}};
-    let aumid=packaged_app_id()?;
-    let xml=toast_xml(notice,&aumid).ok_or_else(||std::io::Error::other("unexpected package identity"))?;
-    let fail=|_|std::io::Error::other("native notification submission failed");
-    // The delivery worker is a dedicated thread; balance every successful
-    // WinRT initialization, including S_FALSE, after its objects are dropped.
-    unsafe{RoInitialize(RO_INIT_MULTITHREADED)}.map_err(fail)?;
+    fn fail(_:windows::core::Error)->std::io::Error{std::io::Error::other("native notification submission failed")}
     struct Apartment;
     impl Drop for Apartment{fn drop(&mut self){unsafe{RoUninitialize();}}}
-    let _apartment=Apartment;
-    let doc=XmlDocument::new().map_err(fail)?;
-    doc.LoadXml(&HSTRING::from(xml)).map_err(fail)?;
-    let toast=ToastNotification::CreateToastNotification(&doc).map_err(fail)?;
-    let tag=match notice{Notice::Review=>"review",Notice::Invitation=>"invitation",Notice::Finished=>"result",Notice::Test=>"test"};
-    toast.SetGroup(&HSTRING::from("sharecraft")).map_err(fail)?;
-    toast.SetTag(&HSTRING::from(tag)).map_err(fail)?;
-    toast.SetExpiresOnReboot(true).map_err(fail)?;
-    ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(aumid)).map_err(fail)?.Show(&toast).map_err(fail)
+    struct Active{
+        request:Request,toast:ToastNotification,notifier:ToastNotifier,token:Option<i64>,expires:Instant,
+    }
+    impl Active{
+        fn hide(&self){let _=self.notifier.Hide(&self.toast);}
+    }
+    impl Drop for Active{
+        fn drop(&mut self){if let Some(token)=self.token.take(){let _=self.toast.RemoveActivated(token);}}
+    }
+    pub(super) struct WindowsDelivery{
+        active:Vec<Active>,
+        _apartment:Apartment, // dropped after all WinRT objects
+    }
+    impl WindowsDelivery{
+        pub(super) fn new()->std::io::Result<Self>{
+            unsafe{RoInitialize(RO_INIT_MULTITHREADED)}.map_err(fail)?;
+            Ok(Self{active:Vec::with_capacity(4),_apartment:Apartment})
+        }
+        pub(super) fn prune(&mut self,generation:&AtomicU64,review:&AtomicU64,invitation:&AtomicU64){
+            self.active.retain(|active|{
+                let keep=Instant::now()<active.expires&&valid_action(&active.request,generation,review,invitation);
+                if !keep{active.hide();}
+                keep
+            });
+        }
+        pub(super) fn show(&mut self,request:Request,actions:SyncSender<(Request,Navigation)>,
+            generation:Arc<AtomicU64>,review:Arc<AtomicU64>,invitation:Arc<AtomicU64>)->std::io::Result<()>{
+            let (aumid,xml,portable)=match packaged_app_id(){
+                Ok(id)=>{
+                    let xml=toast_xml(request.notice,&id).ok_or_else(||std::io::Error::other("unexpected package identity"))?;
+                    (id,xml,false)
+                }
+                Err(_)=>(crate::integration::portable_notification_id()?.to_owned(),portable_toast_xml(request.notice),true),
+            };
+            let doc=XmlDocument::new().map_err(fail)?;
+            doc.LoadXml(&HSTRING::from(xml)).map_err(fail)?;
+            let toast=ToastNotification::CreateToastNotification(&doc).map_err(fail)?;
+            let tag=match request.notice{Notice::Review=>"review",Notice::Invitation=>"invitation",Notice::Finished=>"result",Notice::Test=>"test"};
+            toast.SetGroup(&HSTRING::from("sharecraft")).map_err(fail)?;
+            toast.SetTag(&HSTRING::from(tag)).map_err(fail)?;
+            toast.SetExpiresOnReboot(true).map_err(fail)?;
+            let ttl=toast_ttl(request.notice);
+            let seconds=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                .map_err(std::io::Error::other)?.as_secs();
+            let ticks=seconds.checked_add(ttl.as_secs()).and_then(|v|v.checked_add(11_644_473_600))
+                .and_then(|v|v.checked_mul(10_000_000)).and_then(|v|i64::try_from(v).ok())
+                .ok_or_else(||std::io::Error::other("invalid notification expiration"))?;
+            let expiration:IReference<DateTime>=PropertyValue::CreateDateTime(DateTime{UniversalTime:ticks}).map_err(fail)?.cast().map_err(fail)?;
+            toast.SetExpirationTime(&expiration).map_err(fail)?;
+            let notifier=ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(aumid)).map_err(fail)?;
+            if notifier.Setting().map_err(fail)?!=NotificationSetting::Enabled{
+                return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied,"notifications disabled by Windows"));
+            }
+            // Keep only one native object and activation token per category.
+            // Invalidate before replacement; no action captures peer information.
+            self.active.retain(|active|{
+                if active.request.notice==request.notice{active.hide();false}else{true}
+            });
+            let expires=Instant::now()+ttl;
+            let token=if portable&&request.notice!=Notice::Test{
+                let handler=TypedEventHandler::<ToastNotification,IInspectable>::new(move|_,_|{
+                    if Instant::now()<expires&&valid_action(&request,&generation,&review,&invitation){
+                        if let Some(route)=navigation(request.notice,"open"){let _=actions.try_send((request,route));}
+                    }
+                    Ok(())
+                });
+                Some(toast.Activated(&handler).map_err(fail)?)
+            }else{None};
+            let active=Active{request,toast,notifier,token,expires};
+            active.notifier.Show(&active.toast).map_err(fail)?;
+            self.active.push(active);
+            Ok(())
+        }
+    }
 }
+#[cfg(windows)]
+use windows_delivery::WindowsDelivery;
 
+#[cfg(any(all(unix,not(target_os="macos")),test))]
+fn wait_bounded<F:std::future::Future>(future:F,deadline:Instant,valid:impl Fn()->bool){
+    use std::task::{Context,Poll,Wake,Waker};
+    struct ThreadWake(thread::Thread);
+    impl Wake for ThreadWake{fn wake(self:Arc<Self>){self.0.unpark();}fn wake_by_ref(self:&Arc<Self>){self.0.unpark();}}
+    let wake=Waker::from(Arc::new(ThreadWake(thread::current())));
+    let mut cx=Context::from_waker(&wake);
+    let mut future=std::pin::pin!(future);
+    while Instant::now()<deadline&&valid(){
+        if matches!(future.as_mut().poll(&mut cx),Poll::Ready(_)){break;}
+        thread::park_timeout(deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(250)));
+    }
+}
 #[cfg(not(windows))]
 fn show(notice:Notice,interactive:bool)->std::io::Result<notify_rust::NotificationHandle>{
     let (summary,body)=notice.text();
@@ -226,12 +340,21 @@ fn show(notice:Notice,interactive:bool)->std::io::Result<notify_rust::Notificati
         }
         notify_rust::set_application("com.sharecraft.desktop").map_err(|_|std::io::Error::other("macOS notification identity unavailable"))?;
     }
-    #[cfg(all(unix,not(target_os="macos")))]{notification.appname("ShareCraft");}
+    #[cfg(all(unix,not(target_os="macos")))]{
+        notification.appname("ShareCraft")
+            .timeout(notify_rust::Timeout::Milliseconds(toast_ttl(notice).as_millis() as u32));
+    }
     notification.show().map_err(|_|std::io::Error::other("native notification submission failed"))
 }
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn stalled_action_future_releases_waiter_on_expiry_or_opt_out(){
+        let start=Instant::now();
+        wait_bounded(std::future::pending::<()>(),start+Duration::from_millis(10),||true);
+        assert!(start.elapsed()<Duration::from_secs(2));
+        wait_bounded(std::future::pending::<()>(),Instant::now()+Duration::from_secs(30),||false);
+    }
     #[test]fn old_submission_cannot_set_current_opt_in_status(){
         assert_eq!(current_status(status_value(1,1),1),1);
         assert_eq!(current_status(status_value(1,2),3),0);
@@ -280,6 +403,15 @@ mod tests{
         review.store(0,Ordering::Release);generation.store(3,Ordering::Release);
         assert!(!valid_action(&request,&generation,&review,&invitation));
         let waiting=Arc::new(AtomicBool::new(true));drop(WaitSlot(waiting.clone()));assert!(!waiting.load(Ordering::Acquire));
+    }
+    #[test]fn portable_toast_has_only_local_navigation_and_bounded_expiration(){
+        for notice in [Notice::Review,Notice::Invitation,Notice::Finished,Notice::Test]{
+            let xml=portable_toast_xml(notice);
+            assert!(xml.contains("activationType=\"foreground\""));
+            assert!(!xml.contains("protocol")&&!xml.contains("approve")&&!xml.contains("decline"));
+            assert_eq!(xml.contains("<actions>"),notice!=Notice::Test);
+            assert!(toast_ttl(notice)<=Duration::from_secs(600));
+        }
     }
     #[test]fn windows_protocol_toast_is_generic_and_package_bound(){
         let aumid="ShareCraft.Desktop_abc123!ShareCraft";

@@ -5,6 +5,12 @@ use windows::{core::{GUID,Interface,PCWSTR},Win32::{
     System::Com::{CoInitializeEx,CoUninitialize,CoCreateInstance,CoTaskMemFree,COINIT_APARTMENTTHREADED,CLSCTX_INPROC_SERVER,IPersistFile,STGM_READ},
     UI::Shell::{SHGetKnownFolderPath,KNOWN_FOLDER_FLAG,FOLDERID_Programs,FOLDERID_SendTo,FOLDERID_Startup,IShellLinkW,ShellLink}
 }};
+use windows::Win32::{
+    Storage::EnhancedStorage::PKEY_AppUserModel_ID,
+    System::{Com::StructuredStorage::{PROPVARIANT,PROPVAR_CHANGE_FLAGS,PropVariantChangeType,PropVariantToString},Variant::VT_LPWSTR,Registry::{RegGetValueW,HKEY_CURRENT_USER,RRF_RT_REG_BINARY}},
+    UI::Shell::{PropertiesSystem::IPropertyStore,SetCurrentProcessExplicitAppUserModelID},
+};
+pub const PORTABLE_AUMID:&str="ShareCraft.Desktop.Portable";
 const SEND:&str="ShareCraft managed Send To shortcut v1";
 const LOGIN:&str="ShareCraft managed login shortcut v1";
 const LAUNCH:&str="ShareCraft managed application shortcut v1";
@@ -67,6 +73,35 @@ fn load(path:&Path)->io::Result<IShellLinkW>{
     unsafe{persist.Load(PCWSTR(value.as_ptr()),STGM_READ).map_err(err)?;}
     Ok(shell)
 }
+fn launcher_id(shell:&IShellLinkW)->io::Result<bool>{
+    let store:IPropertyStore=shell.cast().map_err(err)?;
+    let value=unsafe{store.GetValue(&PKEY_AppUserModel_ID)}.map_err(err)?;
+    let mut buffer=[0u16;256];
+    if unsafe{PropVariantToString(&value,&mut buffer)}.is_err(){return Ok(false);}
+    Ok(get_text(&buffer)==std::ffi::OsStr::new(PORTABLE_AUMID))
+}
+fn set_launcher_id(shell:&IShellLinkW)->io::Result<()>{
+    let store:IPropertyStore=shell.cast().map_err(err)?;
+    let input=PROPVARIANT::from(PORTABLE_AUMID);let mut value=PROPVARIANT::default();
+    unsafe{PropVariantChangeType(&mut value,&input,PROPVAR_CHANGE_FLAGS(0),VT_LPWSTR).map_err(err)?;
+        store.SetValue(&PKEY_AppUserModel_ID,&value).map_err(err)?;store.Commit().map_err(err)?;}
+    Ok(())
+}
+pub fn set_portable_process_id(){
+    if portable(){
+        let id=text(PORTABLE_AUMID);
+        let _=unsafe{SetCurrentProcessExplicitAppUserModelID(PCWSTR(id.as_ptr()))};
+    }
+}
+/// Called by the MTA notification worker. Do not register or repair here.
+pub fn portable_notification_id()->io::Result<&'static str>{
+    if !portable(){return Err(invalid("portable application identity unavailable"));}
+    let (path,marker,args)=entry(Kind::Launcher)?;
+    if inspect_at(&path,marker,args,&executable()?)?!=State::Enabled{
+        return Err(invalid("enable or repair the ShareCraft Start menu launcher first"));
+    }
+    Ok(PORTABLE_AUMID)
+}
 fn inspect_at(path:&Path,marker:&str,args:&str,exe:&Path)->io::Result<State>{
     if read_entry(path)?.is_none(){return Ok(State::Disabled);}
     let shell=match load(path){Ok(shell)=>shell,Err(_)=>return Ok(State::Conflict)};
@@ -77,7 +112,8 @@ fn inspect_at(path:&Path,marker:&str,args:&str,exe:&Path)->io::Result<State>{
     unsafe{shell.GetPath(&mut target,std::ptr::null_mut(),0).map_err(err)?;shell.GetArguments(&mut actual_args).map_err(err)?;}
     let target=PathBuf::from(get_text(&target));
     let same=target==exe||fs::canonicalize(&target).ok().zip(fs::canonicalize(exe).ok()).is_some_and(|(a,b)|a==b);
-    Ok(if same&&get_text(&actual_args)==std::ffi::OsStr::new(args){State::Enabled}else{State::Repair})
+    let id_matches=marker!=LAUNCH||launcher_id(&shell)?;
+    Ok(if same&&id_matches&&get_text(&actual_args)==std::ffi::OsStr::new(args){State::Enabled}else{State::Repair})
 }
 fn apply_at(path:&Path,marker:&str,args:&str,exe:&Path,change:Change)->io::Result<()>{
     let state=inspect_at(path,marker,args,exe)?;
@@ -95,6 +131,7 @@ fn apply_at(path:&Path,marker:&str,args:&str,exe:&Path,change:Change)->io::Resul
         shell.SetDescription(PCWSTR(description.as_ptr())).map_err(err)?;
         shell.SetWorkingDirectory(PCWSTR(directory.as_ptr())).map_err(err)?;
     }
+    if marker==LAUNCH{set_launcher_id(&shell)?;}
     // Serialize a fresh link via COM, then atomically publish.
     let tmp=tempfile::tempdir()?;
     let out=tmp.path().join("ShareCraft.lnk");let value=wide(out.as_os_str());
@@ -102,16 +139,41 @@ fn apply_at(path:&Path,marker:&str,args:&str,exe:&Path,change:Change)->io::Resul
     let data=read_entry(&out)?.ok_or_else(||invalid("shortcut serialization failed"))?;
     publish(path,&data,0o644,state!=State::Disabled)
 }
+// StartupApproved is a Windows implementation detail, not a supported
+// policy API. Recognize only known exact binary values and never write it.
+fn startup_approval(bytes:&[u8])->State{
+    if bytes.len()!=12{return State::LoginPolicyUnknown;}
+    let flag=u32::from_le_bytes(bytes[..4].try_into().unwrap());
+    match flag{
+        2|6 if bytes[4..].iter().all(|&b|b==0)=>State::Enabled,
+        3|7=>State::LoginSuppressed,
+        _=>State::LoginPolicyUnknown,
+    }
+}
+fn portable_login_state(path:&Path)->State{
+    let Some(name)=path.file_name()else{return State::LoginPolicyUnknown;};
+    let key=text(r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder");
+    let name=wide(name);let mut bytes=[0u8;12];let mut size=bytes.len() as u32;
+    let result=unsafe{RegGetValueW(HKEY_CURRENT_USER,PCWSTR(key.as_ptr()),PCWSTR(name.as_ptr()),
+        RRF_RT_REG_BINARY,None,Some(bytes.as_mut_ptr().cast()),Some(&mut size))};
+    if result.0==0&&size==12{startup_approval(&bytes)}else{State::LoginPolicyUnknown}
+}
 pub fn inspect(kind:Kind,exe:&Path)->io::Result<State>{
     if kind==Kind::NativeShare{return Ok(native_share_state(exe));}
     if !portable(){return if kind==Kind::Login{packaged_inspect()}else{Ok(State::Unavailable)};}
     let _apartment=Apartment::new()?;
-    let (path,marker,args)=entry(kind)?;inspect_at(&path,marker,args,exe)
+    let (path,marker,args)=entry(kind)?;
+    let state=inspect_at(&path,marker,args,exe)?;
+    Ok(if kind==Kind::Login&&state==State::Enabled{portable_login_state(&path)}else{state})
 }
 pub fn apply(kind:Kind,change:Change,exe:&Path)->io::Result<()>{
     if !portable(){return if kind==Kind::Login{packaged_apply(change)}else{Err(invalid("packaged registration is managed by Windows"))};}
     let _apartment=Apartment::new()?;
-    let (path,marker,args)=entry(kind)?;apply_at(&path,marker,args,exe,change)
+    let (path,marker,args)=entry(kind)?;
+    if kind==Kind::Login&&change==Change::Enable&&inspect_at(&path,marker,args,exe)?==State::Enabled&&portable_login_state(&path)==State::LoginSuppressed{
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied,"re-enable the entry in Windows Startup Apps"));
+    }
+    apply_at(&path,marker,args,exe,change)
 }
 // WinRT StartupTask belongs to this package and is disabled in its manifest.
 // Worker thread uses a multithreaded apartment for blocking WinRT completion.
@@ -167,6 +229,25 @@ mod tests{
         assert_eq!(task_state(StartupTaskState::DisabledByUser),State::UserDisabled);
         assert_eq!(task_state(StartupTaskState::DisabledByPolicy),State::PolicyDisabled);
         assert_eq!(task_state(StartupTaskState::EnabledByPolicy),State::PolicyEnabled);
+    }
+    #[test]fn startup_approval_only_recognizes_known_layouts(){
+        let mut bytes=[0u8;12];bytes[0]=2;assert_eq!(startup_approval(&bytes),State::Enabled);
+        bytes[0]=6;assert_eq!(startup_approval(&bytes),State::Enabled);
+        bytes[0]=3;assert_eq!(startup_approval(&bytes),State::LoginSuppressed);
+        bytes[0]=7;assert_eq!(startup_approval(&bytes),State::LoginSuppressed);
+        bytes[0]=9;assert_eq!(startup_approval(&bytes),State::LoginPolicyUnknown);
+        assert_eq!(startup_approval(&[2]),State::LoginPolicyUnknown);
+        bytes[0]=2;bytes[5]=1;assert_eq!(startup_approval(&bytes),State::LoginPolicyUnknown);
+    }
+    #[test]fn native_launcher_has_portable_notification_identity(){
+        let _apartment=Apartment::new().unwrap();
+        let tmp=tempfile::tempdir().unwrap();let exe=std::env::current_exe().unwrap();
+        let path=tmp.path().join("ShareCraft.lnk");
+        apply_at(&path,LAUNCH,"",&exe,Change::Enable).unwrap();
+        assert!(launcher_id(&load(&path).unwrap()).unwrap());
+        assert_eq!(inspect_at(&path,LAUNCH,"",&exe).unwrap(),State::Enabled);
+        apply_at(&path,LAUNCH,"",&exe,Change::Disable).unwrap();
+        assert!(!path.exists());
     }
     #[test]fn native_shell_link_roundtrip(){
         let _apartment=Apartment::new().unwrap();

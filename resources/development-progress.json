@@ -4,7 +4,7 @@
     {
       "feature": "Protocol and cryptography",
       "label": "Protocol & crypto",
-      "percent": 95
+      "percent": 98
     },
     {
       "feature": "Device discovery",
@@ -69,7 +69,7 @@
     {
       "feature": "Native notifications",
       "label": "Native notifications",
-      "percent": 88
+      "percent": 95
     },
     {
       "feature": "Drag-and-drop sharing",
@@ -94,12 +94,12 @@
     {
       "feature": "System integration manager",
       "label": "System integration",
-      "percent": 96
+      "percent": 98
     },
     {
       "feature": "Launch at login",
       "label": "Launch at login",
-      "percent": 97
+      "percent": 100
     },
     {
       "feature": "Graphical text editing",

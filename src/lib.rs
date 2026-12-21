@@ -33,6 +33,7 @@ pub const MAX_BLOCK: usize = 65518;
 pub const MAX_MESSAGE: usize = 1024 * 1024;
 // Permit smaller peer fragments, but bound cryptographic work per message.
 const MAX_MESSAGE_RECORDS: usize = 1024;
+const MAX_HELLO_BYTES:usize=4096;
 pub const TYPES: [&str; 6] = ["ack", "supported_message_types", "device_info", "text_send", "file_send_request", "file_send_request_reply"];
 
 fn invalid(message: &str) -> io::Error {
@@ -126,8 +127,13 @@ pub fn write_record(w: &mut impl Write, data: &[u8]) -> io::Result<()> {
     w.write_all(&len.to_be_bytes())?; w.write_all(data)
 }
 pub fn read_record(r: &mut impl Read) -> io::Result<Vec<u8>> {
-    let mut len = [0; 2]; r.read_exact(&mut len)?;
-    let mut data = vec![0; u16::from_be_bytes(len) as usize]; r.read_exact(&mut data)?; Ok(data)
+    read_record_limited(r,u16::MAX as usize)
+}
+fn read_record_limited(r:&mut impl Read,limit:usize)->io::Result<Vec<u8>>{
+    let mut len=[0;2];r.read_exact(&mut len)?;
+    let size=u16::from_be_bytes(len) as usize;
+    if size>limit{return Err(invalid("record exceeds context limit"));}
+    let mut data=vec![0;size];r.read_exact(&mut data)?;Ok(data)
 }
 fn increment(n: &mut [u8; 12]) -> io::Result<()> {
     for b in n { *b = b.wrapping_add(1); if *b != 0 { return Ok(()); } }
@@ -143,18 +149,19 @@ impl<S: Read + Write> Session<S> {
         let pk = PublicKey::from(&secret).to_bytes();
         let hello = make_hello(key, &pk, client)?;
         if client { write_record(&mut stream, &serde_json::to_vec(&hello).map_err(io::Error::other)?)?; }
-        let remote: Hello = serde_json::from_slice(&read_record(&mut stream)?).map_err(io::Error::other)?;
+        let remote: Hello = serde_json::from_slice(&read_record_limited(&mut stream,MAX_HELLO_BYTES)?).map_err(io::Error::other)?;
         let remote_pk = verify_hello(&remote, !client)?;
         let peer_id = STANDARD.encode(decode::<33>(&remote.public_key)?);
         if expected_peer.is_some_and(|p| p != peer_id) { return Err(invalid("peer identity mismatch")); }
-        if !client { write_record(&mut stream, &serde_json::to_vec(&hello).map_err(io::Error::other)?)?; }
         let shared = secret.diffie_hellman(&PublicKey::from(remote_pk));
-        let (mut sc, mut cs) = if client { derive(shared.as_bytes(), &pk, &remote_pk)? } else { derive(shared.as_bytes(), &remote_pk, &pk)? };
+        let (sc, cs) = if client { derive(shared.as_bytes(), &pk, &remote_pk)? } else { derive(shared.as_bytes(), &remote_pk, &pk)? };
+        let (sc,cs)=(Zeroizing::new(sc),Zeroizing::new(cs));
+        // Refuse non-contributory X25519 before responding as a server.
+        if !client { write_record(&mut stream, &serde_json::to_vec(&hello).map_err(io::Error::other)?)?; }
         let code = verification_code(&sc, &cs);
-        let (r, t) = if client { (&sc, &cs) } else { (&cs, &sc) };
+        let (r, t) = if client { (&*sc, &*cs) } else { (&*cs, &*sc) };
         let rx = ChaCha20Poly1305::new_from_slice(r).map_err(|_| invalid("invalid rx key"))?;
         let tx = ChaCha20Poly1305::new_from_slice(t).map_err(|_| invalid("invalid tx key"))?;
-        sc.zeroize(); cs.zeroize();
         Ok(Self { stream, rx, tx, rn: [0; 12], tn: [0; 12], peer_id, code, failed: false })
     }
     pub fn send(&mut self, data: &[u8]) -> io::Result<()> {
@@ -202,7 +209,11 @@ impl<S: Read + Write> Session<S> {
         self.send(&serde_json::to_vec(value).map_err(io::Error::other)?)
     }
     pub fn receive_json(&mut self) -> io::Result<Value> {
-        serde_json::from_slice(&self.receive()?).map_err(io::Error::other)
+        let data=Zeroizing::new(self.receive()?);
+        match serde_json::from_slice(&data){
+            Ok(value)=>Ok(value),
+            Err(error)=>{self.failed=true;Err(io::Error::other(error))}
+        }
     }
 }
 pub fn envelope(kind: &str, data: Value) -> Value { json!({"type":kind,"data":data}) }
@@ -236,6 +247,11 @@ mod tests {
         assert!(read_record(&mut &b[..4]).is_err());
         assert!(write_record(&mut Vec::new(),&vec![0;65536]).is_err());
     }
+    #[test] fn hello_record_rejects_oversize_without_consuming_body(){
+        let mut input=std::io::Cursor::new([vec![0x10,0x01],vec![0;4097]].concat());
+        assert!(read_record_limited(&mut input,MAX_HELLO_BYTES).is_err());
+        assert_eq!(input.position(),2);
+    }
     #[test] fn signed_hello() {
         let mut h=make_hello(&identity(),&[7;32],true).unwrap();
         assert_eq!(verify_hello(&h,true).unwrap(),[7;32]);
@@ -263,6 +279,14 @@ mod tests {
         let mut receiver=fixture_session(std::io::Cursor::new(bytes));
         assert!(receiver.receive().unwrap_err().to_string().contains("fragment limit"));
         assert!(receiver.receive().is_err());
+    }
+    #[test] fn invalid_authenticated_json_poison_session(){
+        let mut sender=fixture_session(std::io::Cursor::new(Vec::new()));
+        sender.send(b"not json").unwrap();sender.send_json(&json!({"ok":true})).unwrap();
+        let mut receiver=fixture_session(std::io::Cursor::new(sender.stream.into_inner()));
+        assert!(receiver.receive_json().is_err());
+        assert!(receiver.receive_json().is_err());
+        assert!(receiver.send(b"closed").is_err());
     }
     #[test] fn nonce_exhaustion_never_reuses_nonce(){
         let mut session=fixture_session(std::io::Cursor::new(Vec::new()));

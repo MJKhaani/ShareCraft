@@ -1278,7 +1278,7 @@ impl Desktop{
                 if matches!(state,integration::State::Disabled|integration::State::Repair|integration::State::XdgSuppressed){
                     item=item.child(button(format!("integration-enable-{}",kind.id()),if state==integration::State::Repair{"Repair"}else{"Enable"},c,false,cx.listener(move|this,_,_,cx|{this.integration.request(Some((kind,integration::Change::Enable)));cx.notify();})));
                 }
-                if matches!(state,integration::State::Enabled|integration::State::Repair|integration::State::ApprovalRequired|integration::State::XdgSystemDefault|integration::State::PackageOverride){
+                if matches!(state,integration::State::Enabled|integration::State::Repair|integration::State::ApprovalRequired|integration::State::LoginSuppressed|integration::State::LoginPolicyUnknown|integration::State::XdgSystemDefault|integration::State::PackageOverride){
                     item=item.child(button(format!("integration-disable-{}",kind.id()),"Disable",c,false,cx.listener(move|this,_,_,cx|{this.integration.request(Some((kind,integration::Change::Disable)));cx.notify();})));
                 }
             }
@@ -1484,7 +1484,7 @@ impl Desktop{
                 .child(button("quit","Quit and cancel transfers",c,false,cx.listener(|this,_,_,cx|{this.close_policy.set(false);this.cancel_all_transfers();cx.quit();}))));
         }
         if self.settings_section.shows(SettingsSection::Integration){
-            body=body            .child(panel(c).child("Native notifications")
+            let mut notifications_panel=panel(c).child("Native notifications")
                 .child(subtitle(self.notifier.label(),c))
                 .child(button("native-notifications",if s.native_notifications{"Native notifications: On"}else{"Native notifications: Off"},c,false,cx.listener(|this,_,_,cx|{
                     let mut next=this.rt.settings.clone();next.native_notifications=!next.native_notifications;
@@ -1495,7 +1495,17 @@ impl Desktop{
                 .child(button("test-notification","Send test notification",c,false,cx.listener(|this,_,_,cx|{
                     this.notice=if this.notifier.test(){"Test queued; check OS notifications.".into()}else{"Enable notifications and allow five seconds between requests.".into()};cx.notify();
                 })))
-                .child(subtitle("Generic review and result alerts only. Stale queued review alerts are discarded when no review remains. No file names, device names, content or verification codes. OS notification policy still applies.",c)));
+                .child(subtitle("Generic review and result alerts only. Stale queued review alerts are discarded when no review remains. No file names, device names, content or verification codes. Portable Windows requires the registered ShareCraft application launcher; enable or repair it in System integration. OS notification policy still applies.",c));
+            #[cfg(windows)]
+            if let Some(row)=self.integration.rows.iter().find(|row|row.kind==integration::Kind::Launcher){
+                notifications_panel=notifications_panel.child(subtitle(format!("Portable notification identity: {}",row.state.label()),c));
+                if !self.integration.busy()&&matches!(row.state,integration::State::Disabled|integration::State::Repair){
+                    notifications_panel=notifications_panel.child(button("notification-launcher","Enable or repair notification launcher",c,false,cx.listener(|this,_,_,cx|{
+                        this.integration.request(Some((integration::Kind::Launcher,integration::Change::Enable)));cx.notify();
+                    })));
+                }
+            }
+            body=body.child(notifications_panel);
         }
         if self.settings_section.shows(SettingsSection::Devices){
             body=body.child(title("Remembered devices"));
@@ -2186,6 +2196,7 @@ fn main(){
         Ok(instance::Start::Primary(primary))=>primary,
         Err(e)=>{eprintln!("ShareCraft Desktop instance: {e}");std::process::exit(1);}
     };
+    #[cfg(windows)]integration::set_portable_process_id();
     let app=Application::new();
     let (native_tx,native_rx)=mpsc::sync_channel(8);
     let open_tx=native_tx.clone();

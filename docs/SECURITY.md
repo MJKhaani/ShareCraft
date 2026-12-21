@@ -66,3 +66,5 @@ The user may explicitly persist a preference to connect to the configured signal
 
 
 Encrypted sessions bound both reassembled bytes and authenticated record count, reject malformed encoded key lengths before decoding, zeroize intermediate plaintext buffers, and poison the session after replay/authentication errors, excessive fragmentation or nonce exhaustion. Native identity credential enrollment verifies the encrypted snapshot and running identity before keychain storage; keychain unlock rejects a changed slot. No plaintext credential fallback. These controls do not constitute an independent security audit.
+
+Handshake records are bounded to 4096 bytes before body allocation; the responder checks the contributory X25519 shared secret before sending its hello. Session keys are held in zeroizing buffers through handshake completion, and malformed authenticated JSON permanently closes the session API. These are local resource and error policies; the v2 wire format is unchanged.
