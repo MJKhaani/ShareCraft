@@ -475,3 +475,12 @@
 - macOS direct UserNotifications adapter enforces bundle identity, bounds permission, submission and action waits, assigns unique IDs and cancels obsolete notifications best effort. Linux/FreeBSD wait cancellation also observes shutdown.
 - Protocol rejects reflected ephemeral keys; regression cases exercise wrong-role hello shape, low-order X25519 and peer mismatch with no responder output. Wire format unchanged.
 - Implementation-only estimates: protocol 100%, native credentials 100%, native notifications 98%, system integration 100%, launch at login 100%; overall 93.8%. Linux/FreeBSD cold activation and platform-specific macOS cold routing are not implemented; OS behavior and independent security review remain separate from estimates. Manual/user testing is excluded. Native CI pending; no local Rust compiler available.
+
+
+## Desktop feedback and notification repairs
+
+- Added masked native wizard input, paste, field focus and regression coverage. Added selectable local initials avatars, recipient deselection, a responsive device composer and direct access to pending requests.
+- Kept LAN scanning on its existing worker. Removed synchronous receiver joins, moved tray PNG processing off the event thread and separated history snapshots from disk writes. Visibility now applies immediately. Added UDP port reuse, broadcast fallback and recovery from UDP reset errors.
+- Direct desktop TCP offers use a single acceptance decision. Remembering a LAN key cannot grant verified trust or remote presence. Remote and CLI verification remain enabled.
+- Added ad hoc macOS ZIP bundle signing, Windows launcher setup on opt-in, OS settings links and permission diagnostics. Linux/FreeBSD results can reopen the GUI through a bounded helper. Fixed the reported direct Rust warnings. Dependency future compatibility remains a separate issue.
+- Implementation estimate 93.9%. Manual testing is excluded. Native notifications remain at 98% pending resolution of the reported delivery failures. Runtime symptoms could not be reproduced in the headless workspace.

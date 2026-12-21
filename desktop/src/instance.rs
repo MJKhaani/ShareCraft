@@ -37,7 +37,7 @@ fn check_regular(path:&Path)->io::Result<bool>{
         Err(e)=>Err(e),
     }
 }
-fn private_dir(root:&Path)->io::Result<PathBuf>{
+pub(crate) fn private_dir(root:&Path)->io::Result<PathBuf>{
     fs::create_dir_all(root)?;
     let dir=root.join("desktop-instance");
     let builder=fs::DirBuilder::new();

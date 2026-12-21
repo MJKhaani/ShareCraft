@@ -9,6 +9,21 @@ import xml.etree.ElementTree as ET
 from package_desktop import package, TARGETS
 
 class PackageTests(unittest.TestCase):
+    def test_native_mac_zip_signs_and_verifies_before_publish(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            binary = root / "binary"
+            binary.write_bytes(bytes.fromhex("cffaedfe"))
+            logo = root / "logo.png"
+            logo.write_bytes(b"fixture")
+            with patch("package_desktop.sys.platform", "darwin"), patch("package_desktop.subprocess.run") as run:
+                result = package("macos-aarch64", binary, logo, root / "dist", "0.1.0")
+                self.assertTrue(result.exists())
+                self.assertEqual(run.call_count, 2)
+                self.assertIn("--sign", run.call_args_list[0].args[0])
+                self.assertIn("--verify", run.call_args_list[1].args[0])
+                self.assertTrue(all(c.kwargs["check"] for c in run.call_args_list))
+
     def test_all_archive_layouts(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

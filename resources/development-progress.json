@@ -14,7 +14,7 @@
     {
       "feature": "Identity management",
       "label": "Identity management",
-      "percent": 94
+      "percent": 95
     },
     {
       "feature": "Native credential integration",
@@ -49,12 +49,12 @@
     {
       "feature": "Desktop GUI",
       "label": "Desktop GUI",
-      "percent": 90
+      "percent": 91
     },
     {
       "feature": "Graphical setup wizard",
       "label": "Graphical setup wizard",
-      "percent": 96
+      "percent": 97
     },
     {
       "feature": "CI and release automation",

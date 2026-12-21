@@ -948,17 +948,15 @@ impl Desktop{
     fn devices(&self,c:Colors,window:&Window,cx:&mut Context<Self>)->Div{
         let mut list=div().flex().flex_col().gap_3()
             .child(title("Nearby devices"))
-            .child(subtitle("Select a peer, or drop files onto a device to stage them for review.",c))
+            .child(subtitle("Choose a recipient or drop files onto a device.",c))
             .child(div().flex().flex_wrap().gap_2()
                 .child(button("scan",if self.scan.is_some(){"Scanning…"}else{"Refresh devices"},c,true,cx.listener(|this,_,_,cx|{this.refresh();cx.notify();})))
                 .child(button("toggle-direct",if self.show_direct{"Hide direct connection"}else{"Connect by address"},c,false,cx.listener(|this,_,_,cx|{this.show_direct=!this.show_direct;cx.notify();})))
                 .child(button("visibility-now",if self.rt.settings.discoverable{"Visible on LAN"}else{"Hidden on LAN"},c,false,cx.listener(|this,_,_,cx|{
                     let r=this.rt.set_visibility(!this.rt.settings.discoverable);this.report(r,"LAN visibility updated.");cx.notify();
                 })))
-                .child(button("manual","Paste peer address + key",c,false,cx.listener(|this,_,_,cx|{this.paste_peer(cx);cx.notify();})))
+                .child(button("manual","Paste address + key",c,false,cx.listener(|this,_,_,cx|{this.paste_peer(cx);cx.notify();})))
                 .child(button("auto-scan",if self.auto_scan{"Stop auto-refresh"}else{"Auto-refresh"},c,false,cx.listener(|this,_,_,cx|{this.set_auto_refresh();cx.notify();}))));
-        #[cfg(feature="remote-connectivity")]
-        {list=list.child(self.remote_devices(c,window,cx));}
         if self.show_direct{list=list.child(panel(c).child("Direct connection")
             .child(subtitle("Enter a numeric IP:PORT and public key, including brackets for IPv6. Adding an endpoint does not connect.",c))
             .child(self.field(3,c,window,cx))
@@ -976,24 +974,25 @@ impl Desktop{
             }
             list=list.child(saved);
         }
-        if self.peers.is_empty(){list=list.child(panel(c).child("No devices to display").child(subtitle("Check LAN connectivity, or paste a known numeric address and public key.",c)));}
+        if self.peers.is_empty(){list=list.child(panel(c).child("No nearby devices").child(subtitle("Enable LAN visibility on the other device, then refresh.",c)));}
         for p in &self.peers{
             let key=p.key.clone();let selected=self.selected.as_ref()==Some(&p.key);
             let trusted=self.rt.settings.trusted_devices.get(&p.key).or_else(||self.rt.settings.lan_contacts.get(&p.key));
             let label=if let Some(label)=trusted{format!("{label} · remembered key")}else{p.name.chars().filter(|ch|!ch.is_control()).take(80).collect::<String>()};
             let drop_key=key.clone();
-            list=list.child(panel(c).child(div().id(SharedString::from(format!("peer-drop-{}",p.key))).rounded_md().border_1().border_color(rgb(c.border)).p_2().drag_over::<ExternalPaths>(move|style,_,_,_|style.bg(rgb(c.raised)).border_color(rgb(c.accent))).flex().items_center().justify_between().gap_2()
+            list=list.child(div().id(SharedString::from(format!("peer-drop-{}",p.key))).rounded_lg().border_1().border_color(rgb(if selected{c.accent}else{c.border})).bg(rgb(c.panel)).p_3().drag_over::<ExternalPaths>(move|style,_,_,_|style.bg(rgb(c.raised)).border_color(rgb(c.accent))).flex().items_center().justify_between().gap_2()
                 .child(device_avatar(&p.key,c))
                 .child(div().flex_1().min_w_0().flex().flex_col().gap_1().child(label).child(subtitle(format!("{} · {}",p.address,p.kind.chars().filter(|ch|!ch.is_control()).take(30).collect::<String>()),c)))
                 .child(button(format!("select-{}",p.key),if selected{"Deselect"}else{"Select"},c,selected,cx.listener(move|this,_,_,cx|{if this.selected.as_ref()==Some(&key){this.clear_recipient();}else{this.select_peer_key(key.clone());}cx.notify();})))
-                .on_drop(cx.listener(move|this,paths:&ExternalPaths,_,cx|{this.stage_for_peer(&drop_key,paths.paths().to_vec());cx.notify();}))));
+                .on_drop(cx.listener(move|this,paths:&ExternalPaths,_,cx|{this.stage_for_peer(&drop_key,paths.paths().to_vec());cx.notify();})));
         }
         if self.selected.is_some()&&self.selected_peer().is_none(){
             list=list.child(button("clear-missing","Clear unavailable recipient",c,false,cx.listener(|this,_,_,cx|{this.clear_recipient();cx.notify();})));
         }
+        let mut compose=div().flex().flex_col().gap_3().min_w_0();
         if let Some(peer)=self.selected_peer(){
             let key=peer.key.clone();
-            let mut selected=panel(c).child(div().flex().items_center().gap_2().child(device_avatar(&peer.key,c)).child("Selected device"))
+            let mut selected=panel(c).child(div().flex().items_center().gap_2().child(device_avatar(&peer.key,c)).child(format!("To {}",peer.name.chars().filter(|ch|!ch.is_control()).take(36).collect::<String>())))
                 .child(subtitle(format!("{} · {}",peer.address,peer.key),c))
                 .child(subtitle("Confirm the recipient before sending. Nearby names can be imitated.",c))
                 .child(button("clear-recipient","Clear selection",c,false,cx.listener(|this,_,_,cx|{this.clear_recipient();cx.notify();})));
@@ -1008,14 +1007,12 @@ impl Desktop{
                     this.notice="Session peer removed. Saved endpoints are unchanged.".into();cx.notify();
                 })));
             }
-            list=list.child(selected);
+            compose=compose.child(selected);
         }
-        #[cfg(target_os="macos")]
-        {list=list.child(self.share_inbox_panel(c,cx));}
-        list=list.child(panel(c).child("Prepare files and folders")
+        compose=compose.child(panel(c).child("Files and folders")
             .child(div().id("external-file-drop").p_5().rounded_lg().border_1().border_color(rgb(c.accent))
                 .bg(rgb(c.raised)).drag_over::<ExternalPaths>(move|style,_,_,_|style.border_color(rgb(c.text)).bg(rgb(c.panel))).child("Drop files or folders here")
-                .child(subtitle("Files are staged for review. No transfer starts from a drop. Up to 1024 items and 1 MiB of path data.",c))
+                .child(subtitle("Review your selection before sending.",c))
                 .on_drop(cx.listener(|this,paths:&ExternalPaths,_,cx|{this.stage_files(paths.paths().to_vec());cx.notify();})))
             .child(div().flex().flex_wrap().gap_2()
                 .child(button("files","Choose files",c,false,cx.listener(|this,_,_,cx|{this.choose_files(false,cx);cx.notify();})))
@@ -1071,13 +1068,13 @@ impl Desktop{
                     this.report(result,"Checking selection locally; no connection started.");cx.notify();
                 })));
             }
-            list=list.child(review.child(div().flex().gap_2()
+            compose=compose.child(review.child(div().flex().gap_2()
                 .child(button("send-staged","Send files now",c,true,cx.listener(|this,_,_,cx|{this.send_pending();cx.notify();})))
                 .child(button("queue-staged","Queue files",c,false,cx.listener(|this,_,_,cx|{this.enqueue_selected(true);cx.notify();})))
                 .child(button("clear-staged","Clear selection",c,false,cx.listener(|this,_,_,cx|{this.pending_files.clear();this.preflight.invalidate();this.notice="Selection cleared.".into();cx.notify();})))));
         }
         if self.selected_peer().is_some(){
-            list=list.child(panel(c).child("Send text to selected device")
+            compose=compose.child(panel(c).child("Message")
                 .child(self.field(0,c,window,cx)).child(subtitle(format!("{} / 65536 bytes · Arrow keys, Shift to select, Ctrl/Cmd+A/C/X/V/Z",self.draft.len()),c))
                 .child(div().flex().flex_wrap().gap_2()
                     .child(button("send-draft","Send message now",c,true,cx.listener(|this,_,_,cx|{this.send_draft();cx.notify();})))
@@ -1085,7 +1082,13 @@ impl Desktop{
                     .child(button("clear-draft","Clear message",c,false,cx.listener(|this,_,_,cx|{this.draft.clear();cx.notify();})))
                     .child(button("clipboard","Send clipboard text",c,false,cx.listener(|this,_,_,cx|{this.send_clipboard(cx);cx.notify();})))));
         }
-        list
+        #[cfg(target_os="macos")]
+        {compose=compose.child(self.share_inbox_panel(c,cx));}
+        #[cfg(feature="remote-connectivity")]
+        {list=list.child(self.remote_devices(c,window,cx));}
+        if window.bounds().size.width>=px(1050.){
+            div().flex().items_start().gap_4().child(list.w(px(348.)).flex_none()).child(compose.flex_1())
+        }else{list.child(compose)}
     }
     fn offer_review(&self,id:u64,files:&[sharecraft::transfer::FileInfo],c:Colors,cx:&mut Context<Self>)->Div{
         const PAGE:usize=12;
@@ -1749,7 +1752,7 @@ struct Launch{
     initial_paths:Vec<PathBuf>,
     instance:instance::Primary,
     native_events:mpsc::Receiver<Result<Vec<PathBuf>,&'static str>>,
-    tray:Option<tray::Tray>,tray_attempted:bool,close_policy:Rc<Cell<bool>>,
+    tray:Option<tray::Tray>,tray_attempted:bool,tray_pixels:Option<mpsc::Receiver<std::io::Result<Vec<u8>>>>,close_policy:Rc<Cell<bool>>,
     last_status:Option<tray::Status>,
 }
 impl Launch{
@@ -1780,7 +1783,7 @@ impl Launch{
         let setup_name=Editor::new(settings.as_ref().map(|s|s.device_name.clone()).unwrap_or_default());
         let setup_listen=Editor::new(settings.as_ref().map(|s|s.listen.to_string()).unwrap_or_default());
         let step=if settings.as_ref().is_some_and(|s|setup_flow::receive_path(s).is_ok()){SetupStep::Identity}else{SetupStep::Profile};
-        Self{settings,path,step,identity_path,mode,setup_name,setup_name_focus:cx.focus_handle(),setup_listen,setup_listen_focus:cx.focus_handle(),password:Zeroizing::new(Vec::with_capacity(1024)),confirmation:Zeroizing::new(Vec::with_capacity(1024)),password_focus:cx.focus_handle(),confirm_focus:cx.focus_handle(),remember:false,keychain_busy:false,forget_confirm:false,starting:None,desktop:None,notice,picking:false,initial_paths,instance,native_events,tray:None,tray_attempted:false,close_policy,last_status:None}
+        Self{settings,path,step,identity_path,mode,setup_name,setup_name_focus:cx.focus_handle(),setup_listen,setup_listen_focus:cx.focus_handle(),password:Zeroizing::new(Vec::with_capacity(1024)),confirmation:Zeroizing::new(Vec::with_capacity(1024)),password_focus:cx.focus_handle(),confirm_focus:cx.focus_handle(),remember:false,keychain_busy:false,forget_confirm:false,starting:None,desktop:None,notice,picking:false,initial_paths,instance,native_events,tray:None,tray_attempted:false,tray_pixels:None,close_policy,last_status:None}
     }
     fn stage_launch(&mut self,paths:Vec<PathBuf>,window:&mut Window,cx:&mut Context<Self>){
         cx.activate(true);window.activate_window();
@@ -1820,8 +1823,19 @@ impl Launch{
     fn poll_tray(&mut self,window:&mut Window,cx:&mut Context<Self>){
         let Some(desktop)=self.desktop.clone()else{return;};
         if !self.tray_attempted{
+            if self.tray_pixels.is_none(){
+                let (tx,rx)=mpsc::sync_channel(1);
+                let _=thread::Builder::new().name("tray-image".into()).spawn(move||{let _=tx.send(tray::pixels());});
+                self.tray_pixels=Some(rx);
+            }
+            let pixels=match self.tray_pixels.as_ref().unwrap().try_recv(){
+                Ok(result)=>result,
+                Err(mpsc::TryRecvError::Empty)=>return,
+                Err(_)=>Err(std::io::Error::other("tray image worker unavailable")),
+            };
+            self.tray_pixels=None;
             self.tray_attempted=true;
-            self.tray=match tray::Tray::new(){
+            self.tray=match pixels.and_then(tray::Tray::new){
                 Ok(tray)=>Some(tray),
                 Err(_)=>{eprintln!("ShareCraft: native tray unavailable");None}
             };
@@ -2268,6 +2282,11 @@ impl Render for Launch{
 }
 fn main(){
     let args:Vec<_>=std::env::args_os().skip(1).collect();
+    #[cfg(all(unix,not(target_os="macos")))]
+    if args.first().is_some_and(|arg|arg=="--result-alert"){
+        if args.len()!=1||notifications::unix_result::run().is_err(){std::process::exit(2);}
+        return;
+    }
     if args.first().is_some_and(|arg|arg=="--integration"){
         if let Err(e)=integration::cli(&args[1..]){eprintln!("ShareCraft integration: {e}");std::process::exit(2);}
         return;
@@ -2296,6 +2315,8 @@ fn main(){
         Ok(instance::Start::Primary(primary))=>primary,
         Err(e)=>{eprintln!("ShareCraft Desktop instance: {e}");std::process::exit(1);}
     };
+    #[cfg(all(unix,not(target_os="macos")))]
+    notifications::unix_result::invalidate();
     #[cfg(windows)]integration::set_portable_process_id();
     let app=Application::new();
     let (native_tx,native_rx)=mpsc::sync_channel(8);

@@ -62,7 +62,7 @@ impl Notifier{
         let (tx,rx)=mpsc::sync_channel::<Request>(1);
         let (action_tx,actions)=mpsc::sync_channel(4);
         #[cfg(all(unix,not(target_os="macos")))]
-        let waiting=Arc::new(AtomicBool::new(false));
+        let waiting:[Arc<AtomicBool>;2]=std::array::from_fn(|_|Arc::new(AtomicBool::new(false)));
         let shutdown=Arc::new(AtomicBool::new(false));let worker_shutdown=shutdown.clone();
         let generation=Arc::new(AtomicU64::new(u64::from(enabled)));
         let status=Arc::new(AtomicU64::new(0));
@@ -88,7 +88,7 @@ impl Notifier{
                 if worker_shutdown.load(Ordering::Acquire){break;}
                 if request.generation%2!=1||worker_generation.load(Ordering::Acquire)!=request.generation{continue;}
                 if !current_notice(&request,&worker_review,&worker_invitation){continue;}
-                // At most one OS action waiter. A desktop that never closes
+                // One live action waiter per pending category. A desktop that never closes
                 // its notification cannot starve passive notification delivery.
                 #[cfg(windows)]
                 let outcome=delivery.as_mut().map_err(|_|std::io::Error::other("Windows notification runtime unavailable")).and_then(|delivery|delivery.show(request,action_tx.clone(),
@@ -96,11 +96,15 @@ impl Notifier{
                 #[cfg(target_os="macos")]
                 let outcome=delivery.show(request,action_tx.clone(),worker_generation.clone(),worker_review.clone(),worker_invitation.clone(),worker_shutdown.clone());
                 #[cfg(all(unix,not(target_os="macos")))]
-                let success={
+                let success=if request.notice==Notice::Finished{
+                    unix_result::submit(||valid_action(&request,&worker_generation,&worker_review,&worker_invitation)).is_ok()
+                }else{
+                let waiting=&waiting[usize::from(request.notice==Notice::Invitation)];
                 let interactive=request.notice!=Notice::Test&&waiting.compare_exchange(false,true,Ordering::AcqRel,Ordering::Acquire).is_ok();
                 let slot=interactive.then(||WaitSlot(waiting.clone()));
-                match show(request.notice,interactive){
-                    Ok(handle)=>{
+                let n=notification(request.notice,interactive);
+                match wait_bounded(n.show_async(),Instant::now()+Duration::from_secs(10),||!worker_shutdown.load(Ordering::Acquire)&&valid_action(&request,&worker_generation,&worker_review,&worker_invitation)){
+                    Some(Ok(handle))=>{
                         if let Some(slot)=slot{
                             let tx=action_tx.clone();let generation=worker_generation.clone();let review=worker_review.clone();let invitation=worker_invitation.clone();let shutdown=worker_shutdown.clone();
                             let _=thread::Builder::new().name("notification-action".into()).spawn(move||{
@@ -121,13 +125,15 @@ impl Notifier{
                                         notify_rust::NotificationResponse::Action(action)=>route(action),
                                         _=>{},
                                     });
-                                    let _=wait_bounded(future,expires,||!shutdown.load(Ordering::Acquire)&&valid_action(&request,&generation,&review,&invitation));
+                                    if wait_bounded(future,expires,||!shutdown.load(Ordering::Acquire)&&valid_action(&request,&generation,&review,&invitation)).is_none(){
+                                        let _=wait_bounded(handle.close_async(),Instant::now()+Duration::from_secs(2),||true);
+                                    }
                                 }
                             });
                         }
                         true
                     }
-                    Err(_)=>false
+                    _=>false
                 }
                 };
                 #[cfg(any(windows,target_os="macos"))]
@@ -153,6 +159,8 @@ impl Notifier{
     pub fn set_enabled(&mut self,enabled:bool){
         let current=self.generation.load(Ordering::Acquire);
         if (current%2==1)!=enabled{self.generation.fetch_add(1,Ordering::AcqRel);}
+        #[cfg(all(unix,not(target_os="macos"),not(test)))]
+        if !enabled{unix_result::invalidate();}
         if !enabled{self.review=false;self.invitation=false;self.finished=false;self.review_live=false;self.invitation_live=false;self.review_epoch.fetch_add(1,Ordering::AcqRel);self.invitation_epoch.fetch_add(1,Ordering::AcqRel);}
     }
     pub fn observe(&mut self,phase:Phase){
@@ -463,7 +471,9 @@ mod mac_delivery{
 #[cfg(target_os="macos")]
 use mac_delivery::MacDelivery;
 #[cfg(all(unix,not(target_os="macos")))]
-fn show(notice:Notice,interactive:bool)->std::io::Result<notify_rust::NotificationHandle>{
+pub mod unix_result;
+#[cfg(all(unix,not(target_os="macos")))]
+fn notification(notice:Notice,interactive:bool)->notify_rust::Notification{
     let (summary,body)=notice.text();
     let mut notification=notify_rust::Notification::new();
     notification.summary(summary).body(body);
@@ -472,7 +482,7 @@ fn show(notice:Notice,interactive:bool)->std::io::Result<notify_rust::Notificati
         notification.appname("ShareCraft")
             .timeout(notify_rust::Timeout::Milliseconds(toast_ttl(notice).as_millis() as u32));
     }
-    notification.show().map_err(|_|std::io::Error::other("native notification submission failed"))
+    notification
 }
 #[cfg(test)]
 mod tests{

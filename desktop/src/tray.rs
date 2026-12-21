@@ -19,13 +19,15 @@ pub fn minimize_on_close(enabled:bool,tray_available:bool,unlocked:bool)->bool{
 pub struct Tray{
     _icon:TrayIcon,status:MenuItem,open:MenuId,transfers:MenuId,review:MenuItem,devices:MenuItem,pause:MenuItem,resume:MenuItem,quit:MenuId,last:Option<Status>,
 }
-impl Tray{
-    pub fn new()->io::Result<Self>{
+pub fn pixels()->io::Result<Vec<u8>>{
         let image=image::load_from_memory_with_format(include_bytes!("../../resources/logo.png"),image::ImageFormat::Png)
             .map_err(|_|io::Error::other("tray logo could not be decoded"))?
-            .resize(32,32,image::imageops::FilterType::Lanczos3).to_rgba8();
-        let (w,h)=image.dimensions();
-        let icon=Icon::from_rgba(image.into_raw(),w,h).map_err(|_|io::Error::other("tray logo unavailable"))?;
+            .resize_exact(32,32,image::imageops::FilterType::Lanczos3).to_rgba8();
+        Ok(image.into_raw())
+}
+impl Tray{
+    pub fn new(pixels:Vec<u8>)->io::Result<Self>{
+        let icon=Icon::from_rgba(pixels,32,32).map_err(|_|io::Error::other("tray logo unavailable"))?;
         let menu=Menu::new();
         let status=MenuItem::new("Receiver starting",false,None);
         let open=MenuItem::new("Open ShareCraft",true,None);
