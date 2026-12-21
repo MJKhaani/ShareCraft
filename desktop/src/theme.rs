@@ -1,6 +1,7 @@
 //! All application-owned surfaces derive from the persisted dark_theme choice.
 #[derive(Clone, Copy, Debug)]
 pub struct Colors {
+    pub scrim: u32,
     pub bg: u32,
     pub panel: u32,
     pub rail: u32,
@@ -18,6 +19,7 @@ impl Colors {
     pub fn new(midnight: bool) -> Self {
         if midnight {
             Self {
+                scrim: 0x030814b0,
                 bg: 0x0b1120,
                 panel: 0x111c30,
                 rail: 0x10192b,
@@ -33,6 +35,7 @@ impl Colors {
             }
         } else {
             Self {
+                scrim: 0x16295155,
                 bg: 0xf9fbff,
                 panel: 0xffffff,
                 rail: 0xedf3ff,

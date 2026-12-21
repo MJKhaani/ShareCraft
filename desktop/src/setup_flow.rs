@@ -5,7 +5,7 @@ use std::{io,path::PathBuf};
 pub enum Step{Profile,Receive,Privacy,Identity}
 impl Step{
     pub fn index(self)->usize{match self{Self::Profile=>1,Self::Receive=>2,Self::Privacy=>3,Self::Identity=>4}}
-    pub fn label(self)->&'static str{match self{Self::Profile=>"Device profile",Self::Receive=>"Receive directory",Self::Privacy=>"Privacy",Self::Identity=>"Device identity"}}
+    pub fn label(self)->&'static str{match self{Self::Profile=>"Set up your device",Self::Receive=>"Where should files go?",Self::Privacy=>"Sharing preferences",Self::Identity=>"Protect your identity"}}
     pub fn previous(self)->Option<Self>{match self{Self::Profile=>None,Self::Receive=>Some(Self::Profile),Self::Privacy=>Some(Self::Receive),Self::Identity=>Some(Self::Privacy)}}
     pub fn next(self,settings:&Settings,name:&str)->io::Result<Self>{
         match self{

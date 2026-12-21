@@ -1,0 +1,561 @@
+//! First run and unlock share a responsive frame and the same settings draft.
+use super::*;
+
+impl Launch {
+    fn profile(&self, s: &Settings, c: Colors, window: &Window, cx: &mut Context<Self>) -> Div {
+        let mut themes = div().flex().gap_2();
+        for (label, dark) in [("Light", false), ("Midnight", true)] {
+            themes = themes.child(tab(
+                format!("setup-theme-{label}"),
+                label,
+                c,
+                s.dark_theme == dark,
+                cx.listener(move |this, _, _, cx| {
+                    if !this.busy()
+                        && !this.picking
+                        && let Some(s) = this.settings.as_mut()
+                    {
+                        s.dark_theme = dark;
+                        cx.notify();
+                    }
+                }),
+            ));
+        }
+        let avatar = div()
+            .id("setup-avatar")
+            .relative()
+            .cursor_pointer()
+            .flex_none()
+            .child(if let Some(photo) = &self.setup_photo {
+                div()
+                    .size(px(88.))
+                    .rounded_full()
+                    .overflow_hidden()
+                    .child(gpui::img(photo.clone()).size_full())
+            } else {
+                widgets::initials(self.setup_name.text(), s.avatar_style, 88., c)
+            })
+            .child(
+                div()
+                    .absolute()
+                    .right_0()
+                    .bottom_0()
+                    .rounded_full()
+                    .bg(rgb(c.raised))
+                    .p_1()
+                    .child(Icon::Edit.draw(c.focus, 18.)),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.pick_photo(cx);
+                cx.notify();
+            }));
+        let avatar = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_2()
+            .child(avatar)
+            .child(button(
+                "setup-initials",
+                if self.setup_photo.is_some() {
+                    "Use initials"
+                } else {
+                    "Change color"
+                },
+                c,
+                false,
+                cx.listener(|this, _, _, cx| {
+                    if !this.busy()
+                        && !this.picking
+                        && let Some(s) = this.settings.as_mut()
+                    {
+                        s.avatar_style = s.avatar_style % 6 + 1;
+                        let _ = s.set_avatar_pixels(None);
+                        this.setup_photo = None;
+                        this.notice.clear();
+                        cx.notify();
+                    }
+                }),
+            ));
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(subtitle("Choose how you appear to nearby devices.", c))
+            .child(
+                div().flex().gap_5().items_center().child(avatar).child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_2()
+                        .child("Device name")
+                        .child(self.setup_field(false, c, window, cx))
+                        .child("Appearance")
+                        .child(themes),
+                ),
+            )
+            .child(
+                div()
+                    .id("setup-advanced")
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .p_3()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(c.border))
+                    .cursor_pointer()
+                    .child(heading(Icon::Settings, "Advanced network settings", c))
+                    .child(div().flex_1())
+                    .child(subtitle(if self.advanced { "Hide" } else { "Show" }, c))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.advanced = !this.advanced;
+                        cx.notify();
+                    })),
+            );
+        if self.advanced {
+            body = body
+                .child("Listening address")
+                .child(self.setup_field(true, c, window, cx))
+                .child(subtitle(
+                    "Use 0.0.0.0 with a port to allow local discovery.",
+                    c,
+                ));
+        }
+        body
+    }
+    fn receive(&self, s: &Settings, c: Colors, cx: &mut Context<Self>) -> Div {
+        let path = s
+            .download_dir
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "Choose a private folder".into());
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .justify_center()
+                    .py_4()
+                    .child(Icon::Receive.draw(c.focus, 112.)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .p_2()
+                    .border_1()
+                    .border_color(rgb(c.border))
+                    .rounded_md()
+                    .child(Icon::Receive.draw(c.text, 20.))
+                    .child(div().flex_1().min_w_0().child(path))
+                    .child(button(
+                        "setup-dir",
+                        if self.picking {
+                            "Choosing…"
+                        } else {
+                            "Choose folder"
+                        },
+                        c,
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.choose(cx);
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .child(subtitle("Files are saved here after you accept them.", c))
+    }
+    fn preferences(&self, s: &Settings, c: Colors, cx: &mut Context<Self>) -> Div {
+        let mut rows = div().flex().flex_col().gap_2();
+        type Flag = fn(&mut Settings) -> &mut bool;
+        let flags: [(Icon, &str, bool, Flag); 4] = [
+            (
+                Icon::Network,
+                "Visible on local network",
+                s.discoverable,
+                |s| &mut s.discoverable,
+            ),
+            (
+                Icon::Refresh,
+                "Refresh devices automatically",
+                s.auto_refresh_devices,
+                |s| &mut s.auto_refresh_devices,
+            ),
+            (
+                Icon::History,
+                "Keep transfer history",
+                s.retain_history,
+                |s| &mut s.retain_history,
+            ),
+            (
+                Icon::Bell,
+                "Desktop notifications",
+                s.native_notifications,
+                |s| &mut s.native_notifications,
+            ),
+        ];
+        for (icon, label, on, flag) in flags {
+            rows = rows.child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .border_b_1()
+                    .border_color(rgb(c.border))
+                    .child(icon.draw(c.text, 22.))
+                    .child(div().flex_1().child(switch(
+                        label,
+                        label,
+                        c,
+                        on,
+                        cx.listener(move |this, _, _, cx| {
+                            if !this.busy()
+                                && let Some(s) = this.settings.as_mut()
+                            {
+                                *flag(s) = !on;
+                                cx.notify();
+                            }
+                        }),
+                    ))),
+            );
+        }
+        if s.discoverable && (!s.listen.is_ipv4() || !s.listen.ip().is_unspecified()) {
+            rows=rows.child(div().text_color(rgb(c.error)).child("Turn off visibility or change the listening address to 0.0.0.0 in Advanced network settings."));
+        }
+        #[cfg(windows)]
+        let rows = rows.child(subtitle(
+            "Portable Windows uses a ShareCraft Start menu shortcut for alerts.",
+            c,
+        ));
+        rows
+    }
+    fn identity_form(&self, c: Colors, window: &Window, cx: &mut Context<Self>) -> Div {
+        let mut id = div().flex().flex_col().gap_2();
+        if matches!(self.mode, IdentityMode::Existing | IdentityMode::Create) {
+            id = id
+                .child("Passphrase")
+                .child(self.secret_field(false, c, window, cx));
+            if self.mode == IdentityMode::Create {
+                id = id
+                    .child("Confirm passphrase")
+                    .child(self.secret_field(true, c, window, cx))
+                    .child(subtitle(
+                        "Use at least 12 UTF-8 bytes. Keep a secure copy of your passphrase.",
+                        c,
+                    ));
+            }
+            id = id.child(widgets::checkbox(
+                "remember-pass",
+                "Save in system keychain",
+                c,
+                self.remember,
+                cx.listener(|this, _, _, cx| {
+                    if !this.busy() {
+                        this.remember = !this.remember;
+                        cx.notify();
+                    }
+                }),
+            ));
+        }
+        match self.mode {
+            IdentityMode::Existing => {
+                id = id.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(button(
+                            "unlock-keychain",
+                            "Unlock using system keychain",
+                            c,
+                            false,
+                            cx.listener(|this, _, _, cx| {
+                                this.unlock_keychain(cx);
+                                cx.notify();
+                            }),
+                        ))
+                        .child(button(
+                            "forget-keychain",
+                            "Remove saved credential",
+                            c,
+                            false,
+                            cx.listener(|this, _, _, cx| {
+                                if !this.busy() {
+                                    this.forget_confirm = true;
+                                    cx.notify();
+                                }
+                            }),
+                        )),
+                );
+                if self.forget_confirm {
+                    id = id
+                        .child(subtitle(
+                            "Remove the saved credential? You’ll need your passphrase next time.",
+                            c,
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .child(button(
+                                    "cancel-setup-forget",
+                                    "Cancel",
+                                    c,
+                                    false,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.forget_confirm = false;
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(button(
+                                    "confirm-setup-forget",
+                                    "Remove credential",
+                                    c,
+                                    true,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.forget_keychain(cx);
+                                        cx.notify();
+                                    }),
+                                )),
+                        );
+                }
+            }
+            IdentityMode::Create if std::env::var_os("SHARECRAFT_IDENTITY").is_none() => {
+                id = id.child(div().flex().child(button(
+                    "temporary",
+                    "Use a temporary identity",
+                    c,
+                    false,
+                    cx.listener(|this, _, window, cx| {
+                        if !this.busy() {
+                            this.clear_secrets();
+                            this.mode = IdentityMode::Temporary;
+                            this.remember = false;
+                            window.blur();
+                            cx.notify();
+                        }
+                    }),
+                )));
+            }
+            IdentityMode::Temporary => {
+                id=id.child(subtitle("A temporary identity changes each launch. Other devices won’t recognize you next time.",c))
+          .child(button("persistent","Create a persistent identity",c,false,cx.listener(|this,_,window,cx|{
+             if !this.busy(){this.mode=IdentityMode::Create;window.focus(&this.password_focus);cx.notify();}
+          })));
+            }
+            IdentityMode::Unavailable => {
+                id = id.child(subtitle(
+                    "Identity path unavailable. Resolve it before continuing.",
+                    c,
+                ))
+            }
+            IdentityMode::Create => {}
+        }
+        id
+    }
+    fn actions(&self, c: Colors, cx: &mut Context<Self>) -> Div {
+        let mut actions = div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap_2()
+            .pt_4()
+            .border_t_1()
+            .border_color(rgb(c.border));
+        if self.busy() || self.picking {
+            return actions.child(subtitle(
+                if self.picking {
+                    "Choosing folder…"
+                } else {
+                    "Working…"
+                },
+                c,
+            ));
+        }
+        if self.step.previous().is_some() {
+            actions = actions.child(button(
+                "setup-back",
+                "Back",
+                c,
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.back_setup();
+                    cx.notify();
+                }),
+            ));
+        }
+        if self.step == SetupStep::Identity {
+            actions = actions
+                .child(button(
+                    "setup-review",
+                    "Review setup",
+                    c,
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        this.clear_secrets();
+                        this.forget_confirm = false;
+                        this.step = SetupStep::Profile;
+                        this.notice.clear();
+                        cx.notify();
+                    }),
+                ))
+                .child(div().flex_1());
+            if self.mode != IdentityMode::Unavailable {
+                actions = actions.child(button(
+                    "setup-start",
+                    if self.mode == IdentityMode::Existing {
+                        "Unlock ShareCraft"
+                    } else {
+                        "Start ShareCraft"
+                    },
+                    c,
+                    true,
+                    cx.listener(|this, _, _, cx| {
+                        this.begin();
+                        cx.notify();
+                    }),
+                ));
+            }
+        } else {
+            actions = actions.child(div().flex_1()).child(button(
+                "setup-next",
+                "Continue",
+                c,
+                true,
+                cx.listener(|this, _, _, cx| {
+                    this.advance_setup();
+                    cx.notify();
+                }),
+            ));
+        }
+        actions
+    }
+}
+impl Render for Launch {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(view) = &self.desktop {
+            return div().size_full().child(view.clone()).into_any_element();
+        }
+        let c = Colors::new(self.settings.as_ref().is_some_and(|s| s.dark_theme));
+        if self.last_step != Some(self.step) {
+            self.last_step = Some(self.step);
+            match self.step {
+                SetupStep::Identity
+                    if matches!(self.mode, IdentityMode::Existing | IdentityMode::Create) =>
+                {
+                    window.focus(&self.password_focus)
+                }
+                SetupStep::Profile => window.focus(&self.setup_name_focus),
+                _ => window.blur(),
+            }
+        }
+        let mut steps = div().flex().items_center().gap_1();
+        for i in 1..=4 {
+            steps = steps.child(div().rounded_full().w(px(34.)).h(px(7.)).bg(rgb(
+                if i <= self.step.index() {
+                    c.accent
+                } else {
+                    c.raised
+                },
+            )));
+        }
+        let label = match (self.step, self.mode) {
+            (SetupStep::Identity, IdentityMode::Existing) => "Unlock your identity",
+            (SetupStep::Identity, IdentityMode::Temporary) => "Temporary identity",
+            _ => self.step.label(),
+        };
+        let mut body = panel(c)
+            .w_full()
+            .max_w(px(654.))
+            .p_5()
+            .gap_4()
+            .flex_none()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(widgets::logo())
+                    .child(title("ShareCraft"))
+                    .child(div().flex_1())
+                    .child(steps),
+            );
+        if let Some(s) = &self.settings {
+            let content = match self.step {
+                SetupStep::Profile => self.profile(s, c, window, cx),
+                SetupStep::Receive => self.receive(s, c, cx),
+                SetupStep::Privacy => self.preferences(s, c, cx),
+                SetupStep::Identity => self.identity_form(c, window, cx),
+            };
+            body = body
+                .child(
+                    div()
+                        .text_2xl()
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .child(label),
+                )
+                .child(content);
+        }
+        if !self.initial_paths.is_empty() {
+            body = body.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(subtitle(
+                        format!(
+                            "{} items staged for review after unlock.",
+                            self.initial_paths.len()
+                        ),
+                        c,
+                    ))
+                    .child(button(
+                        "clear-setup-files",
+                        "Clear",
+                        c,
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.initial_paths.clear();
+                            this.notice.clear();
+                            cx.notify();
+                        }),
+                    )),
+            );
+        }
+        if !self.notice.is_empty() {
+            body = body.child(subtitle(self.notice.clone(), c));
+        }
+        if self.settings.is_some() {
+            body = body.child(self.actions(c, cx));
+        }
+        div()
+            .id(("wizard", self.step.index()))
+            .size_full()
+            .overflow_y_scroll()
+            .bg(rgb(c.bg))
+            .text_color(rgb(c.text))
+            .child(
+                div()
+                    .id("setup-drop-zone")
+                    .min_h_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .p_4()
+                    .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(rgb(c.raised)))
+                    .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                        this.stage_launch(paths.paths().to_vec(), window, cx);
+                    }))
+                    .child(body),
+            )
+            .into_any_element()
+    }
+}

@@ -17,6 +17,14 @@ pub fn logo() -> impl IntoElement {
 
 #[derive(Clone, Copy)]
 pub enum Icon {
+    Monitor,
+    Phone,
+    Edit,
+    Refresh,
+    Network,
+    Receive,
+    Document,
+    Check,
     Laptop,
     Transfers,
     History,
@@ -31,6 +39,20 @@ pub enum Icon {
 impl Icon {
     fn path(self) -> &'static str {
         match self {
+            Self::Check => "M4 12L10 18L20 6",
+            Self::Document => "M5 3H14L19 8V21H5ZM14 3V8H19M8 12H16M8 16H14",
+            Self::Receive => {
+                "M2 7Q2 4 5 4H9L12 7H19Q22 7 22 10V17Q22 20 19 20H5Q2 20 2 17ZM12 10V17M9 14L12 17L15 14"
+            }
+            Self::Network => "M2 8Q12 -1 22 8M5 12Q12 5 19 12M8 16Q12 12 16 16M12 20H12.1",
+            Self::Refresh => {
+                "M20 4V10H14M4 20V14H10M20 10A8.2 8.2 0 0 0 5 8M4 14A8.2 8.2 0 0 0 19 16"
+            }
+            Self::Edit => "M4 16L16 4Q18 2 20 4Q22 6 20 8L8 20L3 21ZM14 6L18 10",
+            Self::Phone => "M8 2H16Q18 2 18 4V20Q18 22 16 22H8Q6 22 6 20V4Q6 2 8 2ZM11 19H13",
+            Self::Monitor => {
+                "M4 3H20Q22 3 22 5V15Q22 17 20 17H4Q2 17 2 15V5Q2 3 4 3ZM12 17V21M8 21H16"
+            }
             Self::Laptop => {
                 "M4 16V6Q4 4 6 4H18Q20 4 20 6V16M4 16H20L22 19Q22 20 21 20H3Q2 20 2 19Z"
             }
@@ -67,6 +89,14 @@ impl Icon {
             Self::Folder => "folder.svg",
             Self::Key => "key.svg",
             Self::Bell => "bell.svg",
+            Self::Check => "check.svg",
+            Self::Document => "document.svg",
+            Self::Receive => "receive.svg",
+            Self::Network => "network.svg",
+            Self::Refresh => "refresh.svg",
+            Self::Edit => "edit.svg",
+            Self::Phone => "phone.svg",
+            Self::Monitor => "monitor.svg",
             Self::Search => "search.svg",
         }
     }
@@ -74,7 +104,15 @@ impl Icon {
 
 // GPUI caches the monochrome mask at the requested pixel size. Tint is applied at paint.
 pub struct Icons;
-const ICONS: [Icon; 10] = [
+const ICONS: [Icon; 18] = [
+    Icon::Check,
+    Icon::Document,
+    Icon::Receive,
+    Icon::Network,
+    Icon::Refresh,
+    Icon::Edit,
+    Icon::Phone,
+    Icon::Monitor,
     Icon::Laptop,
     Icon::Transfers,
     Icon::History,
@@ -401,5 +439,64 @@ mod tests {
         }
         assert!(profile_error(false, "   ").is_some());
         assert_eq!(profile_error(false, "Studio Mac"), None);
+    }
+}
+
+pub fn checkbox(
+    id: impl Into<SharedString>,
+    label: &'static str,
+    c: Colors,
+    on: bool,
+    click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id.into())
+        .flex()
+        .items_center()
+        .gap_2()
+        .py_1()
+        .cursor_pointer()
+        .child(
+            div()
+                .size(px(18.))
+                .rounded_sm()
+                .border_1()
+                .border_color(rgb(if on { c.accent } else { c.muted }))
+                .bg(rgb(if on { c.accent } else { c.panel }))
+                .when(on, |b| b.child(Icon::Check.draw(c.on_accent, 16.))),
+        )
+        .child(label)
+        .on_click(click)
+}
+
+pub fn initials(name: &str, style: u8, side: f32, c: Colors) -> Div {
+    let initials = name
+        .split_whitespace()
+        .filter_map(|s| s.chars().next())
+        .take(2)
+        .collect::<String>()
+        .to_uppercase();
+    let color = c.avatars[usize::from(style.saturating_sub(1)) % c.avatars.len()];
+    div()
+        .size(px(side))
+        .flex_none()
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(rgb(color))
+        .text_color(rgb(c.on_accent))
+        .text_size(px(side * 0.36))
+        .child(if initials.is_empty() {
+            "SC".into()
+        } else {
+            initials
+        })
+}
+pub fn hardware(kind: &str) -> Icon {
+    match kind.to_ascii_lowercase().as_str() {
+        "android" | "ios" | "iphone" | "phone" => Icon::Phone,
+        "windows" | "desktop" | "macos" | "pc" => Icon::Monitor,
+        _ => Icon::Laptop,
     }
 }

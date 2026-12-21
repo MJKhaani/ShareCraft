@@ -63,6 +63,8 @@ impl TransferFilter{
 struct Peer{key:String,name:String,address:SocketAddr,kind:String,manual:bool}
 mod theme;
 mod widgets;
+mod incoming;
+mod photo;
 use theme::Colors;
 use widgets::{Input,Icon,button,tab,switch,panel,progress,device_avatar,heading,title,subtitle};
 
@@ -80,6 +82,8 @@ struct Desktop{
     integration:integration::Controller,
     rates:rates::Rates,preflight:preflight::Preflight,transfer_filter:TransferFilter,
     send_queue:send_queue::Queue,
+    photo:Option<std::sync::Arc<gpui::RenderImage>>,
+    review:incoming::Review,review_focus:FocusHandle,
     review_pages:HashMap<u64,usize>,
     recovery:recovery::Recovery,
     history_view:history_view::View,
@@ -144,10 +148,11 @@ impl Desktop{
             }
             controller
         };
-        Self{remote_enabled,remote_startup,remote_relay_only,remote_advertise,remote_query,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]turn_secret:None,#[cfg(feature="remote-connectivity")]turn_keychain_busy:false,#[cfg(feature="remote-connectivity")]turn_url:Editor::default(),#[cfg(feature="remote-connectivity")]turn_user:Editor::default(),#[cfg(feature="remote-connectivity")]turn_password:Zeroizing::new(Vec::with_capacity(1024)),#[cfg(feature="remote-connectivity")]turn_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_controller,#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_text:Editor::default(),#[cfg(feature="remote-connectivity")]remote_text_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,text_mode:false,search:Editor::default(),search_focus:cx.focus_handle(),show_direct:false,settings_section:SettingsSection::Profile,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,ime:Default::default(),integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),history_view:Default::default(),unlock_credential_busy:false,unlock_credential_confirm:false,unlock_enroll:false,unlock_password:Zeroizing::new(Vec::with_capacity(1024)),unlock_focus:cx.focus_handle(),#[cfg(target_os="macos")]share_inbox:Default::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
+        Self{photo:photo::preview(&rt.settings),remote_enabled,remote_startup,remote_relay_only,remote_advertise,remote_query,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]turn_secret:None,#[cfg(feature="remote-connectivity")]turn_keychain_busy:false,#[cfg(feature="remote-connectivity")]turn_url:Editor::default(),#[cfg(feature="remote-connectivity")]turn_user:Editor::default(),#[cfg(feature="remote-connectivity")]turn_password:Zeroizing::new(Vec::with_capacity(1024)),#[cfg(feature="remote-connectivity")]turn_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_controller,#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_text:Editor::default(),#[cfg(feature="remote-connectivity")]remote_text_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,text_mode:false,search:Editor::default(),search_focus:cx.focus_handle(),show_direct:false,settings_section:SettingsSection::Profile,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,ime:Default::default(),integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default(),review:Default::default(),review_focus:cx.focus_handle(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),history_view:Default::default(),unlock_credential_busy:false,unlock_credential_confirm:false,unlock_enroll:false,unlock_password:Zeroizing::new(Vec::with_capacity(1024)),unlock_focus:cx.focus_handle(),#[cfg(target_os="macos")]share_inbox:Default::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
     }
     fn tick(&mut self){
         self.rt.reap_failed_receiver();
+        self.notifier.categories(self.rt.settings.notify_requests,self.rt.settings.notify_results);
         #[cfg(feature="remote-connectivity")]
         {self.poll_remote_test();
         self.remote_controller.update_contacts(self.rt.settings.trusted_devices.keys().cloned().collect(),self.rt.settings.presence_viewers.iter().cloned().collect());
@@ -337,7 +342,7 @@ impl Desktop{
                 if files{self.pending_files.clear();self.preflight.invalidate();}else{self.draft.clear();}
                 self.transfer_filter=TransferFilter::All;self.page=Page::Transfers;
                 self.notice=if self.send_queue.paused(){format!("Queued job #{id}; resume the queue when ready.")}
-                    else{format!("Queued job #{id}; starts when a slot opens. Verification still required.")};
+                    else{format!("Queued job #{id}; starts when a slot opens. The recipient must approve the transfer.")};
             }
             Err(e)=>self.notice=format!("Could not queue transfer: {e}"),
         }
@@ -914,11 +919,10 @@ impl Desktop{
         card
     }
     fn profile_avatar(&self,c:Colors)->Div{
+        if let Some(photo)=&self.photo{return div().size(px(44.)).rounded_full().overflow_hidden().child(gpui::img(photo.clone()).size_full());}
         let style=self.rt.settings.avatar_style;
         if style==0{return device_avatar(&self.rt.manager.public_id(),c);}
-        let color=c.avatars[usize::from(style-1)%6];
-        let initials=self.rt.settings.device_name.split_whitespace().filter_map(|s|s.chars().next()).take(2).collect::<String>().to_uppercase();
-        div().size(px(44.)).rounded_full().flex().items_center().justify_center().bg(rgb(color)).text_color(rgb(c.on_accent)).child(initials)
+        widgets::initials(&self.rt.settings.device_name,style,44.,c)
     }
     fn clear_recipient(&mut self){
         self.selected=None;self.text_mode=false;self.label_draft.clear();self.notice="Recipient cleared. Staged files and queued jobs are unchanged.".into();
@@ -962,9 +966,10 @@ impl Desktop{
             found=true;
             let drop_key=key.clone();
             list=list.child(div().id(SharedString::from(format!("peer-drop-{}",p.key))).rounded_lg().border_1().border_color(rgb(if selected{c.focus}else{c.border})).bg(rgb(if selected{c.raised}else{c.panel})).p_3().drag_over::<ExternalPaths>(move|style,_,_,_|style.bg(rgb(c.raised)).border_color(rgb(c.focus))).flex().items_center().justify_between().gap_2()
-                .child(device_avatar(&p.key,c))
+                .child(widgets::hardware(&p.kind).draw(c.focus,34.))
                 .child(div().flex_1().min_w_0().flex().flex_col().gap_1().child(label).child(subtitle(format!("{} · {}",p.address,p.kind.chars().filter(|ch|!ch.is_control()).take(30).collect::<String>()),c)))
-                .child(button(format!("select-{}",p.key),if selected{"Deselect"}else{"Select"},c,selected,cx.listener(move|this,_,_,cx|{if this.selected.as_ref()==Some(&key){this.clear_recipient();}else{this.select_peer_key(key.clone());}cx.notify();})))
+                .when(selected,|row|row.child(Icon::Check.draw(c.focus,20.))).cursor_pointer().hover(move|style|style.border_color(rgb(c.focus)))
+                .on_click(cx.listener(move|this,_,_,cx|{if this.selected.as_ref()==Some(&key){this.clear_recipient();}else{this.select_peer_key(key.clone());}cx.notify();}))
                 .on_drop(cx.listener(move|this,paths:&ExternalPaths,_,cx|{this.stage_for_peer(&drop_key,paths.paths().to_vec());cx.notify();})));
         }
         if !found&&!self.peers.is_empty(){list=list.child(subtitle("No matching devices.",c));}
@@ -974,10 +979,11 @@ impl Desktop{
         let mut compose=div().flex().flex_col().gap_3().min_w_0();
         if let Some(peer)=self.selected_peer(){
             let key=peer.key.clone();
-            let mut selected=panel(c).child(div().flex().items_center().gap_2().child(device_avatar(&peer.key,c)).child(format!("To {}",peer.name.chars().filter(|ch|!ch.is_control()).take(36).collect::<String>())))
+            let mut selected=panel(c).child(div().flex().items_center().gap_2().child(device_avatar(&peer.key,c))
+                .child(div().flex_1().min_w_0().child(format!("Send to {}",peer.name.chars().filter(|ch|!ch.is_control()).take(36).collect::<String>())))
+                .child(button("clear-recipient","Clear",c,false,cx.listener(|this,_,_,cx|{this.clear_recipient();cx.notify();}))))
                 .child(subtitle(format!("{} · {}",peer.address,peer.key),c))
-                .child(subtitle("Confirm the recipient before sending. Nearby names can be imitated.",c))
-                .child(button("clear-recipient","Clear selection",c,false,cx.listener(|this,_,_,cx|{this.clear_recipient();cx.notify();})));
+                .child(subtitle("Check the recipient. Nearby names can be imitated.",c));
             if self.rt.settings.trusted_devices.contains_key(&peer.key){
                 selected=selected.child(self.field(4,c,window,cx))
                     .child(button("rename-remembered","Save remembered label",c,false,cx.listener(|this,_,_,cx|{this.update_selected_label();cx.notify();})))
@@ -1034,7 +1040,7 @@ impl Desktop{
                 let mut full=path.to_string_lossy().chars().map(|ch|if ch.is_control(){'�'}else{ch}).take(321).collect::<String>();
                 if full.chars().count()>320{full.pop();full.push('…');}
                 review=review.child(div().flex().items_center().justify_between().gap_2()
-                    .child(div().flex_1().min_w_0().flex().flex_col().gap_1().child(name).child(subtitle(full,c)))
+                    .child(Icon::Document.draw(c.focus,22.)).child(div().flex_1().min_w_0().flex().flex_col().gap_1().child(name).child(subtitle(full,c)))
                     .child(button(format!("remove-staged-{index}"),"Remove",c,false,cx.listener(move|this,_,_,cx|{
                         this.pending_files.remove(&selected);this.preflight.invalidate();this.notice="Selection updated; review before sending.".into();cx.notify();
                     }))));
@@ -1059,7 +1065,7 @@ impl Desktop{
                     this.report(result,"Checking selection locally; no connection started.");cx.notify();
                 })));
             }
-            compose=compose.child(review.child(div().flex().gap_2()
+            compose=compose.child(review.child(div().flex().flex_wrap().gap_2()
                 .child(button("send-staged","Send files now",c,true,cx.listener(|this,_,_,cx|{this.send_pending();cx.notify();})))
                 .child(button("queue-staged","Queue files",c,false,cx.listener(|this,_,_,cx|{this.enqueue_selected(true);cx.notify();})))
                 .child(button("clear-staged","Clear selection",c,false,cx.listener(|this,_,_,cx|{this.pending_files.clear();this.preflight.invalidate();this.notice="Selection cleared.".into();cx.notify();})))));
@@ -1077,23 +1083,22 @@ impl Desktop{
         {compose=compose.child(self.share_inbox_panel(c,cx));}
         #[cfg(feature="remote-connectivity")]
         {list=list.child(self.remote_devices(c,window,cx));}
-        if window.bounds().size.width>=px(1050.){
-            div().flex().items_start().gap_4().child(list.w(px(348.)).flex_none()).child(compose.flex_1())
+        if window.bounds().size.width>=px(950.){
+            div().flex().items_start().gap_4().child(list.w(gpui::relative(0.42)).flex_none()).child(compose.flex_1())
         }else{list.child(compose)}
     }
     fn offer_review(&self,id:u64,files:&[sharecraft::transfer::FileInfo],c:Colors,cx:&mut Context<Self>)->Div{
-        const PAGE:usize=12;
+        const PAGE:usize=5;
         let pages=files.len().div_ceil(PAGE).max(1);
         let page=self.review_pages.get(&id).copied().unwrap_or(0).min(pages-1);
         let start=page*PAGE;
         let mut review=div().flex().flex_col().gap_2().p_3().rounded_md().bg(rgb(c.raised))
-            .child(format!("Offered files · {}",files.len()))
-            .child(subtitle(format!("Destination: {}",self.rt.root.display()),c));
+            .child(heading(Icon::Receive,"Destination",c)).child(subtitle(self.rt.root.display().to_string(),c));
         for file in files.iter().skip(start).take(PAGE){
             // Quoted debug display also escapes nonprinting directional controls.
             // The exact validated wire name remains unchanged.
-            review=review.child(div().flex().flex_col().gap_1()
-                .child(format!("{:?}",file.filename))
+            review=review.child(div().flex().items_center().gap_2()
+                .child(Icon::Document.draw(c.focus,20.)).child(div().flex_1().min_w_0().child(format!("{:?}",file.filename)))
                 .child(subtitle(rates::bytes(file.size),c)));
         }
         if pages>1{
@@ -1110,10 +1115,23 @@ impl Desktop{
     }
     fn job_card(&self,s:Snapshot,c:Colors,cx:&mut Context<Self>)->Div{
         let id=s.id;
-        let mut card=panel(c).child(div().flex().justify_between().items_center()
-            .child(div().flex().gap_2().items_center().child((if s.outgoing{Icon::Upload}else{Icon::Download}).draw(c.focus,20.)).child(format!("#{} · {}",id,if s.outgoing{"Sending"}else{"Receiving"})))
-            .child(subtitle(format!("{:?}",s.phase),c)));
-        if !s.description.is_empty(){card=card.child(subtitle(s.description,c));}
+        let label=s.peer_id.as_ref().and_then(|key|self.rt.settings.trusted_devices.get(key).or_else(||self.rt.settings.lan_contacts.get(key))
+            .or_else(||self.peers.iter().find(|p|&p.key==key).map(|p|&p.name)))
+            .map(|name|name.chars().filter(|ch|!ch.is_control()).take(48).collect::<String>());
+        let direction=match label{
+            Some(name)=>format!("{} {name}",if s.outgoing{"To"}else{"From"}),
+            None=>if s.outgoing{"Outgoing".into()}else{"Incoming".into()},
+        };
+        let phase=match s.phase{
+            Phase::AwaitingApproval=>"Needs approval",Phase::AwaitingPeer=>"Waiting for recipient",Phase::Verify=>"Verify peer",
+            Phase::Handshake=>"Connecting securely",Phase::Completed=>"Completed",Phase::Cancelled=>"Cancelled",
+            Phase::Failed=>"Failed",Phase::Declined=>"Declined",Phase::Connecting=>"Connecting",Phase::Transferring=>"Transferring",
+        };
+        let mut card=panel(c).child(div().flex().gap_2().items_center()
+            .child((if s.outgoing{Icon::Upload}else{Icon::Download}).draw(c.focus,20.))
+            .child(div().flex_1().min_w_0().child(format!("#{id} · {direction}")))
+            .child(subtitle(phase,c)));
+        if !s.description.is_empty()&&s.phase!=Phase::Verify&&!(s.verified&&s.description.starts_with("Compare verification")){card=card.child(subtitle(s.description,c));}
         if s.total>0{
             let pct=(s.done as f64/s.total as f64).clamp(0.0,1.0);
             card=card.child(progress(c,pct as f32))
@@ -1140,23 +1158,9 @@ impl Desktop{
                                 .child(button(format!("deny-code-{id}"),"Do not match",c,false,cx.listener(move|this,_,_,cx|{let r=this.rt.manager.approve(id,false);this.report(r,"Verification rejected.");cx.notify();}))));
                     }
                 }else{
-                    if !s.verified{
-                        if let Some(key)=s.peer_id.clone().filter(|k|!self.rt.settings.lan_contacts.contains_key(k)&&!self.rt.settings.trusted_devices.contains_key(k)){
-                            card=card.child(button(format!("accept-remember-{id}"),"Accept and remember this device",c,false,cx.listener(move|this,_,_,cx|{
-                                let result=this.rt.manager.approve(id,true);
-                                if result.is_ok(){
-                                    let mut next=this.rt.settings.clone();
-                                    next.lan_contacts.insert(key.clone(),format!("LAN device {}",key.chars().take(8).collect::<String>()));
-                                    this.notice=if this.rt.save_settings(next).is_ok(){"Accepted and remembered. Future transfers still require approval."}else{"Accepted, but the device could not be saved."}.into();
-                                }else{this.report(result,"Accepted.");}
-                                cx.notify();
-                            })));
-                        }
-                    }
-                    if let Some(files)=prompt.files.as_ref(){card=card.child(self.offer_review(id,files,c,cx));}
-                    card=card.child(div().flex().gap_2()
-                        .child(button(format!("accept-{id}"),"Accept",c,true,cx.listener(move|this,_,_,cx|{let r=this.rt.manager.approve(id,true);this.report(r,"Transfer accepted.");cx.notify();})))
-                        .child(button(format!("reject-{id}"),"Reject",c,false,cx.listener(move|this,_,_,cx|{let r=this.rt.manager.approve(id,false);this.report(r,"Transfer rejected.");cx.notify();}))));
+                    card=card.child(button(format!("open-offer-{id}"),"Review request",c,true,cx.listener(move|this,_,_,cx|{
+                        this.review.open(id);cx.notify();
+                    })));
                 }
             }else{
                 card=card.child(subtitle("Decision expired or already submitted.",c));
@@ -1194,7 +1198,7 @@ impl Desktop{
     }
     fn queue_panel(&self,c:Colors,cx:&mut Context<Self>)->Div{
         let mut section=panel(c).child(format!("Outgoing queue · {} / 8",self.send_queue.len()))
-            .child(subtitle(if self.send_queue.paused(){"Paused. No queued jobs will start."}else{"Starts when a transfer slot becomes available. Each job still requires verification."},c))
+            .child(subtitle(if self.send_queue.paused(){"Paused. No queued jobs will start."}else{"Starts when a transfer slot becomes available."},c))
             .child(button("queue-pause",if self.send_queue.paused(){"Resume queue"}else{"Pause queue"},c,false,cx.listener(|this,_,_,cx|{
                 this.send_queue.set_paused(!this.send_queue.paused());cx.notify();
             })));
@@ -1218,7 +1222,7 @@ impl Desktop{
         section.child(subtitle("Queue exists only in this session. Pause does not pause active transfers. Quit discards waiting jobs.",c))
     }
     fn transfers(&self,c:Colors,cx:&mut Context<Self>)->Div{
-        let mut body=div().flex().flex_col().gap_3().child(title("Transfers")).child(subtitle("Four concurrent jobs, eight waiting outgoing jobs. Verification and consent are per job.",c));
+        let mut body=div().flex().flex_col().gap_3().child(title("Transfers"));
         let mut jobs=self.rt.manager.snapshots();
         let mut filters=div().flex().flex_wrap().gap_2();
         for filter in [TransferFilter::All,TransferFilter::Pending,TransferFilter::Active,TransferFilter::Queued,TransferFilter::Finished]{
@@ -1232,12 +1236,14 @@ impl Desktop{
         jobs.retain(|s|self.transfer_filter.matches(s.phase));
         jobs.sort_by_key(|s|(if matches!(s.phase,Phase::Verify|Phase::AwaitingApproval){0}else if !s.phase.terminal(){1}else{2},std::cmp::Reverse(s.id)));
         let show_queue=matches!(self.transfer_filter,TransferFilter::All|TransferFilter::Queued);
-        if jobs.is_empty()&&!show_queue{body=body.child(panel(c).child("No transfers in this view."));}
+        if jobs.iter().any(|job|!job.phase.terminal()){body=body.child(title("In progress"));}
+        if jobs.is_empty()&&(!show_queue||self.send_queue.is_empty()){body=body.child(panel(c).child("No transfers in this view."));}
         let mut terminal=Vec::new();
         for job in jobs{
             if job.phase.terminal(){terminal.push(job);}else{body=body.child(self.job_card(job,c,cx));}
         }
-        if show_queue{body=body.child(self.queue_panel(c,cx));}
+        if show_queue&&(self.transfer_filter==TransferFilter::Queued||!self.send_queue.is_empty()||self.send_queue.paused()){body=body.child(title("Queued")).child(self.queue_panel(c,cx));}
+        if !terminal.is_empty(){body=body.child(div().flex().justify_between().items_center().child(title("Finished")).child(button("view-history","View history",c,false,cx.listener(|this,_,_,cx|{this.page=Page::History;cx.notify();}))));}
         for job in terminal{body=body.child(self.job_card(job,c,cx));}
         body
     }
@@ -1248,11 +1254,11 @@ impl Desktop{
             Some(h)=>{
                 let mut directions=div().flex().flex_wrap().gap_2();
                 for direction in Direction::ALL{
-                    directions=directions.child(button(direction.label(),direction.label(),c,self.history_view.direction==direction,cx.listener(move|this,_,_,cx|{this.history_view.direction=direction;this.history_view.page=0;cx.notify();})));
+                    directions=directions.child(tab(direction.label(),direction.label(),c,self.history_view.direction==direction,cx.listener(move|this,_,_,cx|{this.history_view.direction=direction;this.history_view.page=0;cx.notify();})));
                 }
                 let mut outcomes=div().flex().flex_wrap().gap_2();
                 for outcome in Outcome::ALL{
-                    outcomes=outcomes.child(button(outcome.label(),outcome.label(),c,self.history_view.outcome==outcome,cx.listener(move|this,_,_,cx|{this.history_view.outcome=outcome;this.history_view.page=0;cx.notify();})));
+                    outcomes=outcomes.child(tab(outcome.label(),outcome.label(),c,self.history_view.outcome==outcome,cx.listener(move|this,_,_,cx|{this.history_view.outcome=outcome;this.history_view.page=0;cx.notify();})));
                 }
                 let entries=self.history_view.filtered(h.entries());
                 let (page,pages,range)=self.history_view.range(entries.len());
@@ -1300,12 +1306,18 @@ impl Desktop{
         for row in &self.integration.rows{
             let kind=row.kind;
             let state=row.state;
-            let mut item=div().flex().flex_col().gap_2().child(kind.label()).child(subtitle(state.label(),c));
+            let mut item=div().flex().flex_wrap().items_center().gap_2().border_t_1().border_color(rgb(c.border)).pt_2()
+                .child(div().flex_1().min_w_0().flex().flex_col().child(kind.label()).child(subtitle(state.label(),c)));
             if !self.integration.busy(){
-                if matches!(state,integration::State::Disabled|integration::State::Repair|integration::State::XdgSuppressed){
+                if matches!(state,integration::State::Disabled|integration::State::Enabled){
+                    let enabled=state==integration::State::Enabled;
+                    item=item.child(switch(format!("registration-{}",kind.id()),if enabled{"Enabled"}else{"Disabled"},c,enabled,cx.listener(move|this,_,_,cx|{
+                        this.integration.request(Some((kind,if enabled{integration::Change::Disable}else{integration::Change::Enable})));cx.notify();
+                    })));
+                }else if matches!(state,integration::State::Repair|integration::State::XdgSuppressed){
                     item=item.child(button(format!("integration-enable-{}",kind.id()),if state==integration::State::Repair{"Repair"}else{"Enable"},c,false,cx.listener(move|this,_,_,cx|{this.integration.request(Some((kind,integration::Change::Enable)));cx.notify();})));
                 }
-                if matches!(state,integration::State::Enabled|integration::State::Repair|integration::State::ApprovalRequired|integration::State::LoginSuppressed|integration::State::LoginPolicyUnknown|integration::State::AssociationPending|integration::State::XdgSystemDefault|integration::State::PackageOverride){
+                if matches!(state,integration::State::Repair|integration::State::ApprovalRequired|integration::State::LoginSuppressed|integration::State::LoginPolicyUnknown|integration::State::AssociationPending|integration::State::XdgSystemDefault|integration::State::PackageOverride){
                     item=item.child(button(format!("integration-disable-{}",kind.id()),"Disable",c,false,cx.listener(move|this,_,_,cx|{this.integration.request(Some((kind,integration::Change::Disable)));cx.notify();})));
                 }
             }
@@ -1445,10 +1457,11 @@ impl Desktop{
             body=body.child(panel(c).child("Your device")
                 .child(div().flex().items_center().gap_2().child(self.profile_avatar(c))
                     .child(div().flex().flex_col().gap_1().child(s.device_name.clone()).child(subtitle("Local profile picture",c))))
-                .child(div().flex().gap_2().child(button("avatar-cycle","Change avatar",c,false,cx.listener(|this,_,_,cx|{
-                    let mut next=this.rt.settings.clone();next.avatar_style=next.avatar_style%6+1;this.save(next);cx.notify();
+                .child(div().flex().gap_2().flex_wrap().child(button("avatar-photo","Change photo",c,false,cx.listener(|this,_,_,cx|{this.choose_photo(cx);cx.notify();})))
+                .child(button("avatar-cycle","Use initials",c,false,cx.listener(|this,_,_,cx|{
+                    let mut next=this.rt.settings.clone();next.avatar_style=next.avatar_style%6+1;let _=next.set_avatar_pixels(None);this.save(next);this.photo=photo::preview(&this.rt.settings);cx.notify();
                 }))).child(button("avatar-reset","Use generated icon",c,false,cx.listener(|this,_,_,cx|{
-                    let mut next=this.rt.settings.clone();next.avatar_style=0;this.save(next);cx.notify();
+                    let mut next=this.rt.settings.clone();next.avatar_style=0;let _=next.set_avatar_pixels(None);this.save(next);this.photo=photo::preview(&this.rt.settings);cx.notify();
                 }))))
                 .child(subtitle("Device name",c)).child(self.field(1,c,window,cx))
                 .child(button("save-profile","Save device name",c,true,cx.listener(|this,_,_,cx|{
@@ -1474,6 +1487,11 @@ impl Desktop{
                 .child(div().flex().gap_2()
                     .child(button("save-network","Save address",c,true,cx.listener(|this,_,_,cx|{this.save_network();cx.notify();})))
                     .child(button("reset-network","Reset address",c,false,cx.listener(|this,_,_,cx|{this.listen_draft=Editor::new(this.rt.settings.listen.to_string());cx.notify();})))))
+                .child(panel(c).child(heading(Icon::Network,"Connection status",c))
+                    .child(subtitle(format!("Local listener • {}",self.rt.listen),c))
+                    .child(div().flex().flex_wrap().gap_2()
+                        .child(button("network-rescan","Rescan",c,false,cx.listener(|this,_,_,cx|{this.refresh();cx.notify();})))
+                        .child(button("network-manual","Add device by address",c,false,cx.listener(|this,_,window,cx|{this.page=Page::Devices;this.show_direct=true;window.focus(&this.direct_focus);cx.notify();})))))
                 .child(self.remote_settings(c,window,cx));
         }
         if self.settings_section==SettingsSection::Transfers{
@@ -1549,6 +1567,13 @@ impl Desktop{
                     }
                     this.report(result,"Notification preference saved.");cx.notify();
                 })))
+                .when(s.native_notifications,|group|group
+                    .child(switch("alert-requests","Incoming requests and verification",c,s.notify_requests,cx.listener(|this,_,_,cx|{
+                        let mut next=this.rt.settings.clone();next.notify_requests=!next.notify_requests;this.save(next);cx.notify();
+                    })))
+                    .child(switch("alert-results","Transfer results",c,s.notify_results,cx.listener(|this,_,_,cx|{
+                        let mut next=this.rt.settings.clone();next.notify_results=!next.notify_results;this.save(next);cx.notify();
+                    }))))
                 .child(button("test-notification","Send test notification",c,false,cx.listener(|this,_,_,cx|{
                     this.notice=if this.notifier.test(){"Test queued; check OS notifications.".into()}else{"Enable notifications and allow five seconds between requests.".into()};cx.notify();
                 })))
@@ -1571,7 +1596,9 @@ impl Desktop{
             body=body.child(notifications_panel);
         }
         if self.settings_section==SettingsSection::Transfers{
-            body=body.child(title("Remembered devices"));
+            body=body.child(panel(c).child(heading(Icon::Key,"Approval",c))
+                .child(subtitle("Every incoming request needs approval, including requests from remembered devices.",c)))
+                .child(title("Remembered devices"));
             for key in s.lan_contacts.keys(){
                 let key=key.clone();
                 body=body.child(button(format!("forget-lan-{key}"),format!("Forget LAN device {}",key.chars().take(8).collect::<String>()),c,false,cx.listener(move|this,_,_,cx|{
@@ -1579,7 +1606,7 @@ impl Desktop{
                 })));
             }
 
-        if s.trusted_devices.is_empty(){body=body.child(panel(c).child("No remembered devices."));}
+        if s.trusted_devices.is_empty()&&s.lan_contacts.is_empty(){body=body.child(panel(c).child("No remembered devices."));}
         for (k,label) in &s.trusted_devices{
             let key=k.clone();
             let mut remembered=panel(c).child(label.clone()).child(subtitle(k.clone(),c));
@@ -1608,6 +1635,7 @@ impl Desktop{
             }))));
         }
         }
+        if self.settings_section==SettingsSection::Transfers{body=body.child(self.recovery_panel(c,cx));}
         body
     }
     fn recovery_panel(&self,c:Colors,cx:&mut Context<Self>)->Div{
@@ -1700,6 +1728,7 @@ impl Render for Desktop{
 
         let c=Colors::new(self.rt.settings.dark_theme);
         let jobs=self.rt.manager.snapshots();
+        let overlay=self.incoming(&jobs,c,window,cx);
         let pending=jobs.iter().filter(|s|matches!(s.phase,Phase::Verify|Phase::AwaitingApproval)).count();
         let active=jobs.iter().filter(|s|!s.phase.terminal()).count();
         let mut nav=div().w(px(208.)).flex_none().flex().flex_col().gap_2().p_3().bg(rgb(c.rail)).border_r_1().border_color(rgb(c.border))
@@ -1724,13 +1753,13 @@ impl Render for Desktop{
                 .child(subtitle("Drop files for review",c))
                 .on_drop(cx.listener(|this,paths:&ExternalPaths,_,cx|{if this.stage_files(paths.paths().to_vec()){this.page=Page::Devices;}cx.notify();})));
         }
-        div().size_full().flex().bg(rgb(c.bg)).text_color(rgb(c.text)).child(nav)
+        div().size_full().relative().flex().bg(rgb(c.bg)).text_color(rgb(c.text)).child(nav)
             .child(div().flex_1().min_w_0().min_h_0().flex().flex_col()
                 .child(div().flex_none().p_4().border_b_1().border_color(rgb(c.border))
                     .child(div().flex().items_center().justify_between()
-                        .child(format!("{active} active · {} queued",self.send_queue.len()))
-                        .when(pending>0,|row|row.child(button("review-incoming",format!("Review pending ({pending})"),c,true,cx.listener(|this,_,_,cx|{this.page=Page::Transfers;this.transfer_filter=TransferFilter::Pending;cx.notify();}))))).child(subtitle(self.notice.clone(),c)))
-                .child(div().id(("content-scroll",if self.page==Page::Settings{100+self.settings_section as u32}else{self.page as u32})).flex_1().min_h_0().overflow_y_scroll().p_5().child(content))
+                        .child(div().flex_1().min_w_0().child(subtitle(self.notice.clone(),c)))
+                        .when(pending>0,|row|row.child(button("review-incoming",format!("Review pending ({pending})"),c,true,cx.listener(|this,_,_,cx|{this.review.reopen();this.page=Page::Transfers;this.transfer_filter=TransferFilter::Pending;cx.notify();}))))))
+                .child(div().id(("content-scroll",match self.page{Page::Settings=>100+self.settings_section as u32,Page::Transfers=>200+self.transfer_filter as u32,_=>self.page as u32})).flex_1().min_h_0().overflow_y_scroll().p_5().child(content))
                 .when(self.page==Page::Devices,|body|body.when_some(jobs.iter().find(|job|job.phase==Phase::Transferring&&job.total>0),|body,job|{
                     let fraction=job.done as f32/job.total as f32;
                     body.child(div().flex_none().flex().items_center().gap_3().p_3().border_t_1().border_color(rgb(c.border)).bg(rgb(c.panel))
@@ -1739,6 +1768,7 @@ impl Render for Desktop{
                         .child(subtitle(format!("{} / {}",rates::bytes(job.done),rates::bytes(job.total)),c))
                         .child(button("live-transfers","Transfers",c,false,cx.listener(|this,_,_,cx|{this.page=Page::Transfers;this.transfer_filter=TransferFilter::Active;cx.notify();}))))
                 })))
+            .when_some(overlay,|root,dialog|root.child(dialog))
     }
 }
 /// Startup is a separate view so missing configuration is not a fatal GUI exit.
@@ -1767,6 +1797,8 @@ struct Launch{
     identity_path:Option<PathBuf>,mode:IdentityMode,
     password:Zeroizing<Vec<u8>>,confirmation:Zeroizing<Vec<u8>>,
     password_focus:FocusHandle,confirm_focus:FocusHandle,
+    setup_photo:Option<std::sync::Arc<gpui::RenderImage>>,
+    advanced:bool,last_step:Option<SetupStep>,
     setup_name:Editor,setup_name_focus:FocusHandle,setup_listen:Editor,setup_listen_focus:FocusHandle,
     remember:bool,keychain_busy:bool,forget_confirm:bool,
     starting:Option<mpsc::Receiver<std::io::Result<Ready>>>,
@@ -1782,10 +1814,11 @@ impl Launch{
     fn new(initial_paths:Vec<PathBuf>,instance:instance::Primary,native_events:mpsc::Receiver<Result<Vec<PathBuf>,&'static str>>,window_handle:gpui::WindowHandle<Launch>,close_policy:Rc<Cell<bool>>,cx:&mut Context<Self>)->Self{
         let loaded=sharecraft::state::config_root().and_then(|p|{
             let path=p.join("settings.json");
-            Settings::load(&path).map(|settings|(path,settings))
+            let fresh=!path.try_exists()?;
+            Settings::load(&path).map(|mut settings|{if fresh{settings.dark_theme=false;settings.avatar_style=1;}(path,settings)})
         });
         let (path,settings,mut notice)=match loaded{
-            Ok((p,s))=>(Some(p),Some(s),"Choose your receive directory and privacy preferences.".into()),
+            Ok((p,s))=>(Some(p),Some(s),String::new()),
             Err(e)=>(None,None,format!("Cannot load configuration: {e}. Existing settings were not modified.")),
         };
         let (identity_path,mode)=match identity_store::default_path(){
@@ -1806,7 +1839,7 @@ impl Launch{
         let setup_name=Editor::new(settings.as_ref().map(|s|s.device_name.clone()).unwrap_or_default());
         let setup_listen=Editor::new(settings.as_ref().map(|s|s.listen.to_string()).unwrap_or_default());
         let step=if settings.as_ref().is_some_and(|s|setup_flow::receive_path(s).is_ok()){SetupStep::Identity}else{SetupStep::Profile};
-        Self{settings,path,step,identity_path,mode,setup_name,setup_name_focus:cx.focus_handle(),setup_listen,setup_listen_focus:cx.focus_handle(),password:Zeroizing::new(Vec::with_capacity(1024)),confirmation:Zeroizing::new(Vec::with_capacity(1024)),password_focus:cx.focus_handle(),confirm_focus:cx.focus_handle(),remember:false,keychain_busy:false,forget_confirm:false,starting:None,desktop:None,notice,picking:false,initial_paths,instance,native_events,tray:None,tray_attempted:false,tray_pixels:None,close_policy,last_status:None}
+        Self{setup_photo:settings.as_ref().and_then(photo::preview),advanced:false,last_step:None,settings,path,step,identity_path,mode,setup_name,setup_name_focus:cx.focus_handle(),setup_listen,setup_listen_focus:cx.focus_handle(),password:Zeroizing::new(Vec::with_capacity(1024)),confirmation:Zeroizing::new(Vec::with_capacity(1024)),password_focus:cx.focus_handle(),confirm_focus:cx.focus_handle(),remember:false,keychain_busy:false,forget_confirm:false,starting:None,desktop:None,notice,picking:false,initial_paths,instance,native_events,tray:None,tray_attempted:false,tray_pixels:None,close_policy,last_status:None}
     }
     fn stage_launch(&mut self,paths:Vec<PathBuf>,window:&mut Window,cx:&mut Context<Self>){
         cx.activate(true);window.activate_window();
@@ -1889,7 +1922,7 @@ impl Launch{
                 match route{
                     notifications::Navigation::Review=>{
                         if !view.rt.manager.snapshots().iter().any(|s|matches!(s.phase,Phase::Verify|Phase::AwaitingApproval)){return false;}
-                        view.page=Page::Transfers;view.transfer_filter=TransferFilter::Pending;
+                        view.review.reopen();view.page=Page::Transfers;view.transfer_filter=TransferFilter::Pending;
                     }
                     notifications::Navigation::Devices=>{
                         #[cfg(feature="remote-connectivity")]
@@ -1915,7 +1948,7 @@ impl Launch{
                         cx.activate(true);window.activate_window();
                     }
                     Some(tray::Action::Review)=>{
-                        desktop.update(cx,|view,cx|{view.page=Page::Transfers;view.transfer_filter=TransferFilter::Pending;cx.notify();});
+                        desktop.update(cx,|view,cx|{view.review.reopen();view.page=Page::Transfers;view.transfer_filter=TransferFilter::Pending;cx.notify();});
                         cx.activate(true);window.activate_window();
                     }
                     Some(tray::Action::Devices)=>{
@@ -1974,18 +2007,18 @@ impl Launch{
         if self.step==SetupStep::Profile{
             match self.setup_listen.text().trim().parse::<SocketAddr>(){
                 Ok(address)=>draft.listen=address,
-                Err(_)=>{self.notice="Use a numeric IP:PORT listener address.".into();return;}
+                Err(_)=>{self.advanced=true;self.notice="Use a numeric IP:PORT listener address.".into();return;}
             }
         }
         match self.step.next(&draft,self.setup_name.text()){
-            Ok(next)=>{self.settings=Some(draft);self.step=next;self.notice=format!("Step {} of 4",next.index());}
-            Err(e)=>self.notice=format!("Cannot continue: {e}"),
+            Ok(next)=>{self.settings=Some(draft);self.step=next;self.notice.clear();}
+            Err(e)=>{if self.step==SetupStep::Profile{self.advanced=true;}self.notice=format!("Cannot continue: {e}");},
         }
     }
     fn back_setup(&mut self){
         if self.busy()||self.picking{return;}
         if let Some(previous)=self.step.previous(){
-            self.clear_secrets();self.forget_confirm=false;self.step=previous;self.notice=format!("Step {} of 4",previous.index());
+            self.clear_secrets();self.forget_confirm=false;self.step=previous;self.notice.clear();
         }
     }
     fn clear_secrets(&mut self){self.password.zeroize();self.confirmation.zeroize();}
@@ -2221,94 +2254,7 @@ impl gpui::EntityInputHandler for Launch{
     let mut value=Zeroizing::new(Vec::new());append_secret(&mut value,"päss");assert_eq!(masked(&value),"••••");
     append_secret(&mut value,"a\nb");append_secret(&mut value,&"x".repeat(1024));assert_eq!(value.as_slice(),"päss".as_bytes());
 }
-impl Render for Launch{
-    fn render(&mut self,_window:&mut Window,cx:&mut Context<Self>)->impl IntoElement{
-        if let Some(view)=&self.desktop{return div().size_full().child(view.clone()).into_any_element();}
-        let c=Colors::new(self.settings.as_ref().map(|s|s.dark_theme).unwrap_or(true));
-        let mut body=div().w_full().max_w(px(650.)).flex().flex_col().gap_3()
-            .child(div().flex().gap_2().items_center().child(widgets::logo()).child(title("Welcome to ShareCraft")))
-            .child(subtitle(if self.initial_paths.is_empty(){"No launch files staged".into()}else{format!("{} launch item(s) will be staged after setup; nothing is sent automatically.",self.initial_paths.len())},c))
-            .child(subtitle("Private, local file and text sharing. Your device remains hidden unless you enable visibility.",c));
-        body=body.child(panel(c).child(format!("Step {} of 4 · {}",self.step.index(),self.step.label()))
-            .child(progress(c,self.step.index() as f32/4.))
-            .child(div().id("setup-drop-zone").rounded_md().border_1().border_color(rgb(c.border)).p_3()
-                .drag_over::<ExternalPaths>(move|style,_,_,_|style.bg(rgb(c.raised)).border_color(rgb(c.focus)))
-                .child(subtitle("Drop files or folders to stage after unlock",c))
-                .on_drop(cx.listener(|this,paths:&ExternalPaths,window,cx|{this.stage_launch(paths.paths().to_vec(),window,cx);}))));
-        if !self.initial_paths.is_empty(){
-            body=body.child(button("clear-setup-files","Clear staged launch files",c,false,cx.listener(|this,_,_,cx|{
-                this.initial_paths.clear();this.notice="Staged launch files cleared. No local files removed.".into();cx.notify();
-            })));
-        }
-        if let Some(s)=&self.settings{
-            if self.step==SetupStep::Profile{
-            body=body.child(panel(c).child("Device profile")
-                .child(subtitle("Device name",c)).child(self.setup_field(false,c,_window,cx))
-                .child(subtitle("Listening address (numeric IP:PORT)",c)).child(self.setup_field(true,c,_window,cx))
-                .child(switch("setup-profile-visible","LAN visibility",c,s.discoverable,cx.listener(|this,_,_,cx|{if !this.busy(){if let Some(s)=this.settings.as_mut(){s.discoverable=!s.discoverable;}}cx.notify();})))
-                .child(subtitle("Visibility requires a wildcard IPv4 listener (0.0.0.0).",c))
-                .child(switch("setup-theme","Midnight theme",c,s.dark_theme,cx.listener(|this,_,_,cx|{if !this.busy(){if let Some(s)=this.settings.as_mut(){s.dark_theme=!s.dark_theme;}}cx.notify();}))));
-            }
-            if self.step==SetupStep::Receive{
-                body=body.child(panel(c).child("Receive directory")
-                .child(subtitle(s.download_dir.as_ref().map(|p|p.display().to_string()).unwrap_or_else(||"Not selected".into()),c))
-                .child(button("setup-dir","Choose folder",c,false,cx.listener(|this,_,_,cx|{this.choose(cx);cx.notify();}))));
-            }
-            if self.step==SetupStep::Privacy{
-                body=body                .child(panel(c).child("Privacy")
-                .child(switch("setup-visible","LAN visibility",c,s.discoverable,cx.listener(|this,_,_,cx|{if !this.busy(){if let Some(s)=this.settings.as_mut(){s.discoverable=!s.discoverable;}}cx.notify();})))
-                .child(switch("setup-history","Retain redacted history",c,s.retain_history,cx.listener(|this,_,_,cx|{if !this.busy(){if let Some(s)=this.settings.as_mut(){s.retain_history=!s.retain_history;}}cx.notify();})))
-                .child(switch("setup-auto-refresh","Auto-refresh devices",c,s.auto_refresh_devices,cx.listener(|this,_,_,cx|{if !this.busy(){if let Some(s)=this.settings.as_mut(){s.auto_refresh_devices=!s.auto_refresh_devices;}}cx.notify();})))
-                .child(subtitle("Portable Windows uses a ShareCraft Start menu shortcut for alerts.",c))
-                .child(switch("setup-notifications","Native notifications",c,s.native_notifications,cx.listener(|this,_,_,cx|{if !this.busy(){if let Some(s)=this.settings.as_mut(){s.native_notifications=!s.native_notifications;}}cx.notify();}))));
-            }
-            if self.step==SetupStep::Identity{
-            let mut id=panel(c).child(heading(Icon::Key,"Device identity",c))
-                .child(subtitle(format!("Device: {} · Listener: {} · Visibility: {} · History: {}",self.setup_name.text(),s.listen,if s.discoverable{"On"}else{"Off"},if s.retain_history{"On"}else{"Off"}),c))
-                .child(subtitle(s.download_dir.as_ref().map(|p|p.display().to_string()).unwrap_or_else(||"Receive directory not selected".into()),c));
-            match self.mode{
-                IdentityMode::Existing=>{
-                    id=id.child(subtitle("Unlock the existing encrypted identity. No replacement or temporary bypass.",c))
-                        .child(self.secret_field(false,c,_window,cx))
-                        .child(button("unlock-keychain","Unlock using OS keychain",c,false,cx.listener(|this,_,_,cx|{this.unlock_keychain(cx);cx.notify();})))
-                        .child(button("forget-keychain","Remove saved unlock credential",c,false,cx.listener(|this,_,_,cx|{if !this.busy(){this.forget_confirm=true;}cx.notify();})));
-                    if self.forget_confirm{
-                        id=id.child(subtitle("Remove the unlock credential? Your encrypted identity remains intact; manual passphrase required next time.",c))
-                            .child(div().flex().gap_2()
-                                .child(button("cancel-setup-forget","Cancel",c,false,cx.listener(|this,_,_,cx|{this.forget_confirm=false;cx.notify();})))
-                                .child(button("confirm-setup-forget","Remove credential",c,true,cx.listener(|this,_,_,cx|{this.forget_keychain(cx);cx.notify();}))));
-                    }
-                }
-                IdentityMode::Create=>{
-                    id=id.child(subtitle("Create a persistent encrypted device identity. At least 12 UTF-8 bytes; retain your passphrase securely.",c))
-                        .child(self.secret_field(false,c,_window,cx)).child(subtitle("Confirm passphrase",c)).child(self.secret_field(true,c,_window,cx));
-                    if std::env::var_os("SHARECRAFT_IDENTITY").is_none(){
-                        id=id.child(button("temporary","Use temporary identity instead",c,false,cx.listener(|this,_,_,cx|{if !this.busy(){this.clear_secrets();this.mode=IdentityMode::Temporary;this.remember=false;}cx.notify();})));
-                    }
-                }
-                IdentityMode::Temporary=>{
-                    id=id.child(subtitle("Temporary identity changes on each launch and cannot be remembered across restarts.",c))
-                        .child(button("persistent","Create persistent identity instead",c,false,cx.listener(|this,_,_,cx|{if !this.busy(){this.mode=IdentityMode::Create;}cx.notify();})));
-                }
-                IdentityMode::Unavailable=>id=id.child(subtitle("Identity path unavailable. Resolve it before continuing.",c)),
-            }
-            if matches!(self.mode,IdentityMode::Existing|IdentityMode::Create){
-                id=id.child(switch("remember-pass","Remember passphrase in OS keychain",c,self.remember,cx.listener(|this,_,_,cx|{if !this.busy(){this.remember=!this.remember;}cx.notify();})));
-            }
-            body=body.child(id).child(button("setup-start",if self.busy(){"Working…"}else{"Start ShareCraft"},c,true,cx.listener(|this,_,_,cx|{this.begin();cx.notify();})));
-            }
-            if !self.busy()&&!self.picking{
-                let mut actions=div().flex().flex_wrap().gap_2();
-                if self.step.previous().is_some(){actions=actions.child(button("setup-back","Back",c,false,cx.listener(|this,_,_,cx|{this.back_setup();cx.notify();})));}
-                if self.step!=SetupStep::Identity{actions=actions.child(button("setup-next","Continue",c,true,cx.listener(|this,_,_,cx|{this.advance_setup();cx.notify();})));}
-                else{actions=actions.child(button("setup-review","Review setup preferences",c,false,cx.listener(|this,_,_,cx|{this.clear_secrets();this.forget_confirm=false;this.step=SetupStep::Profile;cx.notify();})));}
-                body=body.child(actions);
-            }
-        }
-        body=body.child(subtitle(self.notice.clone(),c));
-        div().id("setup-scroll").size_full().overflow_y_scroll().bg(rgb(c.bg)).text_color(rgb(c.text)).p_6().flex().justify_center().child(body).into_any_element()
-    }
-}
+mod wizard;
 fn main(){
     let args:Vec<_>=std::env::args_os().skip(1).collect();
     #[cfg(all(unix,not(target_os="macos")))]

@@ -2,9 +2,17 @@
 
 Select **Settings → Profile → Appearance → Light or Midnight**. The choice saves immediately. The wizard reads the same preference. Existing dark profiles map to Midnight and existing light profiles stay light. Native file pickers, OS notifications, tray menus and window chrome follow their host OS.
 
-- **Devices** filters nearby peers by name, remembered label, address or device type. Search leaves the selected recipient intact. Use Clear selection to remove the recipient. Switching between Files and Text keeps both drafts. A file drop returns to Files for review.
+- **Devices** filters nearby peers by name, remembered label, address or device type. Search leaves the selected recipient intact. Click the selected row again or use Clear to remove the recipient. Switching between Files and Text keeps both drafts. A file drop returns to Files for review.
 - **Transfers** shows filters, direction, progress and actions. A compact strip on Devices links to the active queue when a transfer reports its total size.
 - **Settings** groups identity and appearance under Profile, receiving and remembered peers under Transfers, visibility and addressing under Network, desktop integration under System, and diagnostics under About.
+
+## Setup and receiving
+
+New desktop installations start in Light. The four steps cover the device name and avatar, receive directory, sharing preferences and identity. Click the avatar to pick a PNG or JPEG. The app processes it off the UI thread and stores a 96 × 96 thumbnail locally. Selecting initials or a generated icon clears the photo. Existing installations with a usable destination go directly to the identity screen.
+
+Incoming file and text offers open over the current page. **Later** and Escape keep the request pending until the sender withdraws it or the deadline passes. Open **Transfers → Needs review** to return to it. The file review shows the active destination and five names per page. **Remember this device** saves a LAN contact only after acceptance. Every offer needs a separate decision. Remote sessions retain their verification step.
+
+**Settings → System** has separate request and result alerts under the main notifications switch. **Settings → Transfers** shows the receive directory, staging options, remembered contacts and local batch recovery. Changing the directory takes effect after restarting ShareCraft.
 
 ## Building a control
 

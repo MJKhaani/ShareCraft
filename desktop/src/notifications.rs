@@ -53,7 +53,7 @@ fn current_status(value:u64,generation:u64)->u64{if value>>2==generation{value&3
 pub struct Notifier{
     actions:Receiver<(Request,Navigation)>,
     tx:Option<SyncSender<Request>>,generation:Arc<AtomicU64>,status:Arc<AtomicU64>,
-    review:bool,invitation:bool,finished:bool,next:Instant,
+    allow_requests:bool,allow_results:bool,review:bool,invitation:bool,finished:bool,next:Instant,
     review_epoch:Arc<AtomicU64>,invitation_epoch:Arc<AtomicU64>,review_live:bool,invitation_live:bool,
     next_kind:usize,shutdown:Arc<AtomicBool>,
 }
@@ -154,7 +154,7 @@ impl Notifier{
             delivery.finish(&worker_generation);
         });
         let tx=if worker.is_ok(){Some(tx)}else{None};
-        Self{actions,tx,generation,status,review:false,invitation:false,finished:false,next:Instant::now(),review_epoch,invitation_epoch,review_live:false,invitation_live:false,next_kind:0,shutdown}
+        Self{actions,tx,generation,status,allow_requests:true,allow_results:true,review:false,invitation:false,finished:false,next:Instant::now(),review_epoch,invitation_epoch,review_live:false,invitation_live:false,next_kind:0,shutdown}
     }
     pub fn set_enabled(&mut self,enabled:bool){
         let current=self.generation.load(Ordering::Acquire);
@@ -163,12 +163,21 @@ impl Notifier{
         if !enabled{unix_result::invalidate();}
         if !enabled{self.review=false;self.invitation=false;self.finished=false;self.review_live=false;self.invitation_live=false;self.review_epoch.fetch_add(1,Ordering::AcqRel);self.invitation_epoch.fetch_add(1,Ordering::AcqRel);}
     }
+    pub fn categories(&mut self,requests:bool,results:bool){
+        if self.allow_requests==requests&&self.allow_results==results{return;}
+        self.allow_requests=requests;self.allow_results=results;
+        if !requests{
+            self.review=false;self.invitation=false;self.review_live=false;self.invitation_live=false;
+            self.review_epoch.fetch_add(1,Ordering::AcqRel);self.invitation_epoch.fetch_add(1,Ordering::AcqRel);
+        }
+        if !results{self.finished=false;}
+    }
     pub fn observe(&mut self,phase:Phase){
         if self.generation.load(Ordering::Acquire)%2==0{return;}
-        match notice_for(phase){Some(Notice::Review)=>{self.review=true;self.review_live=true;},Some(Notice::Finished)=>self.finished=true,_=>{}}
+        match notice_for(phase){Some(Notice::Review) if self.allow_requests=>{self.review=true;self.review_live=true;},Some(Notice::Finished) if self.allow_results=>self.finished=true,_=>{}}
     }
     #[cfg(feature="remote-connectivity")]
-    pub fn observe_invitation(&mut self){if self.generation.load(Ordering::Acquire)%2==1{self.invitation=true;self.invitation_live=true;}}
+    pub fn observe_invitation(&mut self){if self.allow_requests&&self.generation.load(Ordering::Acquire)%2==1{self.invitation=true;self.invitation_live=true;}}
     #[cfg(feature="remote-connectivity")]
     pub fn clear_invitation(&mut self){self.invitation=false;if self.invitation_live{self.invitation_live=false;self.invitation_epoch.fetch_add(1,Ordering::AcqRel);}}
     fn enqueue(&mut self,notice:Notice)->bool{
@@ -504,6 +513,14 @@ mod tests{
         assert_eq!(notice_for(Phase::AwaitingApproval),Some(Notice::Review));
         for phase in [Phase::Completed,Phase::Failed,Phase::Cancelled,Phase::Declined]{assert_eq!(notice_for(phase),Some(Notice::Finished));}
         for phase in [Phase::Connecting,Phase::Handshake,Phase::AwaitingPeer,Phase::Transferring]{assert_eq!(notice_for(phase),None);}
+    }
+    #[test]fn categories_filter_independently(){
+        let mut n=Notifier::new(true);
+        n.categories(false,true);n.observe(Phase::AwaitingApproval);n.observe(Phase::Completed);
+        assert!(!n.review&&n.finished);
+        n.categories(true,false);n.observe(Phase::Verify);n.observe(Phase::Failed);
+        assert!(n.review&&!n.finished);
+        n.categories(false,false);assert!(!n.review&&!n.finished);
     }
     #[test]fn opt_out_does_not_queue(){
         let mut n=Notifier::new(false);

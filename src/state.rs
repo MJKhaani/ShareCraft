@@ -49,6 +49,7 @@ pub fn endpoint_ok(a:SocketAddr)->bool{
     if let std::net::IpAddr::V4(ip)=a.ip(){if ip.is_broadcast(){return false;}}
     true
 }
+fn default_alert_category()->bool{true}
 fn default_dark_theme()->bool{true}
 fn default_drop_on_other_pages()->bool{true}
 #[derive(Clone,Debug,Serialize,Deserialize)]
@@ -65,6 +66,12 @@ pub struct Settings{
     pub background_on_close:bool,
     #[serde(default)]
     pub native_notifications:bool,
+    #[serde(default="default_alert_category")]
+    pub notify_requests:bool,
+    #[serde(default="default_alert_category")]
+    pub notify_results:bool,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    avatar_rgba:Option<String>,
     #[serde(default)]
     pub avatar_style:u8,
     #[serde(default)]
@@ -82,13 +89,23 @@ pub struct Settings{
     pub remote:crate::remote_config::RemoteConfig,
 }
 impl Default for Settings{
-    fn default()->Self{Self{version:1,device_name:"ShareCraft".into(),listen:"0.0.0.0:52638".parse().unwrap(),discoverable:false,download_dir:None,retain_history:false,dark_theme:true,background_on_close:false,native_notifications:false,avatar_style:0,lan_contacts:BTreeMap::new(),auto_refresh_devices:false,drop_on_other_pages:true,trusted_devices:BTreeMap::new(),presence_viewers:Default::default(),saved_endpoints:BTreeMap::new(),remote:Default::default()}}
+    fn default()->Self{Self{version:1,device_name:"ShareCraft".into(),listen:"0.0.0.0:52638".parse().unwrap(),discoverable:false,download_dir:None,retain_history:false,dark_theme:true,background_on_close:false,native_notifications:false,notify_requests:true,notify_results:true,avatar_rgba:None,avatar_style:0,lan_contacts:BTreeMap::new(),auto_refresh_devices:false,drop_on_other_pages:true,trusted_devices:BTreeMap::new(),presence_viewers:Default::default(),saved_endpoints:BTreeMap::new(),remote:Default::default()}}
 }
 impl Settings{
+    pub fn avatar_pixels(&self)->Option<Vec<u8>>{
+        let encoded=self.avatar_rgba.as_ref()?;
+        if encoded.len()!=96*96*4/3*4{return None;}
+        STANDARD.decode(encoded).ok().filter(|bytes|bytes.len()==96*96*4)
+    }
+    pub fn set_avatar_pixels(&mut self,pixels:Option<&[u8]>)->io::Result<()>{
+        if pixels.is_some_and(|bytes|bytes.len()!=96*96*4){return Err(invalid("invalid avatar dimensions"));}
+        self.avatar_rgba=pixels.map(|bytes|STANDARD.encode(bytes));Ok(())
+    }
     pub fn validate(&self)->io::Result<()>{
         if self.version!=1{return Err(invalid("unsupported settings schema; file left untouched"));}
         if !label_ok(&self.device_name)||self.listen.port()==0{return Err(invalid("invalid device name or port"));}
         if self.discoverable&&(!self.listen.is_ipv4()||!self.listen.ip().is_unspecified()){return Err(invalid("visible mode requires wildcard IPv4 bind"));}
+        if self.avatar_rgba.is_some()&&self.avatar_pixels().is_none(){return Err(invalid("invalid avatar data"));}
         if self.avatar_style>6||self.lan_contacts.len()>MAX_TRUST||self.lan_contacts.iter().any(|(k,v)|!key_ok(k)||!label_ok(v)){return Err(invalid("invalid local profile"));}
         if self.trusted_devices.len()>MAX_TRUST||self.trusted_devices.iter().any(|(k,v)|!key_ok(k)||!label_ok(v)){return Err(invalid("invalid trusted device list"));}
         if self.saved_endpoints.len()>MAX_TRUST||self.saved_endpoints.iter().any(|(k,a)|!self.trusted_devices.contains_key(k)||!endpoint_ok(*a)){return Err(invalid("invalid saved endpoint list"));}
