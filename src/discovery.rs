@@ -48,7 +48,7 @@ fn packet(key: &SigningKey, name: &str, port: u16, visible: bool) -> Discovery {
     p.request = false;
     if visible {
         p.discoverable = true; p.port = port;
-        p.device_info = DeviceInfo { name: name.into(), kind: platform().into() };
+        p.device_info = DeviceInfo { name: name.into(), kind: platform().into(), os: crate::advertised_os::hint().map(str::to_owned) };
     }
     p
 }
@@ -163,6 +163,17 @@ pub fn start_responder(key: &SigningKey, name: &str, port: u16) -> io::Result<Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn os_hint_is_optional_and_omitted_when_hidden() {
+        let key = crate::identity();
+        let hidden = serde_json::to_value(packet(&key, "", 0, false)).unwrap();
+        assert!(hidden["device_info"].get("os").is_none());
+        let mut legacy = serde_json::to_value(packet(&key, "peer", 42, true)).unwrap();
+        legacy["device_info"].as_object_mut().unwrap().remove("os");
+        let peer: Discovery = serde_json::from_value(legacy).unwrap();
+        assert_eq!(peer.device_info.kind, platform());
+        assert!(peer.device_info.os.is_none());
+    }
     #[test] fn cache_updates_expiry_and_hidden() {
         let own = crate::identity(); let other = crate::identity();
         let now = Instant::now();

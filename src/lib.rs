@@ -1,4 +1,5 @@
 //! UI-independent v2 protocol primitives. Discovery is untrusted.
+mod advertised_os;
 pub mod discovery;
 pub mod identity_store;
 pub mod transfer;
@@ -54,7 +55,13 @@ pub fn platform() -> &'static str {
     }
 }
 #[derive(Debug, Serialize, Deserialize)]
-pub struct DeviceInfo { pub name: String, #[serde(rename = "type")] pub kind: String }
+pub struct DeviceInfo {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os: Option<String>,
+}
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Discovery {
     pub request: bool,
@@ -67,7 +74,7 @@ pub struct Discovery {
 impl Discovery {
     pub fn probe(key: &SigningKey) -> Self {
         Self { request: true, supported_versions: vec!["v2".into()], public_key: public_id(key), port: 0,
-            device_info: DeviceInfo { name: String::new(), kind: String::new() }, discoverable: false }
+            device_info: DeviceInfo { name: String::new(), kind: String::new(), os: None }, discoverable: false }
     }
     pub fn valid_peer(&self) -> bool {
         self.discoverable && self.port != 0 && self.supported_versions.iter().any(|v| v == "v2")

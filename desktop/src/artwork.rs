@@ -4,6 +4,15 @@ use gpui::{Image, ImageFormat, IntoElement, img, prelude::*, px};
 use std::sync::{Arc, LazyLock};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Art {
+    Ios,
+    Macos,
+    Windows,
+    Debian,
+    Ubuntu,
+    Freebsd,
+    Arch,
+    Opensuse,
+    Android,
     Mac,
     Tower,
     Laptop,
@@ -31,6 +40,15 @@ impl Art {
             }};
         }
         match self {
+            Self::Ios => png!("os/ios"),
+            Self::Macos => png!("os/macos"),
+            Self::Windows => png!("os/windows"),
+            Self::Debian => png!("os/debian"),
+            Self::Ubuntu => png!("os/ubuntu"),
+            Self::Freebsd => png!("os/freebsd"),
+            Self::Arch => png!("os/arch"),
+            Self::Opensuse => png!("os/opensuse"),
+            Self::Android => png!("os/android"),
             Self::Mac => png!("imac"),
             Self::Tower => png!("tower"),
             Self::Laptop => png!("laptop"),
@@ -49,11 +67,24 @@ impl Art {
         img(self.image()).size(px(side)).flex_none()
     }
     pub fn device(kind: &str) -> Self {
-        match kind.to_ascii_lowercase().as_str() {
-            "ios" | "android" | "phone" | "iphone" | "ipad" | "mobile" => Self::Phone,
-            "windows" | "win32" | "desktop" | "pc" => Self::Tower,
-            "mac" | "macos" | "darwin" | "osx" | "imac" => Self::Mac,
-            "nas" | "server" | "freebsd" => Self::Server,
+        match kind.trim().to_ascii_lowercase().as_str() {
+            "ios" | "ipados" | "iphone" | "ipad" => Self::Ios,
+            "android" => Self::Android,
+            "windows" | "win32" | "win64" | "windows 10" | "windows 11" => Self::Windows,
+            "macos" | "mac" | "darwin" | "osx" | "mac os x" => Self::Macos,
+            "debian" | "debian gnu/linux" => Self::Debian,
+            "ubuntu" => Self::Ubuntu,
+            "freebsd" => Self::Freebsd,
+            "arch" | "arch linux" | "archlinux" => Self::Arch,
+            "opensuse"
+            | "opensuse-leap"
+            | "opensuse-tumbleweed"
+            | "opensuse leap"
+            | "opensuse tumbleweed" => Self::Opensuse,
+            "phone" | "mobile" => Self::Phone,
+            "desktop" | "pc" => Self::Tower,
+            "imac" => Self::Mac,
+            "nas" | "server" => Self::Server,
             _ => Self::Laptop,
         }
     }
@@ -80,8 +111,8 @@ mod tests {
     fn embedded_illustrations_are_transparent_and_distinct() {
         let mut ids = std::collections::HashSet::new();
         for art in [
-            Mac, Tower, Laptop, Server, Phone, Upload, Download, Archive, Pdf, Photo, Video,
-            Document,
+            Ios, Macos, Windows, Debian, Ubuntu, Freebsd, Arch, Opensuse, Android, Mac, Tower,
+            Laptop, Server, Phone, Upload, Download, Archive, Pdf, Photo, Video, Document,
         ] {
             let data = art.image();
             assert!(ids.insert(data.id()));
@@ -94,8 +125,20 @@ mod tests {
     #[test]
     fn artwork_routing() {
         use super::Art;
-        assert_eq!(Art::device("Windows"), Tower);
-        assert_eq!(Art::device("macOS"), Mac);
+        for (label, expected) in [
+            ("iOS", Ios),
+            ("Windows", Windows),
+            ("Debian", Debian),
+            ("Ubuntu", Ubuntu),
+            ("FreeBSD", Freebsd),
+            ("Arch Linux", Arch),
+            ("openSUSE", Opensuse),
+            ("Android", Android),
+            ("linux", Laptop),
+        ] {
+            assert_eq!(Art::device(label), expected);
+        }
+        assert_eq!(Art::device("macOS"), Macos);
         assert_eq!(Art::file("report.PDF"), Pdf);
         assert_eq!(Art::file("nested/photo.webp"), Photo);
         assert_eq!(Art::file("invoice.pdf.exe"), Document);

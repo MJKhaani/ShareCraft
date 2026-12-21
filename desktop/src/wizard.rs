@@ -157,7 +157,7 @@ impl Launch {
                     .border_1()
                     .border_color(rgb(c.border))
                     .rounded_md()
-                    .child(Icon::Receive.draw(c.text, 20.))
+                    .child(crate::file_icons::folder(24.))
                     .child(div().flex_1().min_w_0().child(path))
                     .child(button(
                         "setup-dir",

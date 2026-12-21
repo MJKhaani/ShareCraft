@@ -41,7 +41,10 @@ The frame draws the border and focus state. The wrapper places validation text o
 
 The original logo is embedded unchanged. The GPUI asset source generates monochrome SVG masks from the Icon paths on a 24-unit grid with rounded 1.8-unit strokes. Add each icon to the enum, path and name matches and ICONS list. Use Icon::draw with a semantic tint so GPUI can recolor the same mask across themes.
 
-[Artwork](../resources/artwork) contains twelve transparent PNG illustrations. [Art](../desktop/src/artwork.rs) embeds them once per process. Both themes share these images. Device illustrations represent the advertised platform and file illustrations reflect the last extension. Neither verifies identity or file contents. Live transfers show direction folders so the UI does not need to retain filenames after review.
+[Artwork](../resources/artwork) contains twelve transparent PNG illustrations. [Art](../desktop/src/artwork.rs) embeds them once per process. Both themes share these images. [OS badges](../resources/artwork/os) identify iOS, macOS, Windows, Debian, Ubuntu, FreeBSD, Arch Linux, openSUSE and Android. Visible peers may send a short optional `device_info.os` identifier alongside the legacy `type`. Older peers that advertise only Linux use the generic laptop. Badges do not verify identity.
+
+File rows use Windows Shell associations, macOS NSWorkspace or installed XDG MIME and icon themes on Linux and FreeBSD. Lookup runs in the background. A local directory uses a folder icon even if its name ends in a file extension. Incoming names contribute only a restricted extension. Icons do not verify file contents. Built-in artwork covers missing icons and transfer actions. To exercise a real XDG theme, run `cargo test --manifest-path desktop/Cargo.toml --bin sharecraft-desktop -- installed_theme --ignored`.
+Live transfers show direction folders so the UI does not need to retain filenames after review.
 
 ## Layout checks
 

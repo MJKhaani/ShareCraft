@@ -1,5 +1,6 @@
 //! Native GPUI development preview; portable core remains separately buildable.
 mod runtime;
+mod file_icons;
 mod launch_args;
 mod instance;
 mod tray;
@@ -220,7 +221,7 @@ impl Desktop{
                 self.peers.retain(|p|p.manual);
                 for p in found{
                     if !self.peers.iter().any(|old|old.key==p.packet.public_key){
-                        self.peers.push(Peer{key:p.packet.public_key,name:p.packet.device_info.name,kind:p.packet.device_info.kind,address:p.address,manual:false});
+                        self.peers.push(Peer{key:p.packet.public_key,name:p.packet.device_info.name,kind:p.packet.device_info.os.filter(|os|Art::device(os)!=Art::Laptop).unwrap_or(p.packet.device_info.kind),address:p.address,manual:false});
                     }
                 }
                 self.scan=None;diagnostics::record(Event::DiscoveryFinished);
@@ -879,6 +880,7 @@ impl Desktop{
                 for batch in &inventory.batches{
                     let id=batch.id.clone();let discard_id=id.clone();
                     card=card.child(div().flex().items_center().justify_between().gap_2()
+                        .child(file_icons::folder(32.))
                         .child(subtitle(format!("Batch {} · {} file(s) · {} bytes",&batch.id[..8],batch.count,batch.bytes),c))
                         .child(button(format!("share-inbox-stage-{}",batch.id),"Add to selection",c,false,cx.listener(move|this,_,_,cx|{
                             if !this.share_inbox.busy(){
@@ -975,7 +977,7 @@ impl Desktop{
             found=true;
             let drop_key=key.clone();
             list=list.child(div().id(SharedString::from(format!("peer-drop-{}",p.key))).rounded_lg().border_1().border_color(rgb(if selected{c.focus}else{c.border})).bg(rgb(if selected{c.raised}else{c.panel})).px_3().py_1().drag_over::<ExternalPaths>(move|style,_,_,_|style.bg(rgb(c.raised)).border_color(rgb(c.focus))).flex().items_center().justify_between().gap_2()
-                .child(Art::device(&p.kind).draw(68.))
+                .child(Art::device(&p.kind).draw(52.))
                 .child(div().flex_1().min_w_0().flex().flex_col().gap_1().child(div().flex().items_center().gap_2().font_weight(gpui::FontWeight::SEMIBOLD).when(!p.manual,|d|d.child(widgets::status_dot(c))).child(label)).child(subtitle(format!("{} · {}",p.kind.chars().filter(|ch|!ch.is_control()).take(30).collect::<String>(),p.address.ip()),c)))
                 .when(selected,|row|row.child(Icon::Check.draw(c.focus,20.))).cursor_pointer().hover(move|style|style.border_color(rgb(c.focus)))
                 .on_click(cx.listener(move|this,_,_,cx|{if this.selected.as_ref()==Some(&key){this.clear_recipient();}else{this.select_peer_key(key.clone());}cx.notify();}))
@@ -1047,7 +1049,7 @@ impl Desktop{
                 let mut full=path.to_string_lossy().chars().map(|ch|if ch.is_control(){'�'}else{ch}).take(321).collect::<String>();
                 if full.chars().count()>320{full.pop();full.push('…');}
                 review=review.child(div().flex().items_center().justify_between().gap_2()
-                    .child(Art::file(&name).draw(42.)).child(div().flex_1().min_w_0().flex().flex_col().gap_1().child(name).child(subtitle(full,c)))
+                    .child(file_icons::local(path,42.)).child(div().flex_1().min_w_0().flex().flex_col().gap_1().child(name).child(subtitle(full,c)))
                     .child(button(format!("remove-staged-{index}"),"Remove",c,false,cx.listener(move|this,_,_,cx|{
                         this.pending_files.remove(&selected);this.preflight.invalidate();this.notice="Selection updated; review before sending.".into();cx.notify();
                     }))));
@@ -1101,12 +1103,12 @@ impl Desktop{
         let page=self.review_pages.get(&id).copied().unwrap_or(0).min(pages-1);
         let start=page*PAGE;
         let mut review=div().flex().flex_col().gap_2().p_3().rounded_md().bg(rgb(c.raised))
-            .child(heading(Icon::Receive,"Destination",c)).child(subtitle(self.rt.root.display().to_string(),c));
+            .child(div().flex().items_center().gap_2().child(file_icons::folder(28.)).child("Destination")).child(subtitle(self.rt.root.display().to_string(),c));
         for file in files.iter().skip(start).take(PAGE){
             // Quoted debug display also escapes nonprinting directional controls.
             // The exact validated wire name remains unchanged.
             review=review.child(div().flex().items_center().gap_2()
-                .child(Art::file(&file.filename).draw(38.)).child(div().flex_1().min_w_0().child(format!("{:?}",file.filename)))
+                .child(file_icons::incoming(&file.filename,38.)).child(div().flex_1().min_w_0().child(format!("{:?}",file.filename)))
                 .child(subtitle(rates::bytes(file.size),c)));
         }
         if pages>1{
@@ -1219,12 +1221,12 @@ impl Desktop{
             let id=entry.id;
             let label=if entry.recipient.label.is_empty(){"Selected peer"}else{entry.recipient.label.as_str()};
             let art=match &entry.payload{
-                send_queue::Payload::Files(paths) if paths.len()==1=>Art::file(&paths[0].to_string_lossy()),
-                send_queue::Payload::Files(_)=>Art::Upload,
-                send_queue::Payload::Text(_)=>Art::Document,
+                send_queue::Payload::Files(paths) if paths.len()==1=>file_icons::local(&paths[0],40.).into_any_element(),
+                send_queue::Payload::Files(_)=>Art::Upload.draw(40.).into_any_element(),
+                send_queue::Payload::Text(_)=>Art::Document.draw(40.).into_any_element(),
             };
             section=section.child(div().flex().items_center().justify_between().gap_2()
-                .child(art.draw(40.))
+                .child(art)
                 .child(div().flex_1().min_w_0().flex().flex_col().gap_1()
                     .child(format!("#{id} · {}",entry.payload.summary()))
                     .child(subtitle(format!("To {label} · {}",entry.recipient.address),c)))
@@ -1504,7 +1506,7 @@ impl Desktop{
                 .child(self.remote_settings(c,window,cx));
         }
         if self.settings_section==SettingsSection::Transfers{
-            body=body            .child(panel(c).child("Receive directory")
+            body=body.child(panel(c).child(div().flex().items_center().gap_2().child(file_icons::folder(32.)).child("Receive directory"))
                 .child(subtitle(s.download_dir.as_ref().map(|p|p.display().to_string()).unwrap_or_else(||"Not configured".into()),c))
                 .child(button("root","Choose receive directory",c,false,cx.listener(|this,_,_,cx|{this.choose_root(cx);cx.notify();}))));
         }
@@ -1680,6 +1682,7 @@ impl Desktop{
                     for (index,batch) in self.recovery.visible().iter().enumerate(){
                         let directory=batch.directory.clone();let quarantine=directory.clone();let expected=batch.status;
                         let mut row=div().flex().items_center().justify_between().gap_2()
+                            .child(file_icons::folder(36.))
                             .child(div().flex_1().min_w_0().flex().flex_col().gap_1()
                                 .child(format!("{:?}",directory.file_name().unwrap_or_default()))
                                 .child(subtitle(match expected{BatchStatus::Published=>"Published",BatchStatus::IncompleteOrActive=>"Incomplete or active — quarantine only if writer is absent",BatchStatus::Quarantined=>"Quarantined — incomplete, not verified"},c)))
