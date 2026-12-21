@@ -8,13 +8,14 @@ use windows::{core::{GUID,Interface,PCWSTR},Win32::{
 const SEND:&str="ShareCraft managed Send To shortcut v1";
 const LOGIN:&str="ShareCraft managed login shortcut v1";
 const LAUNCH:&str="ShareCraft managed application shortcut v1";
-pub fn portable()->bool{
+fn package_status()->i32{
     #[link(name="kernel32")]
     unsafe extern "system"{fn GetCurrentPackageFullName(length:*mut u32,name:*mut u16)->i32;}
     let mut len=0;
     // APPMODEL_ERROR_NO_PACKAGE: only this result permits portable registration.
-    unsafe{GetCurrentPackageFullName(&mut len,std::ptr::null_mut())==15700}
+    unsafe{GetCurrentPackageFullName(&mut len,std::ptr::null_mut())}
 }
+pub fn portable()->bool{package_status()==15700}
 fn err(e:windows::core::Error)->io::Error{io::Error::other(e)}
 struct Apartment;
 impl Apartment{
@@ -85,6 +86,7 @@ fn apply_at(path:&Path,marker:&str,args:&str,exe:&Path,change:Change)->io::Resul
     publish(path,&data,0o644,state!=State::Disabled)
 }
 pub fn inspect(kind:Kind,exe:&Path)->io::Result<State>{
+    if kind==Kind::NativeShare{return Ok(match package_status(){122=>State::BundleManaged,15700=>State::NotBundled,_=>State::Unavailable});}
     if !portable(){return if kind==Kind::Login{packaged_inspect()}else{Ok(State::Unavailable)};}
     let _apartment=Apartment::new()?;
     let (path,marker,args)=entry(kind)?;inspect_at(&path,marker,args,exe)

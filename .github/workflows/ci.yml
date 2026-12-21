@@ -154,8 +154,9 @@ jobs:
         run: |
           set -eu
           debian_version=$(python3 scripts/release_version.py debian "$TAG")
-          test "$(find dist -maxdepth 1 -type f | wc -l)" -eq 16
-          for file in sharecraft-linux-x86_64 sharecraft-macos-aarch64 sharecraft-macos-x86_64 sharecraft-windows-x86_64.exe sharecraft-freebsd-x86_64 sharecraft-openbsd-x86_64 sharecraft-netbsd-x86_64 sharecraft-desktop-linux-x86_64.tar.gz sharecraft-desktop-freebsd-x86_64.tar.gz sharecraft-desktop-macos-aarch64.zip sharecraft-desktop-macos-x86_64.zip sharecraft-desktop-windows-x86_64.zip sharecraft-desktop-macos-aarch64.dmg sharecraft-desktop-macos-x86_64.dmg "sharecraft-desktop_${debian_version}_amd64.deb"; do
+          freebsd_version=$(python3 scripts/release_version.py freebsd "$TAG")
+          test "$(find dist -maxdepth 1 -type f | wc -l)" -eq 17
+          for file in sharecraft-linux-x86_64 sharecraft-macos-aarch64 sharecraft-macos-x86_64 sharecraft-windows-x86_64.exe sharecraft-freebsd-x86_64 sharecraft-openbsd-x86_64 sharecraft-netbsd-x86_64 sharecraft-desktop-linux-x86_64.tar.gz sharecraft-desktop-freebsd-x86_64.tar.gz sharecraft-desktop-macos-aarch64.zip sharecraft-desktop-macos-x86_64.zip sharecraft-desktop-windows-x86_64.zip sharecraft-desktop-macos-aarch64.dmg sharecraft-desktop-macos-x86_64.dmg "sharecraft-desktop_${debian_version}_amd64.deb" "sharecraft-desktop-${freebsd_version}.pkg"; do
             test -s "dist/$file"
           done
           rpm_version=$(python3 scripts/release_version.py bundle "$TAG")

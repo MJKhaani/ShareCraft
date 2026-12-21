@@ -155,19 +155,65 @@ fn entry_path(kind:Kind)->io::Result<PathBuf>{
     if kind==Kind::Login{return Ok(config.join("autostart").join(DESKTOP));}
     location(kind,&root("XDG_DATA_HOME",".local/share")?,&config)
 }
+// Match the native package's installed executable and launcher, not merely a
+// similarly named desktop entry on PATH. Never modify package-owned files.
+fn package_launcher(exe:&Path)->io::Result<State>{
+    for prefix in [Path::new("/usr"),Path::new("/usr/local")]{
+        if exe!=prefix.join("bin/sharecraft-desktop"){continue;}
+        return package_launcher_at(&prefix.join("share/applications/sharecraft.desktop"));
+    }
+    Ok(State::Disabled)
+}
+fn package_launcher_at(path:&Path)->io::Result<State>{
+    let Some(bytes)=read_entry(path)?else{return Ok(State::Disabled);};
+    const EXPECTED:&str="[Desktop Entry]\nType=Application\nName=ShareCraft\nComment=Private local file and text sharing\nExec=sharecraft-desktop -- %F\nIcon=sharecraft\nTerminal=false\nCategories=Network;Utility;\n";
+    Ok(if bytes==EXPECTED.as_bytes(){State::PackageManaged}else{State::Conflict})
+}
+fn inspect_launcher(exe:&Path,user:&Path,system:State)->io::Result<State>{
+    if let Some(bytes)=read_entry(user)?{
+        if matches!(system,State::PackageManaged|State::Conflict)&&owned(&bytes){return Ok(State::PackageOverride);}
+        inspect_at(Kind::Launcher,exe,user)
+    }
+    else{Ok(system)}
+}
+fn apply_launcher(change:Change,exe:&Path,user:&Path,system:State)->io::Result<()>{
+    if matches!(system,State::PackageManaged|State::Conflict){
+        if change==Change::Disable&&read_entry(user)?.is_some(){
+            return apply_at(Kind::Launcher,change,exe,user);
+        }
+        return Err(invalid("system launcher is managed outside ShareCraft"));
+    }
+    apply_at(Kind::Launcher,change,exe,user)
+}
 pub fn inspect(kind:Kind,exe:&Path)->io::Result<State>{
     let path=entry_path(kind)?;
     if kind==Kind::Login{inspect_login(exe,&path,&config_dirs(std::env::var_os("XDG_CONFIG_DIRS").as_deref()))}
+    else if kind==Kind::Launcher{inspect_launcher(exe,&path,package_launcher(exe)?)}
     else{inspect_at(kind,exe,&path)}
 }
 pub fn apply(kind:Kind,change:Change,exe:&Path)->io::Result<()>{
     let path=entry_path(kind)?;
     if kind==Kind::Login{apply_login(change,exe,&path,&config_dirs(std::env::var_os("XDG_CONFIG_DIRS").as_deref()))}
+    else if kind==Kind::Launcher{apply_launcher(change,exe,&path,package_launcher(exe)?)}
     else{apply_at(kind,change,exe,&path)}
 }
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn packaged_launcher_is_read_only(){
+        let tmp=tempfile::tempdir().unwrap();
+        let user=tmp.path().join("user.desktop");
+        let exe=tmp.path().join("sharecraft-desktop");
+        assert_eq!(inspect_launcher(&exe,&user,State::PackageManaged).unwrap(),State::PackageManaged);
+        assert!(apply_launcher(Change::Enable,&exe,&user,State::PackageManaged).is_err());
+        assert!(apply_launcher(Change::Disable,&exe,&user,State::PackageManaged).is_err());
+        assert!(!user.exists());
+        apply_at(Kind::Launcher,Change::Enable,&exe,&user).unwrap();
+        assert_eq!(inspect_launcher(&exe,&user,State::PackageManaged).unwrap(),State::PackageOverride);
+        apply_launcher(Change::Disable,&exe,&user,State::PackageManaged).unwrap();
+        assert_eq!(inspect_launcher(&exe,&user,State::PackageManaged).unwrap(),State::PackageManaged);
+        assert!(apply_launcher(Change::Enable,&exe,&user,State::Conflict).is_err());
+    }
     #[test]fn xdg_system_defaults_and_user_override(){
         let tmp=tempfile::tempdir().unwrap();let base=tmp.path();
         let user=base.join("user/autostart").join(DESKTOP);

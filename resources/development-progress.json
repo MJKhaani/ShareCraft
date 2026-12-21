@@ -59,7 +59,7 @@
     {
       "feature": "CI and release automation",
       "label": "CI & release automation",
-      "percent": 88
+      "percent": 89
     },
     {
       "feature": "System tray integration",
@@ -89,12 +89,12 @@
     {
       "feature": "Native installation packages",
       "label": "Native packages",
-      "percent": 76
+      "percent": 82
     },
     {
       "feature": "System integration manager",
       "label": "System integration",
-      "percent": 77
+      "percent": 83
     },
     {
       "feature": "Launch at login",

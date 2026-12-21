@@ -23,7 +23,16 @@ fn state(status:SMAppServiceStatus)->State{
         _=>State::Unavailable,
     }
 }
+fn share_state(exe:&Path)->State{
+    if !bundle_layout(exe){return State::NotBundled;}
+    let Some(contents)=exe.parent().and_then(Path::parent)else{return State::NotBundled;};
+    let extension=contents.join("PlugIns/ShareCraftShare.appex/Contents");
+    if extension.join("Info.plist").is_file()&&extension.join("MacOS/ShareCraftShare").is_file(){
+        State::BundleManaged
+    }else{State::NotBundled}
+}
 pub fn inspect(kind:Kind,exe:&Path)->io::Result<State>{
+    if kind==Kind::NativeShare{return Ok(share_state(exe));}
     if kind!=Kind::Login||!supported(exe){return Ok(State::Unavailable);}
     Ok(autoreleasepool(|_|unsafe{state(SMAppService::mainAppService().status())}))
 }
@@ -59,6 +68,13 @@ mod tests{
         let contents=tmp.path().join("ShareCraft.app/Contents");
         std::fs::create_dir_all(contents.join("MacOS")).unwrap();
         std::fs::write(contents.join("Info.plist"),b"fixture").unwrap();
-        assert!(bundle_layout(&contents.join("MacOS/sharecraft-desktop")));
+        let exe=contents.join("MacOS/sharecraft-desktop");
+        assert!(bundle_layout(&exe));
+        assert_eq!(share_state(&exe),State::NotBundled);
+        let extension=contents.join("PlugIns/ShareCraftShare.appex/Contents");
+        std::fs::create_dir_all(extension.join("MacOS")).unwrap();
+        std::fs::write(extension.join("Info.plist"),b"fixture").unwrap();
+        std::fs::write(extension.join("MacOS/ShareCraftShare"),b"fixture").unwrap();
+        assert_eq!(share_state(&exe),State::BundleManaged);
     }
 }

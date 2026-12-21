@@ -919,7 +919,7 @@ impl Desktop{
             let trusted=self.rt.settings.trusted_devices.get(&p.key);
             let label=if let Some(label)=trusted{format!("{label} · remembered key")}else{p.name.chars().filter(|ch|!ch.is_control()).take(80).collect::<String>()};
             let drop_key=key.clone();
-            list=list.child(panel(c).child(div().id(format!("peer-drop-{}",p.key)).flex().items_center().justify_between().gap_2()
+            list=list.child(panel(c).child(div().id(SharedString::from(format!("peer-drop-{}",p.key))).flex().items_center().justify_between().gap_2()
                 .child(device_avatar(&p.key,c))
                 .child(div().flex_1().min_w_0().flex().flex_col().gap_1().child(label).child(subtitle(format!("{} · {}",p.address,p.kind.chars().filter(|ch|!ch.is_control()).take(30).collect::<String>()),c)))
                 .child(button(format!("select-{}",p.key),if selected{"Selected"}else{"Select"},c,selected,cx.listener(move|this,_,_,cx|{this.select_peer_key(key.clone());cx.notify();})))
@@ -1216,7 +1216,7 @@ impl Desktop{
                 if matches!(state,integration::State::Disabled|integration::State::Repair|integration::State::XdgSuppressed){
                     item=item.child(button(format!("integration-enable-{}",kind.id()),if state==integration::State::Repair{"Repair"}else{"Enable"},c,false,cx.listener(move|this,_,_,cx|{this.integration.request(Some((kind,integration::Change::Enable)));cx.notify();})));
                 }
-                if matches!(state,integration::State::Enabled|integration::State::Repair|integration::State::ApprovalRequired|integration::State::XdgSystemDefault){
+                if matches!(state,integration::State::Enabled|integration::State::Repair|integration::State::ApprovalRequired|integration::State::XdgSystemDefault|integration::State::PackageOverride){
                     item=item.child(button(format!("integration-disable-{}",kind.id()),"Disable",c,false,cx.listener(move|this,_,_,cx|{this.integration.request(Some((kind,integration::Change::Disable)));cx.notify();})));
                 }
             }
