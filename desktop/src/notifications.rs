@@ -166,6 +166,8 @@ impl Notifier{
                     Err(e)=>windows_delivery::failure(request.notice,e),
                 };
                 #[cfg(target_os="macos")]
+                if let Err(e)=&outcome{diagnostics::failure(diagnostics::Operation::Notification,e);}
+                #[cfg(target_os="macos")]
                 let (success,message)=match outcome{
                     Ok(())=>(true,SUBMITTED.to_owned()),
                     Err(e) if e.kind()==std::io::ErrorKind::PermissionDenied=>(false,"Allow ShareCraft in macOS notification settings and retry.".to_owned()),
@@ -316,6 +318,7 @@ mod windows_delivery{
         move |error|win_error(step,error.code().0 as u32)
     }
     fn win_error(step:&str,code:u32)->std::io::Error{
+        diagnostics::record(Event::WindowsToastError(code));
         let kind=if matches!(code,0x80070005|0x800704EC){std::io::ErrorKind::PermissionDenied}else{std::io::ErrorKind::Other};
         std::io::Error::new(kind,format!("{step} (0x{code:08X})"))
     }
@@ -333,6 +336,7 @@ mod windows_delivery{
         })
     }
     pub(super) fn failure(notice:Notice,error:std::io::Error)->(bool,String){
+        diagnostics::failure(diagnostics::Operation::Notification,&error);
         eprintln!("ShareCraft notification: {error}");
         if error.kind()==std::io::ErrorKind::PermissionDenied{
             return (false,format!("Windows blocked notifications. {error}"));

@@ -317,6 +317,19 @@ fn desktop_bounds() {
     cx.simulate_click(settings.center(), Default::default());
     cx.run_until_parked();
     assert!(cx.debug_bounds("btn-save-profile").is_none());
+    let name = cx.debug_bounds("field-1").unwrap();
+    cx.simulate_click(name.center(), Default::default());
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-a");
+    cx.update(|window, cx| {
+        desktop.update(cx, |d, cx| {
+            gpui::EntityInputHandler::replace_text_in_range(d, None, "دستگاه", window, cx);
+            assert_eq!(d.rt.settings.device_name, "دستگاه");
+            gpui::EntityInputHandler::replace_text_in_range(d, None, "\n", window, cx);
+            assert_eq!(d.rt.settings.device_name, "دستگاه");
+        });
+    });
+    cx.run_until_parked();
     let dark = cx.debug_bounds("theme-dark").unwrap();
     let midnight = cx.debug_bounds("theme-midnight").unwrap();
     assert!(dark.right() <= midnight.origin.x && midnight.right() <= px(1060.));
@@ -361,6 +374,13 @@ fn desktop_bounds() {
         assert!(std::net::TcpListener::bind(next.listen).is_err());
         cx.notify();
     });
+    desktop.update(cx, |d, cx| {
+        d.settings_section = SettingsSection::Diagnostics;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("btn-run-checks").is_some());
+    assert!(cx.debug_bounds("btn-log-test").is_some());
     desktop.update(cx, |d, cx| {
         d.settings_section = SettingsSection::System;
         d.integration.poll();

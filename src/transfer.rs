@@ -1,4 +1,5 @@
 //! Bounded v2 file requests and private receive directories. No peer-controlled overwrite.
+pub(crate) mod resume;
 use crate::{envelope, Session, MAX_MESSAGE};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -10,12 +11,12 @@ const MAX_DEPTH: usize = 32;
 const MAX_NODES: usize = 4096;
 const CHUNK: usize = 256 * 1024;
 fn invalid(s: &str) -> io::Error { io::Error::new(io::ErrorKind::InvalidData,s) }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize,PartialEq,Eq)]
 pub struct FileInfo {
     pub filename: String, pub size: u64,
     pub last_modified: u64, pub permissions: String,
 }
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone,Debug, Serialize, Deserialize)]
 pub struct Request {
     pub files: Vec<FileInfo>,
     pub supported_compressions: Vec<String>,
@@ -116,17 +117,23 @@ impl SendPlan {
         Ok(())
     }
     pub fn offer(&self) -> Value { envelope("file_send_request",serde_json::to_value(&self.request).expect("serializable metadata")) }
-    pub fn stream<S:Read+Write>(&self, session: &mut Session<S>, mut progress: impl FnMut(u64,u64)) -> io::Result<()> {
+    pub fn stream<S:Read+Write>(&self, session: &mut Session<S>, progress: impl FnMut(u64,u64)) -> io::Result<()> {
+        self.stream_from(session,0,progress)
+    }
+    pub(crate) fn stream_from<S:Read+Write>(&self,session:&mut Session<S>,offset:u64,mut progress:impl FnMut(u64,u64))->io::Result<()>{
+        use std::io::{Seek,SeekFrom};
         let total = self.request.validate()?;
-        let mut done = 0;
+        let mut done=offset;let mut skip=offset;
         let mut buffer = vec![0;CHUNK];
-        progress(0,total);
+        progress(done,total);
         for (info,path) in self.request.files.iter().zip(&self.paths) {
             let meta = fs::symlink_metadata(path)?;
             if !safe_local(&meta) || !meta.is_file() || meta.len() != info.size { return Err(invalid("source changed after request")); }
             let mut file = File::open(path)?;
             if !file.metadata()?.is_file() || file.metadata()?.len()!=info.size { return Err(invalid("source changed during open")); }
-            let mut remaining = info.size;
+            let prefix=skip.min(info.size);skip-=prefix;
+            if prefix>0{file.seek(SeekFrom::Start(prefix))?;}
+            let mut remaining = info.size-prefix;
             while remaining > 0 {
                 let n = remaining.min(CHUNK as u64) as usize;
                 file.read_exact(&mut buffer[..n])?;
@@ -186,17 +193,22 @@ impl Staged {
     }
     /// On any error the staging tree is deleted by TempDir. A successful batch keeps
     /// its unique directory; v2 has no final delivery acknowledgement.
-    pub fn receive<S:Read+Write>(self, session: &mut Session<S>, mut progress: impl FnMut(u64,u64)) -> io::Result<PathBuf> {
+    pub fn receive<S:Read+Write>(self, session: &mut Session<S>, progress: impl FnMut(u64,u64)) -> io::Result<PathBuf> {
+        self.read_from(session,0,progress)?;
+        self.publish()
+    }
+    fn read_from<S:Read+Write>(&self,session:&mut Session<S>,offset:u64,mut progress:impl FnMut(u64,u64))->io::Result<()> {
         let total = self.request.validate()?;
-        let mut done = 0;
-        progress(0,total);
+        let mut done=offset;let mut skip=offset;
+        progress(done,total);
         for info in &self.request.files {
             let mut dest = self.directory.path().join(".partial");
             for component in validate_path(&info.filename)? { dest.push(component); }
             let meta = fs::symlink_metadata(&dest)?;
-            if !meta.is_file() || !safe_local(&meta) || meta.len() != 0 { return Err(invalid("staging path changed")); }
-            let mut file = OpenOptions::new().write(true).open(dest)?;
-            let mut remaining = info.size;
+            let prefix=skip.min(info.size);skip-=prefix;
+            if !meta.is_file() || !safe_local(&meta) || meta.len() != prefix { return Err(invalid("staging path changed")); }
+            let mut file = OpenOptions::new().append(true).open(dest)?;
+            let mut remaining = info.size-prefix;
             while remaining > 0 {
                 let bytes = session.receive()?;
                 if bytes.is_empty() || bytes.len() > MAX_MESSAGE || bytes.len() as u64 > remaining {
@@ -207,6 +219,9 @@ impl Staged {
             }
             file.sync_all()?;
         }
+        Ok(())
+    }
+    fn publish(self)->io::Result<PathBuf>{
         // Publish the entire payload with one same-directory rename inside the
         // exclusively created batch wrapper. A crash before rename leaves .partial.
         fs::rename(self.directory.path().join(".partial"), self.directory.path().join("files"))?;

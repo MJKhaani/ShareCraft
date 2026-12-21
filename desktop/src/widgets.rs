@@ -289,6 +289,7 @@ fn action_icon(id: &str) -> Option<Icon> {
         "setting-section-Transfers" | "live-transfers" | "transfer-filter-Active" => Transfers,
         "setting-section-System" | "open-startup-apps" | "open-login-items" => Monitor,
         "setting-section-Network" | "remote-connect" => Network,
+        "setting-section-Diagnostics" => Sliders,
         "setting-section-About" => Info,
         "avatar-photo" => Camera,
         "avatar-reset" | "transfer-filter-All" => Grid,

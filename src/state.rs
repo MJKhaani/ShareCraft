@@ -64,6 +64,10 @@ pub struct Settings{
     #[serde(default)]
     pub neutral_dark:bool,
     #[serde(default)]
+    pub log_level:crate::diagnostics::Level,
+    #[serde(default="default_alert_category")]
+    pub native_logging:bool,
+    #[serde(default)]
     pub background_on_close:bool,
     #[serde(default)]
     pub native_notifications:bool,
@@ -93,7 +97,7 @@ pub struct Settings{
     pub remote:crate::remote_config::RemoteConfig,
 }
 impl Default for Settings{
-    fn default()->Self{Self{version:1,device_name:"ShareCraft".into(),listen:"0.0.0.0:52638".parse().unwrap(),discoverable:false,download_dir:None,retain_history:false,dark_theme:true,neutral_dark:false,background_on_close:false,native_notifications:false,notify_requests:true,notify_results:true,avatar_rgba:None,avatar_style:0,hide_account_photo:false,lan_contacts:BTreeMap::new(),auto_refresh_devices:false,sidebar_expanded:false,trusted_devices:BTreeMap::new(),presence_viewers:Default::default(),saved_endpoints:BTreeMap::new(),remote:Default::default()}}
+    fn default()->Self{Self{version:1,device_name:"ShareCraft".into(),listen:"0.0.0.0:52638".parse().unwrap(),discoverable:false,download_dir:None,retain_history:false,dark_theme:true,neutral_dark:false,log_level:Default::default(),native_logging:true,background_on_close:false,native_notifications:false,notify_requests:true,notify_results:true,avatar_rgba:None,avatar_style:0,hide_account_photo:false,lan_contacts:BTreeMap::new(),auto_refresh_devices:false,sidebar_expanded:false,trusted_devices:BTreeMap::new(),presence_viewers:Default::default(),saved_endpoints:BTreeMap::new(),remote:Default::default()}}
 }
 impl Settings{
     pub fn avatar_pixels(&self)->Option<Vec<u8>>{
@@ -153,8 +157,10 @@ impl Settings{
         self.saved_endpoints.remove(key);self.trusted_devices.remove(key).is_some()
     }
 }
-#[derive(Clone,Debug,Serialize,Deserialize)]
+#[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
 pub struct HistoryEntry{
+    #[serde(skip)]
+    pub session_id:Option<u64>,
     pub timestamp:u64,pub outgoing:bool,pub outcome:String,pub done:u64,pub total:u64,
 }
 #[derive(Clone,Default,Serialize,Deserialize)]
@@ -174,8 +180,15 @@ impl History{
         let outcome=match s.phase{Phase::Completed=>"completed",Phase::Failed=>"failed",Phase::Cancelled=>"cancelled",Phase::Declined=>"declined",_=>return Err(invalid("job is not terminal"))};
         let _writer=self.writer.lock().unwrap();
         let mut next=self.doc.lock().unwrap().clone();
-        next.entries.push(HistoryEntry{timestamp:now(),outgoing:s.outgoing,outcome:outcome.into(),done:s.done.min(s.total),total:s.total});
+        next.entries.push(HistoryEntry{session_id:Some(s.id),timestamp:now(),outgoing:s.outgoing,outcome:outcome.into(),done:s.done.min(s.total),total:s.total});
         if next.entries.len()>MAX_HISTORY{let excess=next.entries.len()-MAX_HISTORY;next.entries.drain(..excess);}
+        write(&self.path,&next)?;*self.doc.lock().unwrap()=next;Ok(())
+    }
+    pub fn remove(&self,entry:&HistoryEntry)->io::Result<()>{
+        let _writer=self.writer.lock().unwrap();
+        let mut next=self.doc.lock().unwrap().clone();
+        let index=next.entries.iter().position(|e|e==entry).ok_or_else(||invalid("history item no longer present"))?;
+        next.entries.remove(index);
         write(&self.path,&next)?;*self.doc.lock().unwrap()=next;Ok(())
     }
     pub fn clear(&self)->io::Result<()>{
@@ -195,8 +208,14 @@ mod tests{
         assert!(Settings::load(&path).unwrap().background_on_close);
         assert!(!Settings::load(&path).unwrap().dark_theme);
         assert_eq!(Settings::load(&path).unwrap().device_name,"My Desktop");
-        let mut raw:serde_json::Value=serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();raw.as_object_mut().unwrap().remove("dark_theme");raw.as_object_mut().unwrap().remove("background_on_close");raw.as_object_mut().unwrap().remove("native_notifications");raw.as_object_mut().unwrap().remove("auto_refresh_devices");raw.as_object_mut().unwrap().remove("sidebar_expanded");raw["drop_on_other_pages"]=false.into();
+        s.log_level=crate::diagnostics::Level::Trace;s.native_logging=false;s.save(&path).unwrap();
+        let restored=Settings::load(&path).unwrap();
+        assert_eq!(restored.log_level,crate::diagnostics::Level::Trace);assert!(!restored.native_logging);
+        let mut raw:serde_json::Value=serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        raw.as_object_mut().unwrap().remove("log_level");raw.as_object_mut().unwrap().remove("native_logging");
+        raw.as_object_mut().unwrap().remove("dark_theme");raw.as_object_mut().unwrap().remove("background_on_close");raw.as_object_mut().unwrap().remove("native_notifications");raw.as_object_mut().unwrap().remove("auto_refresh_devices");raw.as_object_mut().unwrap().remove("sidebar_expanded");raw["drop_on_other_pages"]=false.into();
         fs::write(&path,serde_json::to_vec(&raw).unwrap()).unwrap();assert!(!Settings::load(&path).unwrap().auto_refresh_devices);assert!(!Settings::load(&path).unwrap().sidebar_expanded);assert!(Settings::load(&path).unwrap().dark_theme);assert!(!Settings::load(&path).unwrap().background_on_close);assert!(!Settings::load(&path).unwrap().native_notifications);
+        let legacy=Settings::load(&path).unwrap();assert_eq!(legacy.log_level,crate::diagnostics::Level::Info);assert!(legacy.native_logging);
         raw["version"]=9.into();
         fs::write(&path,serde_json::to_vec(&raw).unwrap()).unwrap();assert!(Settings::load(&path).is_err());
     }
@@ -223,7 +242,11 @@ mod tests{
         for _ in 0..257{h.record(&s).unwrap();}
         let raw=fs::read_to_string(&path).unwrap();
         for sensitive in ["123456","peer-secret","secret-filename","secret-text"]{assert!(!raw.contains(sensitive));}
-        let loaded=History::open(path).unwrap();assert_eq!(loaded.entries().len(),256);loaded.clear().unwrap();assert!(loaded.entries().is_empty());
+        assert!(!raw.contains("session_id"));
+        let loaded=History::open(path).unwrap();assert_eq!(loaded.entries().len(),256);
+        assert!(loaded.entries().iter().all(|e|e.session_id.is_none()));
+        loaded.remove(&loaded.entries()[0]).unwrap();
+        assert_eq!(loaded.entries().len(),255);loaded.clear().unwrap();assert!(loaded.entries().is_empty());
     }
     #[test]fn endpoint_roundtrip_and_forget(){
         let dir=tempfile::tempdir().unwrap();let path=dir.path().join("settings.json");

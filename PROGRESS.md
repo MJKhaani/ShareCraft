@@ -484,3 +484,12 @@
 - Direct desktop TCP offers use a single acceptance decision. Remembering a LAN key cannot grant verified trust or remote presence. Remote and CLI verification remain enabled.
 - Added ad hoc macOS ZIP bundle signing, Windows launcher setup on opt-in, OS settings links and permission diagnostics. Linux/FreeBSD results can reopen the GUI through a bounded helper. Fixed the reported direct Rust warnings. Dependency future compatibility remains a separate issue.
 - Implementation estimate 93.9%. Manual testing is excluded. Native notifications remain at 98% pending resolution of the reported delivery failures. Runtime symptoms could not be reproduced in the headless workspace.
+
+## 2026-12-22 — desktop diagnostics, transfers, history, editing and tray
+
+- Added configurable levels, a bounded logging worker, native OS log adapters, redacted reports, local networking and folder checks, and error categories with OS codes.
+- Added review-first LAN file retry, encrypted checkpoint negotiation, partial-prefix validation, publication confirmation and distinct file permission failures.
+- Added rolling time filters, completed-byte totals, individual record removal and session-only history actions.
+- Extended native editing to nonsecret main-window fields and clipboard and undo shortcuts to setup fields.
+- Added Windows and macOS background hiding, tray registration retry and queue, History and Diagnostics actions. Linux and FreeBSD retain a minimized window.
+- Estimated implementation progress 96.0%. User and manual testing are excluded. Checkpoints are session-only and apply to compatible desktop LAN transfers.

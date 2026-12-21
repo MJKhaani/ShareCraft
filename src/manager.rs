@@ -18,10 +18,14 @@ const APPROVAL_TIMEOUT: Duration = Duration::from_secs(90);
 const SESSION_LIMIT: Duration = Duration::from_secs(3600);
 const MAX_TEXT: usize = 64 * 1024;
 fn error(s: &str) -> io::Error { io::Error::other(s) }
-fn denied() -> io::Error { io::Error::new(io::ErrorKind::PermissionDenied,"approval declined") }
+#[derive(Debug)]
+struct Declined;
+impl std::fmt::Display for Declined{fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{f.write_str("approval declined")}}
+impl std::error::Error for Declined{}
+fn denied() -> io::Error { io::Error::new(io::ErrorKind::PermissionDenied,Declined) }
 fn interrupted() -> io::Error { io::Error::new(io::ErrorKind::ConnectionAborted,"job cancelled") }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Phase { Connecting, Handshake, Verify, AwaitingApproval, AwaitingPeer, Transferring, Completed, Failed, Cancelled, Declined }
 impl Phase {
     pub fn terminal(self) -> bool { matches!(self,Self::Completed|Self::Failed|Self::Cancelled|Self::Declined) }
@@ -51,13 +55,18 @@ struct Job {
     #[cfg(feature="webrtc-engine")]
     remote_cancel:crate::remote_session::Cancellation,
 }
+fn log_phase(snapshot:&Snapshot){
+    crate::diagnostics::record(crate::diagnostics::Event::Transfer{
+        id:snapshot.id,outgoing:snapshot.outgoing,phase:snapshot.phase,
+    });
+}
 impl Job {
     fn check(&self) -> io::Result<()> {
         if self.cancelled.load(Ordering::Acquire) { Err(interrupted()) } else { Ok(()) }
     }
     fn phase(&self,p:Phase) {
         let mut s=self.state.lock().unwrap();
-        s.snapshot.phase=p; s.snapshot.verification_code=None; s.prompt=None;
+        s.snapshot.phase=p;log_phase(&s.snapshot);s.snapshot.verification_code=None; s.prompt=None;
     }
     fn finish(&self,result:io::Result<String>,history:Option<&crate::state::History>) {
         let mut s=self.state.lock().unwrap();
@@ -65,15 +74,22 @@ impl Job {
         let (phase,message)=match result {
             Ok(message)=>(Phase::Completed,message),
             Err(_e) if self.cancelled.load(Ordering::Acquire)=>(Phase::Cancelled,"Cancelled".into()),
-            Err(e) if e.kind()==io::ErrorKind::PermissionDenied=>(Phase::Declined,"Approval declined".into()),
-            Err(e)=>(Phase::Failed,format!("Operation failed ({})",e.kind())),
+            Err(e) if e.get_ref().is_some_and(|e|e.is::<Declined>())=>(Phase::Declined,"Approval declined".into()),
+            Err(e)=>{
+                crate::diagnostics::record(crate::diagnostics::Event::TransferError{id:s.snapshot.id,stage:s.snapshot.phase,reason:e.kind().into(),os_code:e.raw_os_error()});
+                let message=if s.snapshot.outgoing&&s.snapshot.total>0&&s.snapshot.done==s.snapshot.total{
+                    "Delivery unconfirmed. Check the receiving device before retrying.".into()
+                }else{format!("Failed during {:?} ({})",s.snapshot.phase,e.kind())};
+                (Phase::Failed,message)
+            },
         };
         let mut completed=s.snapshot.clone();
         completed.phase=phase;completed.result=Some(message);
+        if phase!=Phase::Failed{log_phase(&completed);}
         completed.verification_code=None;
         drop(s);
         if let Some(history)=history {
-            if history.record(&completed).is_err() { eprintln!("Warning: could not persist transfer history"); }
+            if let Err(e)=history.record(&completed) {crate::diagnostics::failure(crate::diagnostics::Operation::History,&e); eprintln!("Warning: could not persist transfer history"); }
         }
         let mut s=self.state.lock().unwrap();
         if completed.phase!=Phase::Completed{s.received_directory=None;}
@@ -102,7 +118,7 @@ impl Job {
         let mut s=self.state.lock().unwrap();
         self.check()?;
         let deadline=Instant::now()+APPROVAL_TIMEOUT;
-        s.snapshot.phase=phase;s.snapshot.verification_code=code;
+        s.snapshot.phase=phase;log_phase(&s.snapshot);s.snapshot.verification_code=code;
         s.snapshot.description=description;s.decision=None;s.prompt=Some(Prompt{deadline,files});
         let result=loop {
             if let Err(e)=self.check(){break Err(e);}
@@ -116,7 +132,7 @@ impl Job {
         };
         // Do not leave a stale actionable prompt visible while finishing.
         s.prompt=None;s.decision=None;s.snapshot.verification_code=None;
-        s.snapshot.phase=Phase::Handshake;
+        if result.is_ok(){s.snapshot.phase=Phase::Handshake;}
         result
     }
 
@@ -171,11 +187,11 @@ impl Write for Wire {
 
 struct Inner { name:Arc<String>, history:Option<crate::state::History>, next:u64, jobs:BTreeMap<u64,Arc<Job>> }
 #[derive(Clone)]
-pub struct Manager { lan_approval_only:bool, inner:Arc<Mutex<Inner>>, key:Arc<SigningKey>, #[cfg(feature="webrtc-engine")] relay_only:bool }
+pub struct Manager { checkpoints:transfer::resume::Cache, lan_approval_only:bool, inner:Arc<Mutex<Inner>>, key:Arc<SigningKey>, #[cfg(feature="webrtc-engine")] relay_only:bool }
 impl Manager {
     pub fn new(key:SigningKey,name:String)->io::Result<Self> {
         if name.is_empty()||name.len()>256||name.chars().any(char::is_control){return Err(error("invalid device name"));}
-        Ok(Self{lan_approval_only:false,inner:Arc::new(Mutex::new(Inner{name:Arc::new(name),history:None,next:1,jobs:BTreeMap::new()})),key:Arc::new(key),#[cfg(feature="webrtc-engine")]relay_only:false})
+        Ok(Self{checkpoints:Default::default(),lan_approval_only:false,inner:Arc::new(Mutex::new(Inner{name:Arc::new(name),history:None,next:1,jobs:BTreeMap::new()})),key:Arc::new(key),#[cfg(feature="webrtc-engine")]relay_only:false})
     }
     /// Explicitly restrict remote ICE to relay candidates. LAN jobs are unchanged.
     #[cfg(feature="webrtc-engine")]
@@ -220,6 +236,7 @@ impl Manager {
         inner.jobs.insert(id,job.clone());
         let k=self.key.clone();let name=inner.name.clone();let j=job.clone();let shared=self.inner.clone();let record=inner.history.is_some();
         if let Err(e)=thread::Builder::new().name(format!("sharecraft-{id}")).spawn(move||{
+            log_phase(&j.state.lock().unwrap().snapshot);
             let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||work(j.clone(),k,name)))
                 .unwrap_or_else(|_|Err(error("worker panicked")));
             let history=if record{shared.lock().unwrap().history.clone()}else{None};
@@ -267,12 +284,13 @@ impl Manager {
         for s in self.snapshots(){if !s.phase.terminal(){let _=self.cancel(s.id);}}
     }
     pub fn receive(&self,stream:TcpStream,root:PathBuf)->io::Result<u64> {
-        self.spawn(false,move|j,k,name|incoming(stream,&root,j,&k,&name))
+        let checkpoints=self.checkpoints.clone();
+        self.spawn(false,move|j,k,name|incoming(stream,&root,j,&k,&name,&checkpoints))
     }
     pub fn send_text(&self,address:SocketAddr,peer:String,text:String)->io::Result<u64>{
         if text.len()>MAX_TEXT{return Err(error("managed text limit is 64 KiB"));}
         self.spawn(true,move|j,k,name|{
-            let mut s=outbound(address,&peer,"text_send",j.clone(),&k,&name)?;
+            let (mut s,_)=outbound(address,&peer,"text_send",j.clone(),&k,&name)?;
             send_text_session(&mut s,&text,&j)
         })
     }
@@ -281,8 +299,8 @@ impl Manager {
             j.check()?;
             let plan=transfer::SendPlan::build(&paths)?;
             j.progress(0,plan.request.validate()?);
-            let mut s=outbound(address,&peer,"file_send_request",j.clone(),&k,&name)?;
-            send_files_session(&mut s,plan,&j,false)
+            let (mut s,resume)=outbound(address,&peer,"file_send_request",j.clone(),&k,&name)?;
+            send_files_session(&mut s,plan,&j,false,resume&&j.lan_approval_only)
         })
     }
     /// Dedicated authenticated signaling client, explicitly selected recipient.
@@ -310,7 +328,7 @@ impl Manager {
             let s=remote.session();
             verify_session(s,&j)?;
             negotiate_outbound(s,"file_send_request",&name)?;
-            send_files_session(s,plan,&j,true)
+            send_files_session(s,plan,&j,true,false)
         })
     }
     /// Caller explicitly authorizes the listed signaling invitation. The actual
@@ -322,7 +340,7 @@ impl Manager {
             let mut remote=crate::remote_session::accept(&mut client,&k,&invitation,servers,&j.remote_cancel.clone().with_relay_only(relay_only))?;
             let s=remote.session();
             verify_session(s,&j)?;
-            incoming_session(s,&root,&j,&name,true)
+            incoming_session(s,&root,&j,&name,true,None)
         })
     }
 }
@@ -345,20 +363,20 @@ fn verify_session<S:Read+Write>(session:&mut Session<S>,j:&Job)->io::Result<()>{
     j.state.lock().unwrap().snapshot.verified=true;
     Ok(())
 }
-fn outbound(address:SocketAddr,peer:&str,cap:&str,j:Arc<Job>,key:&SigningKey,name:&str)->io::Result<Session<Wire>> {
+fn outbound(address:SocketAddr,peer:&str,cap:&str,j:Arc<Job>,key:&SigningKey,name:&str)->io::Result<(Session<Wire>,bool)> {
     j.check()?;
     let stream=TcpStream::connect_timeout(&address,Duration::from_secs(10))?;
     let mut s=authenticate(stream,j,key,Some(peer),true)?;
-    negotiate_outbound(&mut s,cap,name)?;
-    Ok(s)
+    let resume=negotiate_outbound(&mut s,cap,name)?;
+    Ok((s,resume))
 }
-fn negotiate_outbound<S:Read+Write>(s:&mut Session<S>,cap:&str,name:&str)->io::Result<()>{
+fn negotiate_outbound<S:Read+Write>(s:&mut Session<S>,cap:&str,name:&str)->io::Result<bool>{
     s.send_json(&supported())?;
     let r=s.receive_json()?;
     if r["type"]!="supported_message_types"||!r["data"]["types"].as_array().is_some_and(|a|a.iter().any(|v|v==cap)){return Err(error("unsupported peer capability"));}
     s.send_json(&device(name))?;
     if s.receive_json()?["type"]!="device_info"{return Err(error("invalid device response"));}
-    Ok(())
+    Ok(r["data"]["types"].as_array().is_some_and(|a|a.iter().any(|v|v=="sharecraft_resume_v1")))
 }
 fn send_text_session<S:Read+Write>(s:&mut Session<S>,text:&str,j:&Job)->io::Result<String>{
     j.check()?;j.phase(Phase::Transferring);
@@ -367,11 +385,22 @@ fn send_text_session<S:Read+Write>(s:&mut Session<S>,text:&str,j:&Job)->io::Resu
     if r["type"]!="ack"||r["data"]["ack"]!=true{return Err(denied());}
     j.progress(text.len() as u64,text.len() as u64);Ok("Text acknowledged".into())
 }
-fn send_files_session<S:Read+Write>(s:&mut Session<S>,plan:transfer::SendPlan,j:&Job,remote:bool)->io::Result<String>{
-    j.check()?;j.phase(Phase::AwaitingPeer);s.send_json(&plan.offer())?;
+fn send_files_session<S:Read+Write>(s:&mut Session<S>,plan:transfer::SendPlan,j:&Job,remote:bool,resume:bool)->io::Result<String>{
+    j.check()?;j.phase(Phase::AwaitingPeer);let mut offer=plan.offer();
+    if resume{offer["data"]["sharecraft_resume_v1"]=json!(true);}
+    s.send_json(&offer)?;
     let r=s.receive_json()?;
-    if r["type"]!="file_send_request_reply"||r["data"]["accept"]!=true||r["data"]["compression"]!="none"{return Err(denied());}
-    j.check()?;j.phase(Phase::Transferring);plan.stream(s,|a,b|j.progress(a,b))?;
+    if r["type"]!="file_send_request_reply"{return Err(error("invalid file reply"));}
+    if r["data"]["accept"]==false{return Err(denied());}
+    if r["data"]["accept"]!=true||r["data"]["compression"]!="none"{return Err(error("unsupported file reply"));}
+    j.check()?;j.phase(Phase::Transferring);
+    let offset=if resume{plan.confirm_offset(s,r["data"]["checkpoint"].as_u64().ok_or_else(||error("missing checkpoint"))?,||j.check())?}else{0};
+    plan.stream_from(s,offset,|a,b|j.progress(a,b))?;
+    if resume{
+        let receipt=s.receive_json()?;
+        if receipt["type"]!="sharecraft_published"||receipt["data"]["bytes"].as_u64()!=Some(plan.request.validate()?){return Err(error("invalid publication receipt"));}
+        return Ok(if offset>0{format!("Resumed at byte {offset}. Delivery confirmed.")}else{"Delivery confirmed.".into()});
+    }
     if remote{
         let receipt=s.receive_json()?;
         if receipt["type"]!="sharecraft_remote_published"||receipt["data"]["bytes"].as_u64()!=Some(plan.request.validate()?){
@@ -386,16 +415,21 @@ fn send_files_session<S:Read+Write>(s:&mut Session<S>,plan:transfer::SendPlan,j:
     }
     Ok("Bytes sent; v2 has no final delivery receipt".into())
 }
-fn incoming(stream:TcpStream,root:&Path,j:Arc<Job>,key:&SigningKey,name:&str)->io::Result<String>{
+fn incoming(stream:TcpStream,root:&Path,j:Arc<Job>,key:&SigningKey,name:&str,cache:&transfer::resume::Cache)->io::Result<String>{
     let mut s=authenticate(stream,j.clone(),key,None,false)?;
-    incoming_session(&mut s,root,&j,name,false)
+    incoming_session(&mut s,root,&j,name,false,j.lan_approval_only.then_some(cache))
 }
-fn incoming_session<S:Read+Write>(s:&mut Session<S>,root:&Path,j:&Job,name:&str,remote:bool)->io::Result<String>{
+fn incoming_session<S:Read+Write>(s:&mut Session<S>,root:&Path,j:&Job,name:&str,remote:bool,cache:Option<&transfer::resume::Cache>)->io::Result<String>{
+    let mut advertised=false;
     for _ in 0..16{
         j.check()?;
         let r=s.receive_json()?;
         match r["type"].as_str(){
-            Some("supported_message_types")=>s.send_json(&supported())?,
+            Some("supported_message_types")=>{
+                let mut caps=supported();
+                if cache.is_some(){caps["data"]["types"].as_array_mut().unwrap().push(json!("sharecraft_resume_v1"));advertised=true;}
+                s.send_json(&caps)?;
+            },
             Some("device_info")=>s.send_json(&device(name))?,
             Some("text_send")=>{
                 let text=r["data"]["text"].as_str().ok_or_else(||error("invalid text"))?;
@@ -426,6 +460,13 @@ fn incoming_session<S:Read+Write>(s:&mut Session<S>,root:&Path,j:&Job,name:&str,
                         let _=s.flush_transport();
                     }
                     return Err(e);
+                }
+                if let Some(cache)=cache.filter(|_|advertised&&r["data"]["sharecraft_resume_v1"]==true){
+                    j.check()?;j.phase(Phase::Transferring);
+                    let path=cache.receive(root,req,s,||j.check(),|a,b|j.progress(a,b))?;
+                    j.state.lock().unwrap().received_directory=Some(path.clone());
+                    let _=s.send_json(&envelope("sharecraft_published",json!({"bytes":total})));
+                    return Ok(format!("Saved to {}",crate::display_path(&path)));
                 }
                 let stage=match transfer::Staged::prepare(root,req){Ok(x)=>x,Err(e)=>{s.send_json(&transfer::reply(false))?;return Err(e);}};
                 j.check()?;
@@ -476,6 +517,33 @@ mod tests {
         assert!(b.verified_peer(bid).is_err());
         b.approve(bid,true).unwrap();
         wait_for(&b,bid,Phase::Completed);wait_for(&a,aid,Phase::Completed);
+    }
+    #[test] fn file_permissions_are_not_peer_refusals(){
+        let m=Manager::new(crate::identity(),"sender".into()).unwrap();
+        let id=m.spawn(true,|_,_,_|Err(io::ErrorKind::PermissionDenied.into())).unwrap();
+        wait_for(&m,id,Phase::Failed);
+        let id=m.spawn(true,|_,_,_|Err(denied())).unwrap();
+        wait_for(&m,id,Phase::Declined);
+    }
+    #[test] fn desktop_file_offer_requires_approval_and_confirms_publication(){
+        let a=Manager::new(crate::identity(),"a".into()).unwrap().with_lan_approval_only();
+        let b=Manager::new(crate::identity(),"b".into()).unwrap().with_lan_approval_only();
+        let src=tempfile::tempdir().unwrap();let dest=tempfile::tempdir().unwrap();
+        let file=src.path().join("example");std::fs::write(&file,b"hello").unwrap();
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+        for approve in [false,true]{
+            let aid=a.send_files(listener.local_addr().unwrap(),b.public_id(),vec![file.clone()]).unwrap();
+            let bid=b.receive(listener.accept().unwrap().0,dest.path().into()).unwrap();
+            wait_for(&b,bid,Phase::AwaitingApproval);
+            assert_eq!(std::fs::read_dir(dest.path()).unwrap().count(),0);
+            b.approve(bid,approve).unwrap();
+            if approve{
+                let outcome=wait_for(&a,aid,Phase::Completed);
+                assert_eq!(outcome.result.as_deref(),Some("Delivery confirmed."));
+                wait_for(&b,bid,Phase::Completed);
+                assert_eq!(std::fs::read(b.received_directory(bid).unwrap().join("example")).unwrap(),b"hello");
+            }else{wait_for(&a,aid,Phase::Declined);wait_for(&b,bid,Phase::Declined);}
+        }
     }
     #[test] fn managed_text_approval_and_completion(){
         let a=Manager::new(crate::identity(),"a".into()).unwrap();

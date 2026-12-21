@@ -117,3 +117,11 @@ Per-device presence preferences supersede automatic grants to every remembered c
 ### Handshake rejection invariants
 
 The responder sends no hello for a rejected peer identity or non-contributory X25519 exchange. Both roles reject an ephemeral public key identical to their own. The role-specific version fields are validated and the ephemeral key signature is verified as in v2; role/version fields are not themselves signed. No wire format change. Regression cases cover wrong-role hello shape and responder rejection without output. Implementation completion is not a cryptographic audit.
+
+## Optional desktop LAN checkpoints
+
+When the desktop receiver lists `sharecraft_resume_v1` in its supported types, a compatible desktop sender can set that flag on a file offer. The receiver waits for a new approval before looking up or reserving any data. CLI, WebRTC and peers without this extension retain their existing flows.
+
+The receiver can retain up to two interrupted private staging batches for 15 minutes in the running session. Lookup requires the same authenticated peer key, receive root and ordered file manifest. A matching reply includes a byte checkpoint across the ordered files. For a nonzero offset, both peers read the prefix and calculate BLAKE2b-512. The sender sends the digest in `sharecraft_prefix`. The receiver answers with `sharecraft_offset` for the same offset or zero. A mismatch discards the previous stage. All control records use the existing encrypted session. No keys, plaintext digests or source paths are written to the log.
+
+The receiver sends `sharecraft_published` with the byte count after local publication. Losing the receipt leaves sender delivery unconfirmed. Check the receiving device before retrying to avoid duplicates. A restart loses checkpoint eligibility. Abandoned batches remain subject to the existing quarantine controls.

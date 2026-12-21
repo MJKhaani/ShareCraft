@@ -1,4 +1,4 @@
-//! Native GPUI 0.2.2 text input for nonsecret message fields.
+//! Native text input for nonsecret desktop fields.
 use super::{Desktop,Page};
 use crate::text_edit::{Editor,closest_on_row,ime_bridge::{Composition,adjusted_read_range,byte_range,utf16_range}};
 use gpui::{Bounds,Context,EntityInputHandler,HighlightStyle,Pixels,Point,StyledText,TextLayout,UTF16Selection,UnderlineStyle,Window,px,rgb,size};
@@ -66,28 +66,37 @@ pub struct State{
     pub(super) drag_owner:Option<u8>,
 }
 impl State{
+    pub fn has_stale_owner(&self,current:Option<u8>)->bool{self.owner.is_some()&&self.owner!=current}
     pub fn active(&self,which:u8)->bool{self.owner==Some(which)}
     pub fn cancel(&mut self){self.owner=None;self.composition.cancel();self.drag_owner=None;*self.geometry.borrow_mut()=None;}
 }
 impl Desktop{
     pub(super) fn input_owner_for_render(&self,window:&Window)->Option<u8>{
-        if !matches!(self.page,Page::Devices){return None;}
-        if self.text_mode&&self.draft_focus.is_focused(window)&&self.peers.iter().any(|p|self.selected.as_ref()==Some(&p.key)){return Some(0);}
-        #[cfg(feature="remote-connectivity")]
-        if self.remote_text_focus.is_focused(window){return Some(11);}
-        None
+        // Only a painted field on the current page can own native input.
+        let which=self.ime.geometry.borrow().as_ref()?.owner;
+        if !self.field_meta(which).0.is_focused(window){return None;}
+        let visible=match which{
+            0=>self.page==Page::Devices&&self.text_mode&&self.selected_peer().is_some(),
+            1=>self.page==Page::Settings&&self.settings_section==super::SettingsSection::Profile,
+            2|5..=9=>self.page==Page::Settings&&self.settings_section==super::SettingsSection::Network,
+            3=>self.page==Page::Devices&&self.show_direct,
+            4=>self.page==Page::Devices&&self.selected_peer().is_some_and(|p|(self.peer_details||p.manual)&&self.rt.settings.trusted_devices.contains_key(&p.key)),
+            14=>self.page==Page::Devices,
+            #[cfg(feature="remote-connectivity")]
+            10|11=>self.page==Page::Devices,
+            #[cfg(feature="remote-connectivity")]
+            12|13=>self.page==Page::Settings&&self.settings_section==super::SettingsSection::Network&&self.turn_idle(),
+            _=>false
+        };
+        visible.then_some(which)
     }
-    pub(super) fn input_editor(&self,which:u8)->&Editor{
-        let _=which;
-        #[cfg(feature="remote-connectivity")]
-        if which==11{return &self.remote_text;}
-        &self.draft
+    fn native_commit(&mut self,which:u8){
+        match which{1=>self.apply_device_name(),2|5..=9=>self.network_edit=Some(which),_=>{}}
     }
+    pub(super) fn input_editor(&self,which:u8)->&Editor{self.field_meta(which).1}
     pub(super) fn input_parts(&mut self,which:u8)->(&mut State,&mut Editor){
-        let _=which;
-        #[cfg(feature="remote-connectivity")]
-        if which==11{return (&mut self.ime,&mut self.remote_text);}
-        (&mut self.ime,&mut self.draft)
+        let editor=match which{0=>&mut self.draft,1=>&mut self.name_draft,2=>&mut self.listen_draft,3=>&mut self.direct_draft,14=>&mut self.search,5..=9=>&mut self.remote_fields[usize::from(which-5)],#[cfg(feature="remote-connectivity")]10=>&mut self.remote_peer,#[cfg(feature="remote-connectivity")]11=>&mut self.remote_text,#[cfg(feature="remote-connectivity")]12=>&mut self.turn_url,#[cfg(feature="remote-connectivity")]13=>&mut self.turn_user,_=>&mut self.label_draft};
+        (&mut self.ime,editor)
     }
     pub(super) fn message_vertical(&mut self,which:u8,down:bool,extend:bool){
         // The layout may be from an earlier frame after a native text edit.
@@ -123,10 +132,11 @@ impl EntityInputHandler for Desktop{
     fn unmark_text(&mut self,window:&mut Window,cx:&mut Context<Self>){
         // Preserve the last preedit when the platform explicitly unmarks it.
         if let Some(which)=self.input_owner_for_render(window){
-            let (state,e)=self.input_parts(which);
+            let limit=self.field_meta(which).3;let multiline=matches!(which,0|11);
+        let (state,e)=self.input_parts(which);
             if state.active(which){
                 if let Some((text,marked,_))=state.composition.preview(e){
-                    if let Err(message)=state.composition.commit(e,&text[marked],65536,true){self.notice=message.into();}
+                    if let Err(message)=state.composition.commit(e,&text[marked],limit,multiline){self.notice=message.into();}else{self.native_commit(which);}
                 }
             }
         }
@@ -134,25 +144,27 @@ impl EntityInputHandler for Desktop{
     }
     fn replace_text_in_range(&mut self,range:Option<Range<usize>>,text:&str,window:&mut Window,cx:&mut Context<Self>){
         let Some(which)=self.input_owner_for_render(window)else{self.ime.cancel();return;};
+        let limit=self.field_meta(which).3;let multiline=matches!(which,0|11);
         let (state,e)=self.input_parts(which);
         let result=if state.active(which){
-            state.composition.commit_native(e,range,text,65536,true)
+            state.composition.commit_native(e,range,text,limit,multiline)
         }else if let Some(range)=range{
-            byte_range(e.text(),range).ok_or("Invalid native input range.").and_then(|r|e.replace_bytes(r,text,65536,true))
-        }else{e.insert(text,65536,true)};
-        if let Err(message)=result{self.notice=message.into();}else{self.ime.cancel();}
+            byte_range(e.text(),range).ok_or("Invalid native input range.").and_then(|r|e.replace_bytes(r,text,limit,multiline))
+        }else{e.insert(text,limit,multiline)};
+        if let Err(message)=result{self.notice=message.into();}else{self.ime.cancel();self.native_commit(which);}
         cx.notify();
     }
     fn replace_and_mark_text_in_range(&mut self,range:Option<Range<usize>>,text:&str,selected:Option<Range<usize>>,window:&mut Window,cx:&mut Context<Self>){
         let Some(which)=self.input_owner_for_render(window)else{self.ime.cancel();return;};
+        let limit=self.field_meta(which).3;let multiline=matches!(which,0|11);
         let (state,e)=self.input_parts(which);
         let result=if state.active(which){
-            state.composition.update_native(e,range,text,selected,65536,true)
+            state.composition.update_native(e,range,text,selected,limit,multiline)
         }else{
             state.cancel();
             range.or_else(||utf16_range(e.text(),e.selection())).ok_or("Invalid composition replacement range.").and_then(|r|{
                 let end=text.encode_utf16().count();
-                state.composition.update(e,r,text,selected.unwrap_or(end..end),65536,true)
+                state.composition.update(e,r,text,selected.unwrap_or(end..end),limit,multiline)
             })
         };
         match result{Ok(())=>state.owner=Some(which),Err(message)=>self.notice=message.into()}

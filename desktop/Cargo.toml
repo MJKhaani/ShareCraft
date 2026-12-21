@@ -26,6 +26,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 notify-rust = "=4.19.0"
 
 [target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
 windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_Storage_EnhancedStorage", "Win32_Storage_FileSystem", "Win32_System_WinRT", "Win32_UI_WindowsAndMessaging", "ApplicationModel", "Foundation", "Data_Xml_Dom", "UI_Notifications"] }
 
@@ -48,4 +49,5 @@ tray-icon = { version = "=0.28.0", default-features = false, features = ["ksni"]
 xattr = { path = "compat/xattr" }
 
 [build-dependencies]
+cc = "1"
 embed-resource = "=3.0.12"

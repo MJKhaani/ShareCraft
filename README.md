@@ -127,7 +127,11 @@ ShareCraft's license has not yet been finalized. The extracted LANDrop applicati
 Use **Settings → System integration** to register or remove per-user Windows portable Explorer Send To, application launcher and login shortcuts, or Linux/BSD XDG launcher, KDE service menu, GNOME Files Scripts and login entries. Registration is implemented in Rust; no end-user Python or PowerShell dependency. See [desktop guide](docs/DESKTOP.md) for controls and optional native headless commands. Selected files are staged for review, never automatically sent. The native Windows 11 primary context-menu handler and MSIX build are implemented as an unsigned preview; signing and real Explorer acceptance remain required. Legacy Send To remains available.
 
 ### Background operation
-The desktop preview includes a native tray/status item and an opt-in **Keep running on close** setting. This minimizes an unlocked application rather than hiding it entirely. The tray offers Open ShareCraft, View transfers and Quit and cancel transfers; no sensitive transfer content is displayed. Native tray availability varies with the OS/session and is awaiting runtime validation.
+**Settings → System → Keep running on close** hides the unlocked app on Windows and macOS. Linux and FreeBSD minimize the window. The tray can pause the outgoing queue or LAN receiver, show pending requests, open History and Diagnostics, or quit. If the tray is unavailable, closing exits normally.
+
+### Diagnostics
+
+Open **Settings → Diagnostics** to run local connectivity and folder checks, adjust log verbosity, send a test event or copy a redacted report. ShareCraft supports Windows Event Log, macOS Unified Logging and Unix syslog. See [diagnostics](docs/DIAGNOSTICS.md) for filtering and privacy details.
 
 ### Desktop LAN sharing
 
@@ -143,6 +147,9 @@ Explicitly queue file selections or text messages for the selected recipient. Up
 Inspect the complete offered file list, individual file sizes, destination and remaining decision time before accepting. The graphical review is paginated. Managed CLI users can use `review ID` during the live approval prompt. No files are staged before acceptance.
 
 ### Received files and recovery
+
+Use **Review and retry** on a failed outgoing LAN file job. Review the files and send again to the original device. Two compatible ShareCraft desktops can resume from a matching checkpoint for up to 15 minutes during the same session. The recipient must approve again. A different file manifest, changed prefix or expired checkpoint starts a fresh transfer. Standard v2 peers restart from the beginning.
+
 Completed incoming file transfers have a native file-manager reveal action. Diagnostics > Received batches provides a bounded, read-only inventory of published and incomplete/active batches, including batches from previous sessions. The CLI also offers `batch-list DIR`. Nothing is automatically deleted, recovered, or opened. Explicit quarantine can preserve an abandoned leased partial tree separately from published files; it does not resume or verify incomplete content.
 
 ### Direct and remembered devices

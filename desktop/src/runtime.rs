@@ -1,6 +1,6 @@
 //! Owns the TCP listener, discovery responder and transfer manager independently of GPUI.
 use k256::ecdsa::SigningKey;
-use sharecraft::diagnostics::{self,Event};
+use sharecraft::diagnostics::{self,Event,Operation};
 use sharecraft::{discovery, manager::Manager, state::{self,History,Settings}};
 use std::{fs,io,net::{SocketAddr,TcpListener},path::PathBuf,sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}},thread,time::Duration};
 
@@ -25,7 +25,7 @@ impl Runtime {
     pub fn start(key:SigningKey,persistent_identity:bool)->io::Result<Self>{
         diagnostics::record(Event::DesktopStarting);
         let result=Self::start_inner(key,persistent_identity);
-        diagnostics::record(if result.is_ok(){Event::DesktopStarted}else{Event::DesktopStartFailed});
+        match &result{Ok(_)=>diagnostics::record(Event::DesktopStarted),Err(e)=>diagnostics::failure(Operation::Startup,e)}
         result
     }
     fn start_inner(key:SigningKey,persistent_identity:bool)->io::Result<Self>{
@@ -69,6 +69,7 @@ impl Runtime {
     pub fn receiver_running(&self)->bool{!self.stop.load(Ordering::Acquire)}
     /// Stop new LAN admissions and discovery; existing jobs retain their manager.
     pub fn pause_receiver(&mut self){
+        if self.receiver_running(){diagnostics::record(Event::ReceiverPaused);}
         self.stop.store(true,Ordering::Release);
         if let Some(responder)=self._responder.take(){responder.shutdown_async();}
         drop(self.listener.take());self.socket=None;
@@ -79,7 +80,7 @@ impl Runtime {
         if self.receiver_running(){return Ok(());}
         self.pause_receiver();
         let (listen,responder,status,stop,worker,socket)=start_receiver(self.listen,&self.key,&self.settings.device_name,self.receiver_discoverable,&self.manager,&self.receive_root)?;
-        self.listen=listen;self._responder=responder;self.discovery_status=status;self.stop=stop;self.listener=Some(worker);self.socket=Some(socket);
+        self.listen=listen;self._responder=responder;self.discovery_status=status;self.stop=stop;self.listener=Some(worker);self.socket=Some(socket);diagnostics::record(Event::ReceiverResumed);
         Ok(())
     }
     pub fn reap_failed_receiver(&mut self){
@@ -91,13 +92,14 @@ impl Runtime {
         }else{None};
         // Bind before publishing the change. Keep the old socket on any failure.
         let replacement=if settings.listen!=self.settings.listen{
-            let socket=TcpListener::bind(settings.listen)?;
+            let socket=TcpListener::bind(settings.listen).inspect_err(|e|diagnostics::failure(Operation::Listener,e))?;
             socket.set_nonblocking(true)?;
             Some(socket)
         }else{None};
         let result=settings.save(&self.settings_path);
-        diagnostics::record(if result.is_ok(){Event::SettingsSaved}else{Event::SettingsFailed});
-        result?;
+        result.inspect_err(|e|diagnostics::failure(Operation::SaveSettings,e))?;
+        super::platform_log::configure(&settings);
+        diagnostics::record(Event::SettingsSaved);
         if settings.device_name!=self.settings.device_name{
             self.manager.set_device_name(&settings.device_name)?;
         }
@@ -136,7 +138,7 @@ fn start_receiver(address:SocketAddr,key:&SigningKey,name:&str,discoverable:bool
         let (responder,discovery_status)=if discoverable{
             match discovery::start_responder(key,name,listen.port()){
                 Ok(r)=>(Some(r),"Visible on LAN".into()),
-                Err(e)=>{eprintln!("Discovery startup failed: {}",e.kind());(None,"Discovery unavailable; direct IP works".into())}
+                Err(e)=>{diagnostics::failure(Operation::Discovery,&e);eprintln!("Discovery startup failed: {}",e.kind());(None,"Discovery unavailable; direct IP works".into())}
             }
         }else{(None,"Hidden; direct IP works".into())};
         let stop=Arc::new(AtomicBool::new(false));
@@ -154,7 +156,7 @@ fn start_receiver(address:SocketAddr,key:&SigningKey,name:&str,discoverable:bool
                         Ok((socket,_))=>{let _=worker_manager.receive(socket,worker_root.lock().unwrap().clone());}
                         Err(e) if e.kind()==io::ErrorKind::WouldBlock=>break,
                         Err(e) if e.kind()==io::ErrorKind::Interrupted=>continue,
-                        Err(e)=>{eprintln!("Receiver stopped: {}",e.kind());diagnostics::record(Event::ReceiverFailed);flag.store(true,Ordering::Release);break;}
+                        Err(e)=>{eprintln!("Receiver stopped: {}",e.kind());diagnostics::failure(Operation::Listener,&e);flag.store(true,Ordering::Release);break;}
                     }
                 }
                 thread::sleep(Duration::from_millis(25));

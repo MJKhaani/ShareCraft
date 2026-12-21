@@ -1,4 +1,33 @@
 # Diagnostics
+
+## Desktop logging
+
+Open **Settings → Diagnostics**. The default is Info with OS logging enabled. Settings take effect immediately. To reproduce a failure, choose Debug, run the operation once, then select **Copy diagnostic report**. Change back to Info afterward.
+
+| Level | Additional events |
+| --- | --- |
+| Off | No new events go to either output. Existing records remain. |
+| Error | Failures, operation or transfer stage, error category, OS code when available |
+| Warn | Declined transfers |
+| Info | Startup, shutdown, receiver and queue changes, completed transfers and test events |
+| Debug | Transfer phases, discovery counts and notification submissions |
+| Trace | Scan boundaries and settings writes |
+
+The OS switch is independent of the rotating file output. **Write test event** requires Info or higher. **Show logs** opens the location of `desktop.log`. A background worker writes events through a bounded queue, rotates at about 1 MiB and keeps `desktop.log.1`. The screen shows eight recent events and counts of dropped records and reported write errors. The OS decides which events it retains. A submission can succeed even if the OS discards it.
+
+| Platform | Where to look |
+| --- | --- |
+| Windows | Event Viewer → Windows Logs → Application. Filter by source ShareCraft. Check Details for the message if the portable executable has no registered message resource. |
+| macOS | Console or `log stream --level debug --predicate 'subsystem == "com.sharecraft.desktop"'` |
+| Linux | System journal or local syslog. On systemd try `journalctl --since "10 min ago" --grep ShareCraft`. |
+| FreeBSD | Inspect the local syslog destinations configured in `/etc/syslog.conf`. |
+
+**Run checks** tests TCP loopback, local UDP broadcast configuration and multicast membership. It creates and removes temporary probe files in the receive, configuration and log directories. A passing result cannot establish that another machine can reach the listener through its firewall.
+
+The copied report includes the build, platform, status counters, local check results and up to 100 recognized records from the current file. Job numbers are local to this process. Logs exclude file paths, names, messages, device keys, verification codes and credentials. Additional metadata retained by OS logging services follows the local system policy.
+
+## CLI diagnostics
+
 Run sharecraft doctor and sharecraft --version; then sharecraft probe with a LANDrop peer visible on the same LAN. Doctor currently checks local UDP broadcast/multicast membership and TCP loopback. A PASS does not prove remote access. Use a trusted LAN; no firewall changes are automatic. A probe is unauthenticated; manual IP and a verified public key are required for send-text.
 
 | Platform | Default log directory | Local commands |
@@ -31,8 +60,9 @@ State lives under %APPDATA%\ShareCraft (Windows), ~/Library/Application Support/
 ## GPUI preview
 Start the desktop executable from a terminal so identity unlock and startup failures are visible. Set a private download directory with CLI settings download before launching. If launch fails, check whether another ShareCraft process is holding the configured TCP port. Linux: check DISPLAY/WAYLAND_DISPLAY, Vulkan driver, fontconfig and file-picker portal. macOS: Xcode/Metal build tools and local network permission. Windows: MSVC SDK and local firewall. FreeBSD: graphics driver and X11/Wayland/Vulkan dependencies. OpenBSD/NetBSD: use the CLI for now. The Diagnostics page shows active listener, discovery status, identity mode, paths and a read-only incomplete-batch count. Review console/output for private data; GUI redacted event-file logging remains pending. See docs/DESKTOP.md for the manual test checklist.
 
-## Desktop event file and startup
-The desktop welcome screen can select a directory without preconfiguring the CLI. On startup error it retains the screen and permits retry; malformed settings are not silently overwritten. An existing password-encrypted identity still requires a terminal. The GUI writes desktop.log and desktop.log.1 in the same platform log directory as the CLI, with approximately 1 MiB rotation and a process-local mutex. Events are a closed enum (startup, discovery, receiver, settings, transfer phases), no arbitrary strings or peer/content metadata. Diagnostics > Copy diagnostic log exports at most 100 recognized records from the current file; it filters unrecognized lines. File logs are not a complete audit trail; phase polling may miss short intermediate states. Run only one desktop writer per log directory. Linux GPUI 0.2.2 requires the local xattr compatibility facade because libc >=0.2.190 removed ENOATTR. Rebuild using desktop/Cargo.toml (do not edit the global cargo registry).
+## Desktop startup
+
+The wizard can create or unlock an identity. Invalid settings are preserved for repair. Use one desktop writer per log directory. The CLI writes `sharecraft.log` separately.
 
 ## Graphical identity and keychain
 The welcome screen now accepts masked passphrases and optionally remembers the unlock credential through GPUI's OS keychain API. The portable identity.scid format and CLI unlock remain compatible. A random per-file salt identifies the credential slot; no secret is stored in settings or logs. If the native keychain is unavailable, unlock manually. macOS: check Keychain access; Windows: Credential Manager; Linux/FreeBSD: check the desktop Secret Service/session credential backend. The app does not change keychain policy or fall back to plaintext. Removing the saved credential leaves the encrypted file intact. If creation succeeded but the listener failed, retry as an existing identity. Do not delete identity.scid as a troubleshooting step. Retain the original passphrase for recovery.
@@ -53,7 +83,7 @@ Windows portable Send To and Linux/BSD XDG/KDE/GNOME registration are opt-in fro
 The optional x64 MSIX contains the COM handler registered through package identity; the portable Send To registration only provides the legacy fallback. Unsigned CI MSIX files must be signed with a trusted publisher before installation. Verify registration using `Get-AppxPackage -Name ShareCraft.Desktop`; if the modern command does not appear, check package signature, architecture, publisher and Windows version, then sign out and back in. Do not disable the modern menu. Check the app diagnostics after launch; the COM handler performs no transfer and does not log selected paths. Extremely long selections may exceed the Windows process command-line limit; split them into smaller batches. Packaged-versus-portable identity/config path behavior requires native validation.
 
 ## Background mode and tray
-Check Diagnostics for the tray registration status. Windows: inspect notification area overflow; macOS: menu bar; Linux/FreeBSD: check session D-Bus and the panel's StatusNotifierItem host. A registered item may not be visible under desktop policy. If tray creation fails, ShareCraft closes normally; the regular minimize control remains available. Background-on-close is off by default and only minimizes after unlock and successful tray creation. If the receiver continues running, restore via the taskbar/dock or a new desktop invocation, and use Settings > Quit and cancel transfers. Minimized mode is unlocked; do not use it as a security lock. Inspect recover-list for interrupted receive staging after abnormal process exit. Optional native notifications require OS permission and a supported app identity/session.
+Check the tray status under Settings → Diagnostics. On Windows check notification area overflow. On macOS check the menu bar. Linux and FreeBSD require a session D-Bus and a compatible StatusNotifierItem host. Failed tray creation retries every 30 seconds. Closing exits until registration succeeds. If background operation is enabled after unlock, use Open ShareCraft or launch the app again to restore it. Use Quit to stop the unlocked receiver.
 
 ## Native notifications and Finder open events
 Enable notifications and select Send test notification. Check Diagnostics for last submission status; NotificationSubmitted/NotificationFailed are redacted event names, not proof a banner was visible. Windows portable executable lacks package AUMID; use the signed MSIX preview for native toasts. macOS use ShareCraft.app with OS notification authorization. Linux/FreeBSD check session D-Bus and desktop notification service. Check OS Do Not Disturb settings. Wait at least five seconds between tests. Native open accepts local file URLs only; if Finder cannot offer Open With, try explicit open -a ShareCraft with a local path or use the picker. Queue saturation is reported without logging file URLs; retry with smaller batches. Never share verification codes or identity files in a diagnostic export.
