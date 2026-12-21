@@ -1,5 +1,6 @@
 //! Native GPUI development preview; portable core remains separately buildable.
 mod runtime;
+mod account_photo;
 mod file_icons;
 mod launch_args;
 mod instance;
@@ -937,7 +938,7 @@ impl Desktop{
     fn devices(&self,c:Colors,window:&Window,cx:&mut Context<Self>)->Div{
         let header=div().flex().flex_wrap().items_center().gap_2().child(widgets::page_heading("Nearby devices")).child(div().flex_1())
             .child(button("scan",if self.scan.is_some(){"Scanning…"}else{"Refresh"},c,false,cx.listener(|this,_,_,cx|{this.refresh();cx.notify();})))
-            .child(button("toggle-direct",if self.show_direct{"Close"}else{"+  Add device"},c,false,cx.listener(|this,_,_,cx|{this.show_direct=!this.show_direct;cx.notify();})));
+            .child(button(if self.show_direct{"close-direct"}else{"toggle-direct"},if self.show_direct{"Close"}else{"Add device"},c,false,cx.listener(|this,_,_,cx|{this.show_direct=!this.show_direct;cx.notify();})));
         #[cfg(target_os="macos")]
         let header=header.child(button("toggle-inbox",if self.show_inbox{"Hide inbox"}else{"Share inbox"},c,false,cx.listener(|this,_,_,cx|{
             this.show_inbox=!this.show_inbox;
@@ -1006,7 +1007,7 @@ impl Desktop{
                 })));
             }
             compose=compose.child(selected);
-        }else{compose=compose.child(title("Send files"));}
+        }else{compose=compose.child(widgets::section(Icon::Send,"Send files",c));}
 
         let text_mode=self.text_mode;
         {
@@ -1254,14 +1255,14 @@ impl Desktop{
         jobs.retain(|s|self.transfer_filter.matches(s.phase));
         jobs.sort_by_key(|s|(if matches!(s.phase,Phase::Verify|Phase::AwaitingApproval){0}else if !s.phase.terminal(){1}else{2},std::cmp::Reverse(s.id)));
         let show_queue=matches!(self.transfer_filter,TransferFilter::All|TransferFilter::Queued);
-        if jobs.iter().any(|job|!job.phase.terminal()){body=body.child(title("In progress"));}
+        if jobs.iter().any(|job|!job.phase.terminal()){body=body.child(widgets::section(Icon::Transfers,"In progress",c));}
         if jobs.is_empty()&&(!show_queue||self.send_queue.is_empty()){body=body.child(widgets::empty(Art::Upload,"No transfers here","Send files from Devices or wait for a request.",c));}
         let mut terminal=Vec::new();
         for job in jobs{
             if job.phase.terminal(){terminal.push(job);}else{body=body.child(self.job_card(job,c,cx));}
         }
-        if show_queue&&(self.transfer_filter==TransferFilter::Queued||!self.send_queue.is_empty()||self.send_queue.paused()){body=body.child(title("Queued")).child(self.queue_panel(c,cx));}
-        if !terminal.is_empty(){body=body.child(div().flex().justify_between().items_center().child(title("Finished")).child(button("view-history","View history",c,false,cx.listener(|this,_,_,cx|{this.page=Page::History;cx.notify();}))));}
+        if show_queue&&(self.transfer_filter==TransferFilter::Queued||!self.send_queue.is_empty()||self.send_queue.paused()){body=body.child(widgets::section(Icon::Clock,"Queued",c)).child(self.queue_panel(c,cx));}
+        if !terminal.is_empty(){body=body.child(div().flex().justify_between().items_center().child(widgets::section(Icon::Check,"Finished",c)).child(button("view-history","View history",c,false,cx.listener(|this,_,_,cx|{this.page=Page::History;cx.notify();}))));}
         for job in terminal{body=body.child(self.job_card(job,c,cx));}
         body
     }
@@ -1446,7 +1447,7 @@ impl Desktop{
     }
     fn settings(&self,c:Colors,window:&Window,cx:&mut Context<Self>)->Div{
         let s=&self.rt.settings;
-        let mut body=div().flex().flex_col().gap_3().child(widgets::page_heading("Settings"));
+        let mut body=div().flex().flex_col().gap_2().child(widgets::page_heading("Settings"));
         let mut tabs=div().flex().flex_wrap().border_b_1().border_color(rgb(c.border));
         for section in [SettingsSection::Profile,SettingsSection::Transfers,SettingsSection::Network,SettingsSection::System,SettingsSection::About]{
             tabs=tabs.child(tab(format!("setting-section-{}",section.label()),section.label(),c,self.settings_section==section,cx.listener(move|this,_,_,cx|{
@@ -1472,10 +1473,12 @@ impl Desktop{
                 }))));
         }
         if self.settings_section==SettingsSection::Profile{
-            let profile=panel(c).debug_selector(||"profile-card".into()).flex_row().flex_wrap().items_center().gap_4()
+            let profile=panel(c).p_3().debug_selector(||"profile-card".into()).flex_row().flex_wrap().items_center().gap_4()
                 .child(self.profile_avatar(c,88.))
                 .child(div().flex().flex_col().gap_2()
-                    .child(button("avatar-photo","Change photo",c,false,cx.listener(|this,_,_,cx|{this.choose_photo(cx);cx.notify();})))
+                    .child(div().flex().gap_2().flex_wrap()
+                    .child(button("account-photo","Account photo",c,false,cx.listener(|this,_,_,cx|{this.choose_photo(true,cx);cx.notify();})))
+                    .child(button("avatar-photo","Change photo",c,false,cx.listener(|this,_,_,cx|{this.choose_photo(false,cx);cx.notify();}))))
                     .child(div().flex().gap_1()
                     .child(button("avatar-cycle","Initials",c,false,cx.listener(|this,_,_,cx|{
                         let mut next=this.rt.settings.clone();next.avatar_style=next.avatar_style%6+1;let _=next.set_avatar_pixels(None);this.save(next);this.photo=photo::preview(&this.rt.settings);cx.notify();
@@ -1485,7 +1488,7 @@ impl Desktop{
                 .child(div().flex_1().min_w(px(242.)).flex().flex_col().gap_1()
                     .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Device name")).child(self.field(1,c,window,cx))
                     .child(subtitle("Shown to nearby devices.",c)));
-            body=body.child(title("Your device")).child(profile);
+            body=body.child(widgets::section(Icon::Person,"Your device",c)).child(profile);
         }
         if self.settings_section==SettingsSection::Network{
             body=body.child(panel(c).child("Local discovery")
@@ -1520,8 +1523,8 @@ impl Desktop{
                 .child(subtitle("Dropping files only stages them. A device-targeted drop locks the recipient until explicitly changed.",c)));
         }
         if self.settings_section==SettingsSection::Profile{
-            body=body.child(title("Identity & security")).child({
-                let mut credential=panel(c)
+            body=body.child(widgets::section(Icon::Shield,"Identity & security",c)).child({
+                let mut credential=panel(c).p_3().gap_1()
                     .child(heading(Icon::Key,if self.rt.persistent_identity{"Saved identity"}else{"Temporary identity"},c))
                     .child(subtitle(if self.rt.persistent_identity{"Encrypted on this device."}else{"This identity changes after restart."},c));
                 if self.unlock_credential_busy{credential=credential.child(subtitle("Keychain operation in progress…",c));}
@@ -1552,7 +1555,7 @@ impl Desktop{
                     let mut next=this.rt.settings.clone();next.dark_theme=midnight;this.save(next);cx.notify();
                 })));
             }
-            body=body.child(title("Appearance")).child(panel(c).flex_row().flex_wrap().items_center().justify_between().child("Theme").child(themes.w(px(320.))))
+            body=body.child(widgets::section(Icon::Palette,"Appearance",c)).child(panel(c).p_2().flex_row().flex_wrap().items_center().justify_between().child("Theme").child(themes.w(px(320.))))
                 .child(div().flex().justify_end().gap_2()
                     .when(self.name_draft.text()!=s.device_name,|row|row.child(button("reset-profile","Reset name",c,false,cx.listener(|this,_,_,cx|{this.name_draft=Editor::new(this.rt.settings.device_name.clone());cx.notify();}))))
                     .child(button("save-profile","Save changes",c,true,cx.listener(|this,_,_,cx|{
@@ -1820,7 +1823,7 @@ struct Launch{
     setup_photo:Option<std::sync::Arc<gpui::RenderImage>>,
     advanced:bool,last_step:Option<SetupStep>,
     setup_name:Editor,setup_name_focus:FocusHandle,setup_listen:Editor,setup_listen_focus:FocusHandle,
-    remember:bool,keychain_busy:bool,forget_confirm:bool,
+    remember:bool,checked_keychain:bool,keychain_busy:bool,forget_confirm:bool,
     starting:Option<mpsc::Receiver<std::io::Result<Ready>>>,
     desktop:Option<gpui::Entity<Desktop>>,
     notice:String,picking:bool,
@@ -1859,7 +1862,7 @@ impl Launch{
         let setup_name=Editor::new(settings.as_ref().map(|s|s.device_name.clone()).unwrap_or_default());
         let setup_listen=Editor::new(settings.as_ref().map(|s|s.listen.to_string()).unwrap_or_default());
         let step=if settings.as_ref().is_some_and(|s|setup_flow::receive_path(s).is_ok()){SetupStep::Identity}else{SetupStep::Profile};
-        Self{setup_photo:settings.as_ref().and_then(photo::preview),advanced:false,last_step:None,settings,path,step,identity_path,mode,setup_name,setup_name_focus:cx.focus_handle(),setup_listen,setup_listen_focus:cx.focus_handle(),password:Zeroizing::new(Vec::with_capacity(1024)),confirmation:Zeroizing::new(Vec::with_capacity(1024)),password_focus:cx.focus_handle(),confirm_focus:cx.focus_handle(),remember:false,keychain_busy:false,forget_confirm:false,starting:None,desktop:None,notice,picking:false,initial_paths,instance,native_events,tray:None,tray_attempted:false,tray_pixels:None,close_policy,last_status:None}
+        Self{setup_photo:settings.as_ref().and_then(photo::preview),advanced:false,last_step:None,settings,path,step,identity_path,mode,setup_name,setup_name_focus:cx.focus_handle(),setup_listen,setup_listen_focus:cx.focus_handle(),password:Zeroizing::new(Vec::with_capacity(1024)),confirmation:Zeroizing::new(Vec::with_capacity(1024)),password_focus:cx.focus_handle(),confirm_focus:cx.focus_handle(),remember:false,checked_keychain:false,keychain_busy:false,forget_confirm:false,starting:None,desktop:None,notice,picking:false,initial_paths,instance,native_events,tray:None,tray_attempted:false,tray_pixels:None,close_policy,last_status:None}
     }
     fn stage_launch(&mut self,paths:Vec<PathBuf>,window:&mut Window,cx:&mut Context<Self>){
         cx.activate(true);window.activate_window();
@@ -2112,18 +2115,32 @@ impl Launch{
     fn unlock_keychain(&mut self,cx:&mut Context<Self>){
         if self.busy()||self.picking||self.step!=SetupStep::Identity||self.mode!=IdentityMode::Existing{return;}
         if self.settings.as_ref().and_then(|s|s.download_dir.as_ref()).is_none(){self.notice="Select a private receive directory first.".into();return;}
-        let Some(path)=&self.identity_path else{return;};
-        let slot=match identity_store::credential_slot(path){Ok(s)=>s,Err(_)=>{self.notice="Encrypted identity is unavailable or damaged.".into();return;}};
-        self.clear_secrets();self.keychain_busy=true;self.notice="Requesting OS keychain access…".into();
-        let task=cx.read_credentials(&slot);
+        let Some(path)=self.identity_path.clone() else{return;};
+        self.checked_keychain=true;
+        self.clear_secrets();self.keychain_busy=true;self.notice="Checking the system keychain…".into();
+        let lookup=cx.background_executor().spawn(async move{identity_store::credential_slot(&path)});
         cx.spawn(async move|view,cx|{
-            let result=task.await;
+            let Ok(slot)=lookup.await else{
+                let _=view.update(cx,|this,cx|{
+                    this.keychain_busy=false;
+                    this.notice="Encrypted identity is unavailable or damaged.".into();
+                    cx.notify();
+                });
+                return;
+            };
+            let Ok(task)=cx.update(|app|{
+                #[cfg(all(test,feature="layout-tests"))]
+                if let Some(store)=app.try_global::<layout_tests::TestKeychain>(){
+                    return store.read(&slot);
+                }
+                app.read_credentials(&slot)
+            }) else{return;};
+            let result=task.await.map(|item|item.map(|(name,secret)|(name,Zeroizing::new(secret))));
             let _=view.update(cx,|this,cx|{
                 this.keychain_busy=false;
                 match result{
                     Ok(Some((account,secret)))=>{
-                        let secret=Zeroizing::new(secret);
-                        if account=="ShareCraft identity"&&secret.len()>=12&&secret.len()<=1024{
+                        if account=="ShareCraft identity"&&(12..=1024).contains(&secret.len()){
                             this.start_with(secret,false,Some(slot));
                         }else{this.notice="Saved credential is invalid. Enter your passphrase manually.".into();}
                     }

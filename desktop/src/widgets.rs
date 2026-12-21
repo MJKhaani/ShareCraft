@@ -17,6 +17,25 @@ pub fn logo() -> impl IntoElement {
 
 #[derive(Clone, Copy)]
 pub enum Icon {
+    Person,
+    Camera,
+    Plus,
+    Close,
+    Trash,
+    Copy,
+    Info,
+    Grid,
+    Clock,
+    Send,
+    Lock,
+    Inbox,
+    Palette,
+    Save,
+    Shield,
+    OpenFolder,
+    Next,
+    Previous,
+
     Sun,
     Moon,
     Monitor,
@@ -41,6 +60,28 @@ pub enum Icon {
 impl Icon {
     fn path(self) -> &'static str {
         match self {
+            Self::Person => "M16 7A4 4 0 1 1 8 7A4 4 0 1 1 16 7ZM4 21V19Q4 14 12 14T20 19V21",
+            Self::Camera => {
+                "M3 6H7L9 3H15L17 6H21Q22 6 22 8V18Q22 20 20 20H4Q2 20 2 18V8Q2 6 3 6ZM16 13A4 4 0 1 1 8 13A4 4 0 1 1 16 13Z"
+            }
+            Self::Plus => "M5 12H19M12 5V19",
+            Self::Close => "M6 6L18 18M6 18L18 6",
+            Self::Trash => "M3 6H21M9 6V3H15V6M5 6L6 21H18L19 6M10 10V17M14 10V17",
+            Self::Copy => "M8 8H21V21H8ZM4 16H3V3H15V4",
+            Self::Info => "M22 12A10 10 0 1 1 2 12A10 10 0 1 1 22 12ZM12 11V17M12 7H12.1",
+            Self::Grid => "M3 3H10V10H3ZM14 3H21V10H14ZM3 14H10V21H3ZM14 14H21V21H14Z",
+            Self::Clock => "M22 12A10 10 0 1 1 2 12A10 10 0 1 1 22 12ZM12 6V12L16 14",
+            Self::Send => "M3 10L21 3L14 21L11 13ZM11 13L21 3",
+            Self::Lock => "M5 10H19V21H5ZM8 10V7A4 4 0 0 1 16 7V10M12 14V17",
+            Self::Inbox => "M2 13L6 4H18L22 13V20H2ZM2 13H8L10 16H14L16 13H22",
+            Self::Palette => {
+                "M12 2C6 2 2 6 2 12S6 22 12 22C16 22 12 17 16 16H18C25 16 22 2 12 2ZM7 12H7.2M9 7H9.2M14 6H14.2M18 10H18.2"
+            }
+            Self::Save => "M4 3H16L21 8V21H3V3ZM8 3V9H16V3M8 21V14H16V21",
+            Self::Shield => "M12 2L21 6V11Q21 18 12 22Q3 18 3 11V6ZM8 12L11 15L16 9",
+            Self::OpenFolder => "M3 20L2 5H9L12 8H20V11M3 20H19L22 11H6Z",
+            Self::Next => "M4 12H20M14 6L20 12L14 18",
+            Self::Previous => "M20 12H4M10 6L4 12L10 18",
             Self::Sun => {
                 "M16 12A4 4 0 1 1 8 12A4 4 0 1 1 16 12ZM12 1V4M12 20V23M1 12H4M20 12H23M4 4L6 6M18 18L20 20M4 20L6 18M18 6L20 4"
             }
@@ -86,6 +127,24 @@ impl Icon {
     }
     fn name(self) -> &'static str {
         match self {
+            Self::Person => "person.svg",
+            Self::Camera => "camera.svg",
+            Self::Plus => "plus.svg",
+            Self::Close => "close.svg",
+            Self::Trash => "trash.svg",
+            Self::Copy => "copy.svg",
+            Self::Info => "info.svg",
+            Self::Grid => "grid.svg",
+            Self::Clock => "clock.svg",
+            Self::Send => "send.svg",
+            Self::Lock => "lock.svg",
+            Self::Inbox => "inbox.svg",
+            Self::Palette => "palette.svg",
+            Self::Save => "save.svg",
+            Self::Shield => "shield.svg",
+            Self::OpenFolder => "openfolder.svg",
+            Self::Next => "next.svg",
+            Self::Previous => "previous.svg",
             Self::Laptop => "laptop.svg",
             Self::Transfers => "transfers.svg",
             Self::History => "history.svg",
@@ -112,7 +171,25 @@ impl Icon {
 
 // GPUI caches the monochrome mask at the requested pixel size. Tint is applied at paint.
 pub struct Icons;
-const ICONS: [Icon; 20] = [
+const ICONS: [Icon; 38] = [
+    Icon::Person,
+    Icon::Camera,
+    Icon::Plus,
+    Icon::Close,
+    Icon::Trash,
+    Icon::Copy,
+    Icon::Info,
+    Icon::Grid,
+    Icon::Clock,
+    Icon::Send,
+    Icon::Lock,
+    Icon::Inbox,
+    Icon::Palette,
+    Icon::Save,
+    Icon::Shield,
+    Icon::OpenFolder,
+    Icon::Next,
+    Icon::Previous,
     Icon::Sun,
     Icon::Moon,
     Icon::Check,
@@ -150,6 +227,63 @@ impl gpui::AssetSource for Icons {
     }
 }
 
+/// Stable control IDs keep icon selection independent of display text and counts.
+fn action_icon(id: &str) -> Option<Icon> {
+    use Icon::*;
+    Some(match id {
+        "setting-section-Profile" | "account-photo" | "setup-account" | "avatar-cycle" => Person,
+        "setting-section-Transfers" | "live-transfers" | "transfer-filter-Active" => Transfers,
+        "setting-section-System" | "open-startup-apps" | "open-login-items" => Monitor,
+        "setting-section-Network" | "remote-connect" => Network,
+        "setting-section-About" => Info,
+        "avatar-photo" => Camera,
+        "avatar-reset" | "transfer-filter-All" => Grid,
+        "transfer-filter-Needs review" | "toggle-inbox" | "review-incoming" => Inbox,
+        "transfer-filter-Queued" | "queue-staged" | "queue-draft" => Clock,
+        "transfer-filter-Finished" | "check-unlock" | "check-staged" | "assign-drop" => Check,
+        "scan" | "share-inbox-refresh" | "network-rescan" | "integration-refresh" | "recovery" => {
+            Refresh
+        }
+        "toggle-direct" | "network-manual" | "add-direct" => Plus,
+        "close-direct" | "clear-recipient" | "clear-search" | "dismiss-notice" | "cancel-all"
+        | "clear-staged" | "clear-draft" => Close,
+        "folders" | "root" | "setup-dir" | "remote-ca-picker" => OpenFolder,
+        "files" | "setup-review" => Document,
+        "save-profile" | "save-network" | "remote-save" | "save-endpoint" => Save,
+        "enroll-unlock" | "save-unlock" | "unlock-keychain" | "turn-save" => Key,
+        "setup-start" => Lock,
+        "test-notification" => Bell,
+        "notification-settings" | "history-settings" => Settings,
+        "view-history" | "reset-profile" | "reset-network" => History,
+        "send-draft" | "send-staged" | "remote-send-files" | "remote-send-text" => Send,
+        "manual" | "clipboard" | "integration-copy" => Copy,
+        "setup-back" | "previous-staged" | "history-prev" | "previous-batch" => Previous,
+        "setup-next" | "next-staged" | "history-next" | "next-batch" => Next,
+        "remove-unlock-credential"
+        | "forget-keychain"
+        | "clear-history"
+        | "queue-clear"
+        | "turn-remove" => Trash,
+        "rename-remembered" => Edit,
+        _ if id.starts_with("copy-") => Copy,
+        _ if id.starts_with("reveal-") => OpenFolder,
+        _ if id.starts_with("accept-") || id.starts_with("verify-") => Check,
+        _ if id.starts_with("decline-") || id.starts_with("cancel-") => Close,
+        _ if id.starts_with("remove-") || id.starts_with("queue-remove-") => Trash,
+        _ => return None,
+    })
+}
+fn glyph(icon: Icon) -> impl IntoElement {
+    gpui::svg().path(icon.name()).size(px(16.)).flex_none()
+}
+pub fn section(icon: Icon, label: &'static str, c: Colors) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(icon.draw(c.focus, 20.))
+        .child(title(label))
+}
 pub fn button(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
@@ -180,7 +314,15 @@ pub fn button(
                     .bg(rgb(if primary { c.focus } else { c.raised }))
                     .text_color(rgb(if primary { c.panel } else { c.text }))
             })
+            .gap_2()
+            .when_some(
+                action_icon(&id).filter(|_| id.as_ref() != "setup-next"),
+                |row, icon| row.child(glyph(icon)),
+            )
             .child(label.into())
+            .when(id.as_ref() == "setup-next", |row| {
+                row.child(glyph(Icon::Next))
+            })
             .on_click(click),
     )
 }
@@ -256,8 +398,13 @@ pub fn tab(
     active: bool,
     click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
+    let id = id.into();
     div()
-        .id(id.into())
+        .id(id.clone())
+        .flex()
+        .items_center()
+        .gap_2()
+        .when_some(action_icon(&id), |row, icon| row.child(glyph(icon)))
         .px_3()
         .py_2()
         .cursor_pointer()
@@ -488,6 +635,18 @@ pub fn profile_error(listen: bool, text: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn logo_corners_are_transparent() {
+        let img = image::load_from_memory(include_bytes!("../../resources/logo.png"))
+            .unwrap()
+            .into_rgba8();
+        for x in [0, img.width() - 1] {
+            for y in [0, img.height() - 1] {
+                assert_eq!(img.get_pixel(x, y)[3], 0);
+            }
+        }
+        assert_eq!(img.get_pixel(img.width() / 2, img.height() / 2)[3], 255);
+    }
     #[test]
     fn icon_names_resolve_to_unique_generated_masks() {
         use gpui::AssetSource;

@@ -7,7 +7,7 @@ use std::{
     sync::Arc,
 };
 
-fn thumbnail(path: &Path) -> io::Result<Vec<u8>> {
+pub(super) fn thumbnail(path: &Path) -> io::Result<Vec<u8>> {
     const MAX: u64 = 12 * 1024 * 1024;
     let metadata = std::fs::symlink_metadata(path)?;
     if !metadata.is_file() || metadata.len() > MAX {
@@ -22,6 +22,9 @@ fn thumbnail(path: &Path) -> io::Result<Vec<u8>> {
     if bytes.len() as u64 > MAX {
         return Err(io::Error::other("Image is too large."));
     }
+    decode(bytes)
+}
+pub(super) fn decode(bytes: Vec<u8>) -> io::Result<Vec<u8>> {
     let mut reader = ImageReader::new(io::Cursor::new(bytes)).with_guessed_format()?;
     if !matches!(reader.format(), Some(ImageFormat::Jpeg | ImageFormat::Png)) {
         return Err(io::Error::other("Choose a PNG or JPEG."));
@@ -57,9 +60,24 @@ pub(super) fn preview(settings: &Settings) -> Option<Arc<gpui::RenderImage>> {
     Some(Arc::new(gpui::RenderImage::new(vec![frame])))
 }
 fn pick<V: 'static>(
+    account: bool,
     cx: &mut Context<V>,
     apply: impl FnOnce(&mut V, io::Result<Option<Vec<u8>>>) + 'static,
 ) {
+    if account {
+        let task = cx
+            .background_executor()
+            .spawn(async { account_photo::load().map(Some) });
+        cx.spawn(async move |view, cx| {
+            let result = task.await;
+            let _ = view.update(cx, |this, cx| {
+                apply(this, result);
+                cx.notify();
+            });
+        })
+        .detach();
+        return;
+    }
     let picker = cx.prompt_for_paths(PathPromptOptions {
         files: true,
         directories: false,
@@ -85,12 +103,12 @@ fn pick<V: 'static>(
 }
 
 impl Desktop {
-    pub(super) fn choose_photo(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn choose_photo(&mut self, account: bool, cx: &mut Context<Self>) {
         if self.opening_picker {
             return;
         }
         self.opening_picker = true;
-        pick(cx, |this, result| {
+        pick(account, cx, |this, result| {
             this.opening_picker = false;
             match result {
                 Ok(Some(pixels)) => {
@@ -110,12 +128,12 @@ impl Desktop {
     }
 }
 impl Launch {
-    pub(super) fn pick_photo(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn pick_photo(&mut self, account: bool, cx: &mut Context<Self>) {
         if self.picking || self.busy() {
             return;
         }
         self.picking = true;
-        pick(cx, |this, result| {
+        pick(account, cx, |this, result| {
             this.picking = false;
             match result {
                 Ok(Some(pixels)) => {

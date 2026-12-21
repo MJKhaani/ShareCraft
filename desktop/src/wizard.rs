@@ -51,7 +51,7 @@ impl Launch {
                     .child(Icon::Edit.draw(c.focus, 18.)),
             )
             .on_click(cx.listener(|this, _, _, cx| {
-                this.pick_photo(cx);
+                this.pick_photo(false, cx);
                 cx.notify();
             }));
         let avatar = div()
@@ -60,6 +60,16 @@ impl Launch {
             .items_center()
             .gap_2()
             .child(avatar)
+            .child(button(
+                "setup-account",
+                "Account photo",
+                c,
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.pick_photo(true, cx);
+                    cx.notify();
+                }),
+            ))
             .child(button(
                 "setup-initials",
                 if self.setup_photo.is_some() {
@@ -86,7 +96,10 @@ impl Launch {
             .flex()
             .flex_col()
             .gap_4()
-            .child(subtitle("Choose how you appear to nearby devices.", c))
+            .child(subtitle(
+                "Nearby devices see your name. Your photo stays on this device.",
+                c,
+            ))
             .child(
                 div().flex().gap_5().items_center().child(avatar).child(
                     div()
@@ -251,13 +264,13 @@ impl Launch {
                     .child("Confirm passphrase")
                     .child(self.secret_field(true, c, window, cx))
                     .child(subtitle(
-                        "Use at least 12 UTF-8 bytes. Keep a secure copy of your passphrase.",
+                        "This protects your local identity key. Use at least 12 UTF-8 bytes and keep a backup.",
                         c,
                     ));
             }
             id = id.child(widgets::checkbox(
                 "remember-pass",
-                "Save in system keychain",
+                "Save in system keychain and unlock automatically",
                 c,
                 self.remember,
                 cx.listener(|this, _, _, cx| {
@@ -376,7 +389,7 @@ impl Launch {
         if self.busy() || self.picking {
             return actions.child(subtitle(
                 if self.picking {
-                    "Choosing folder…"
+                    "Loading…"
                 } else {
                     "Working…"
                 },
@@ -386,7 +399,7 @@ impl Launch {
         if self.step.previous().is_some() {
             actions = actions.child(button(
                 "setup-back",
-                "←  Back",
+                "Back",
                 c,
                 false,
                 cx.listener(|this, _, _, cx| {
@@ -430,7 +443,7 @@ impl Launch {
         } else {
             actions = actions.child(div().flex_1()).child(button(
                 "setup-next",
-                "Continue  →",
+                "Continue",
                 c,
                 true,
                 cx.listener(|this, _, _, cx| {
@@ -445,7 +458,8 @@ impl Launch {
 impl Render for Launch {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(view) = &self.desktop {
-            if self.last_step.take().is_some()
+            let auto = std::mem::take(&mut self.checked_keychain);
+            if (self.last_step.take().is_some() || auto)
                 && window.viewport_size().width <= px(800.)
                 && !window.is_fullscreen()
                 && !window.is_maximized()
@@ -455,6 +469,30 @@ impl Render for Launch {
             return div().size_full().child(view.clone()).into_any_element();
         }
         let c = Colors::new(self.settings.as_ref().is_some_and(|s| s.dark_theme));
+        if self.step == SetupStep::Identity && self.mode == IdentityMode::Existing {
+            if !self.checked_keychain {
+                self.unlock_keychain(cx);
+            }
+            if self.busy() {
+                // Keep the startup frame free of editable fields until lookup and
+                // identity verification finish. Restore focus on manual fallback.
+                self.last_step = None;
+                window.blur();
+                return div()
+                    .size_full()
+                    .bg(rgb(c.panel))
+                    .text_color(rgb(c.text))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_3()
+                    .child(widgets::logo())
+                    .child(title("ShareCraft"))
+                    .child(subtitle(self.notice.clone(), c))
+                    .into_any_element();
+            }
+        }
         if self.last_step != Some(self.step) {
             self.last_step = Some(self.step);
             match self.step {

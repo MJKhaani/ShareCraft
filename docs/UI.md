@@ -8,7 +8,9 @@ Select **Settings → Profile → Appearance → Light or Midnight**. The choice
 
 ## Setup and receiving
 
-New desktop installations start in Light. The four steps cover the device name and avatar, receive directory, sharing preferences and identity. Click the avatar to pick a PNG or JPEG. The app processes it off the UI thread and stores a 96 × 96 thumbnail locally. Selecting initials or a generated icon clears the photo. Existing installations with a usable destination go directly to the identity screen.
+New desktop installations start in Light. The four steps cover the device name and avatar, receive directory, sharing preferences and identity. Click the avatar to pick a PNG or JPEG. **Account photo** in setup and **Settings → Profile** imports the current OS account picture when available. This is a one-time copy. ShareCraft does not advertise the photo to other devices. The app processes it off the UI thread and stores a 96 × 96 thumbnail locally. Selecting initials or a generated icon clears the photo.
+
+The passphrase encrypts the local identity key. It never travels over the LAN. Selecting **Save in system keychain and unlock automatically** lets ShareCraft start without showing the passphrase form. The OS can request permission. A missing, invalid or inaccessible item returns you to manual unlock. Keep a separate backup of your passphrase.
 
 Incoming file and text offers open over the current page. **Later** and Escape keep the request pending until the sender withdraws it or the deadline passes. Open **Transfers → Needs review** to return to it. The file review shows the active destination and five names per page. **Remember this device** saves a LAN contact only after acceptance. Every offer needs a separate decision. Remote sessions retain their verification step.
 
@@ -39,7 +41,7 @@ The frame draws the border and focus state. The wrapper places validation text o
 
 ## Assets
 
-The original logo is embedded unchanged. The GPUI asset source generates monochrome SVG masks from the Icon paths on a 24-unit grid with rounded 1.8-unit strokes. Add each icon to the enum, path and name matches and ICONS list. Use Icon::draw with a semantic tint so GPUI can recolor the same mask across themes.
+The logo uses the original artwork with transparent corners. The GPUI asset source generates monochrome SVG masks from the Icon paths on a 24-unit grid with rounded 1.8-unit strokes. Add each icon to the enum, path and name matches and ICONS list. Use Icon::draw with a semantic tint so GPUI can recolor the same mask across themes.
 
 [Artwork](../resources/artwork) contains twelve transparent PNG illustrations. [Art](../desktop/src/artwork.rs) embeds them once per process. Both themes share these images. [OS badges](../resources/artwork/os) identify iOS, macOS, Windows, Debian, Ubuntu, FreeBSD, Arch Linux, openSUSE and Android. Visible peers may send a short optional `device_info.os` identifier alongside the legacy `type`. Older peers that advertise only Linux use the generic laptop. Badges do not verify identity.
 
@@ -48,4 +50,4 @@ Live transfers show direction folders so the UI does not need to retain filename
 
 ## Layout checks
 
-Run `cargo test --manifest-path desktop/Cargo.toml --features layout-tests --bin sharecraft-desktop -- layout_tests` to exercise GPUI layout in a disposable profile. The checks cover all four setup steps at 768 × 600 and the device list, composer, sidebar and profile action at 1060 × 720. They measure element bounds with the GPUI test platform. Native font rendering and operating system window decorations vary.
+Run `cargo test --manifest-path desktop/Cargo.toml --features layout-tests --bin sharecraft-desktop -- layout_tests` to exercise GPUI layout in a disposable profile. The checks cover all four setup steps at 768 × 600 and the device list, composer, sidebar and profile action at 1060 × 720. The test also opens a real disposable encrypted identity with a simulated keychain and checks manual fallback when no item exists. It measures element bounds with the GPUI test platform. Native font rendering and operating system window decorations vary.

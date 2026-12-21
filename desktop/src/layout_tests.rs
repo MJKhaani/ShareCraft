@@ -1,5 +1,20 @@
 //! Exercise actual GPUI layout in an isolated process with disposable app data.
 use super::*;
+
+/// GPUI's test platform always reports missing credentials. Supply just the
+/// identity-specific read, keeping the real encryption and startup worker.
+pub(super) struct TestKeychain(String, Cell<u8>);
+impl gpui::Global for TestKeychain {}
+impl TestKeychain {
+    pub(super) fn read(&self, slot: &str) -> gpui::Task<gpui::Result<Option<(String, Vec<u8>)>>> {
+        assert_eq!(slot, self.0);
+        self.1.set(self.1.get() + 1);
+        gpui::Task::ready(Ok(Some((
+            "ShareCraft identity".into(),
+            b"layout test identity".to_vec(),
+        ))))
+    }
+}
 #[test]
 fn desktop_bounds() {
     if std::env::var_os("SHARECRAFT_LAYOUT_CHILD").is_none() {
@@ -68,12 +83,65 @@ fn desktop_bounds() {
     s.download_dir = Some(dir.clone());
     s.avatar_style = 1;
     s.save(&dir.join("settings.json")).unwrap();
-    let rt = Runtime::start(identity(), false).unwrap();
-    cx.simulate_resize(size(px(1060.), px(720.)));
-    let desktop = view.update(cx, |v, cx| {
-        v.show_desktop(rt, None, cx);
-        v.desktop.clone().unwrap()
+    let key = identity();
+    let path = identity_store::default_path().unwrap();
+    let slot = identity_store::save_new_with_slot(&path, &key, b"layout test identity").unwrap();
+    // A missing item falls back once. Rendering again must not loop.
+    view.update(cx, |v, cx| {
+        v.settings = Some(s);
+        v.mode = IdentityMode::Existing;
+        v.last_step = None;
+        cx.notify();
     });
+    cx.run_until_parked();
+    view.update(cx, |v, _| {
+        assert!(v.checked_keychain && !v.busy() && v.desktop.is_none());
+        assert!(v.notice.contains("No saved keychain"));
+    });
+    // Use a fresh window. GPUI retains old debug bounds on reused frames.
+    let second = tempfile::tempdir().unwrap();
+    let instance::Start::Primary(instance) = instance::start(second.path(), &[]).unwrap() else {
+        panic!()
+    };
+    let mut app = gpui::TestAppContext::single();
+    let (view, cx) = app.add_window_view(|w, cx| {
+        cx.set_global(TestKeychain(slot, Cell::new(0)));
+        let handle = gpui::WindowHandle::<Launch>::new(w.window_handle().window_id());
+        Launch::new(
+            vec![],
+            instance,
+            mpsc::sync_channel(1).1,
+            handle,
+            Rc::new(Cell::new(false)),
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    let deadline = Instant::now() + Duration::from_secs(45);
+    let desktop = loop {
+        assert!(
+            cx.debug_bounds("btn-setup-start").is_none(),
+            "passphrase prompt flashed during automatic unlock"
+        );
+        if let Some(desktop) = view.update(cx, |v, cx| {
+            v.poll(cx);
+            assert!(v.desktop.is_some() || v.busy(), "{}", v.notice);
+            assert_eq!(cx.global::<TestKeychain>().1.get(), 1);
+            v.desktop.clone()
+        }) {
+            break desktop;
+        }
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(15));
+        cx.run_until_parked();
+    };
+    desktop.update(cx, |d, _| {
+        assert_eq!(
+            sharecraft::public_id(&d.rt.key),
+            sharecraft::public_id(&key)
+        )
+    });
+    cx.simulate_resize(size(px(1060.), px(720.)));
     cx.run_until_parked();
     desktop.update(cx, |d, cx| {
         d.rt.settings.dark_theme = true;
