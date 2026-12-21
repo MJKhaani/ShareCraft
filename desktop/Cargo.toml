@@ -24,6 +24,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 notify-rust = "=4.19.0"
+zbus = { version = "5.19", features = ["blocking-api"] }
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"

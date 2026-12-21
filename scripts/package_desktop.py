@@ -12,6 +12,7 @@ import shutil
 import tarfile
 import tempfile
 import zipfile
+import xml.etree.ElementTree as ET
 
 TARGETS = ("windows-x86_64", "macos-aarch64", "macos-x86_64", "linux-x86_64", "freebsd-x86_64")
 DESKTOP_ENTRY = """[Desktop Entry]
@@ -26,6 +27,43 @@ Categories=Network;Utility;
 
 def archive_mode(path, executable):
     return 0o755 if path == executable or path.is_dir() else 0o644
+
+def validate_msix(msix, binary):
+    """Check build consistency. Windows verifies signature and trust on install."""
+    ns = {"p": "http://schemas.microsoft.com/appx/manifest/foundation/windows10",
+          "com": "http://schemas.microsoft.com/appx/manifest/com/windows10",
+          "d4": "http://schemas.microsoft.com/appx/manifest/desktop/windows10/4",
+          "d5": "http://schemas.microsoft.com/appx/manifest/desktop/windows10/5"}
+    clsid = "7B7DF747-6F6B-4F7C-AB37-AC9AC56BB7A1"
+    with zipfile.ZipFile(msix) as package:
+        names = [n.casefold() for n in package.namelist()]
+        if len(set(names)) != len(names) or package.testzip() is not None:
+            raise ValueError("invalid or duplicate MSIX members")
+        if package.getinfo("AppxManifest.xml").file_size > 65536:
+            raise ValueError("oversized MSIX manifest")
+        root = ET.fromstring(package.read("AppxManifest.xml"))
+        identity = root.find("p:Identity", ns)
+        app = root.find("p:Applications/p:Application", ns)
+        if (identity is None or identity.get("Name") != "ShareCraft.Desktop"
+                or identity.get("ProcessorArchitecture") != "x64" or app is None
+                or app.get("Executable") != "sharecraft-desktop.exe"):
+            raise ValueError("unexpected MSIX application")
+        server = app.find(f".//com:Class[@Id='{clsid}']", ns)
+        if (server is None or server.get("Path") != "ShareCraftCommand.dll"
+                or not package.getinfo("ShareCraftCommand.dll").file_size):
+            raise ValueError("missing Explorer COM server")
+        menu = app.find(".//d4:Extension[@Category='windows.fileExplorerContextMenus']/d4:FileExplorerContextMenus", ns)
+        for kind in ("*", "Directory"):
+            if menu is None or menu.find(f"d5:ItemType[@Type='{kind}']/d5:Verb[@Clsid='{clsid}']", ns) is None:
+                raise ValueError(f"missing Explorer registration for {kind}")
+        with package.open("sharecraft-desktop.exe") as wrapped, binary.open("rb") as source:
+            while True:
+                block = source.read(1024 * 1024)
+                if block != wrapped.read(1024 * 1024):
+                    raise ValueError("MSIX and portable desktop executables differ")
+                if not block:
+                    break
+
 
 def package(target, binary, logo, output, version, icon=None, msix=None):
     if target not in TARGETS or not binary.is_file() or not logo.is_file():
@@ -90,6 +128,7 @@ def package(target, binary, logo, output, version, icon=None, msix=None):
             if target.startswith("windows-"):
                 if msix is not None:
                     shutil.copyfile(msix, folder / "ShareCraft-x64.msix")
+                    validate_msix(folder / "ShareCraft-x64.msix", binary)
                     shutil.copyfile(scripts.parent / "windows/shell/install-msix.ps1", folder / "install-msix.ps1")
             else:
                 (folder / "sharecraft.desktop").write_text(DESKTOP_ENTRY, encoding="utf-8")
@@ -97,8 +136,8 @@ def package(target, binary, logo, output, version, icon=None, msix=None):
                 "ShareCraft development preview\n"
                 "Run the included native executable. Choose a private receive directory and unlock or create an identity.\n"
                 "File paths passed to the executable are staged for explicit review; no automatic transfer.\n"
-                "Windows portable: use Settings > System integration for Send To, launcher and login registration.\n"
-                "The optional Windows 11 MSIX preview requires a trusted publisher signature before installation. See docs/DESKTOP.md.\n"
+                "Windows portable: use Settings > System integration for Show more options, Send To, launcher and login registration.\n"
+                "For the Windows 11 primary menu, use the signed development bundle after verifying its certificate. The unsigned MSIX is for validation only.\n"
                 "Linux/BSD: use Settings > System integration for launcher, GNOME, KDE and login registration.\n"
                 "Disable managed integrations before moving the portable folder. No Python or PowerShell required.\n"
                 "Native graphics and credential services may be required. No installer, signing or runtime certification.\n"

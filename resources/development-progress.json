@@ -64,7 +64,7 @@
     {
       "feature": "System tray integration",
       "label": "System tray integration",
-      "percent": 94
+      "percent": 100
     },
     {
       "feature": "Native notifications",
@@ -79,7 +79,7 @@
     {
       "feature": "Native share-menu integration",
       "label": "Native share menus",
-      "percent": 98
+      "percent": 100
     },
     {
       "feature": "WebRTC connectivity",
@@ -89,7 +89,7 @@
     {
       "feature": "Native installation packages",
       "label": "Native packages",
-      "percent": 94
+      "percent": 100
     },
     {
       "feature": "System integration manager",

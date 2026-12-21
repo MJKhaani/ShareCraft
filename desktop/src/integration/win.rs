@@ -37,7 +37,17 @@ fn native_share_state(exe:&Path)->State{
     if unsafe{GetCurrentPackageFullName(&mut len,name.as_mut_ptr())}!=0{return State::Unavailable;}
     let Some(end)=name.iter().position(|v|*v==0)else{return State::Unavailable;};
     let Ok(full)=String::from_utf16(&name[..end])else{return State::Unavailable;};
-    share_payload_state(&full,exe.with_file_name("ShareCraftCommand.dll").is_file())
+    let state=share_payload_state(&full,exe.with_file_name("ShareCraftCommand.dll").is_file());
+    if state!=State::BundleManaged{return state;}
+    // Check actual surrogate activation on the integration worker. Never call Invoke.
+    use windows::Win32::{System::Com::CLSCTX_LOCAL_SERVER,UI::Shell::IExplorerCommand};
+    let Ok(_apartment)=Apartment::new() else{return State::Unavailable;};
+    let clsid=GUID::from_u128(0x7b7df747_6f6b_4f7c_ab37_ac9ac56bb7a1);
+    let result=unsafe{
+        CoCreateInstance::<_,IExplorerCommand>(&clsid,None,CLSCTX_LOCAL_SERVER)
+            .and_then(|command|command.GetCanonicalName())
+    };
+    if result.is_ok_and(|id|id==clsid){State::ExplorerReady}else{State::ExplorerUnavailable}
 }
 fn err(e:windows::core::Error)->io::Error{io::Error::other(e)}
 struct Apartment;
@@ -170,6 +180,7 @@ fn portable_login_state(path:&Path)->State{
 pub fn inspect(kind:Kind,exe:&Path)->io::Result<State>{
     if kind==Kind::NativeShare{return Ok(native_share_state(exe));}
     if !portable(){return if kind==Kind::Login{packaged_inspect()}else{Ok(State::Unavailable)};}
+    if kind==Kind::Classic{return super::win_protocol::legacy::inspect(exe);}
     if kind==Kind::NotificationActivation{return super::win_protocol::inspect(exe);}
     let _apartment=Apartment::new()?;
     let (path,marker,args)=entry(kind)?;
@@ -178,6 +189,7 @@ pub fn inspect(kind:Kind,exe:&Path)->io::Result<State>{
 }
 pub fn apply(kind:Kind,change:Change,exe:&Path)->io::Result<()>{
     if !portable(){return if kind==Kind::Login{packaged_apply(change)}else{Err(invalid("packaged registration is managed by Windows"))};}
+    if kind==Kind::Classic{return super::win_protocol::legacy::apply(exe,change);}
     if kind==Kind::NotificationActivation{return super::win_protocol::apply(exe,change);}
     let _apartment=Apartment::new()?;
     let (path,marker,args)=entry(kind)?;

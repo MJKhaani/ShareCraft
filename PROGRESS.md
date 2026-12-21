@@ -493,3 +493,10 @@
 - Extended native editing to nonsecret main-window fields and clipboard and undo shortcuts to setup fields.
 - Added Windows and macOS background hiding, tray registration retry and queue, History and Diagnostics actions. Linux and FreeBSD retain a minimized window.
 - Estimated implementation progress 96.0%. User and manual testing are excluded. Checkpoints are session-only and apply to compatible desktop LAN transfers.
+
+## 2026-12-22 — tray, Explorer and native package lifecycle
+
+- Windows portable builds support a managed classic single-item command alongside multi-item Send To. The packaged app checks the primary Explorer command through COM. The MSIX installer can maintain a separate Send To shortcut through upgrades and removal.
+- The Windows archive builder checks both Explorer verbs, the COM payload and executable consistency. The self-signed development workflow exercises shortcut changes and cleanup.
+- Tray activation restores the app on Windows and compatible StatusNotifierItem hosts. Quit confirms pending work. Linux and FreeBSD check for a tray host off the UI thread and retry registration.
+- Implementation estimates for the supported desktop targets are 100% for tray, native packages, native share menus and the integration manager. Overall implementation is 96.6%. Runtime acceptance and public certificate trust remain separate.

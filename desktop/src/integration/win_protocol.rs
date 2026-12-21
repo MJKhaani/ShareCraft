@@ -1,6 +1,7 @@
 //! Opt-in, portable Windows result-notification cold activation.
 //! Own only a dedicated per-user URL scheme; never modify UserChoice or HKLM.
 use super::*;
+pub(super) mod legacy;
 use windows::{core::{PCWSTR,PWSTR},Win32::{
     System::Registry::{HKEY,HKEY_CURRENT_USER,HKEY_CLASSES_ROOT,KEY_READ,KEY_WRITE,REG_OPTION_NON_VOLATILE,
         REG_CREATED_NEW_KEY,REG_CREATE_KEY_DISPOSITION,REG_SZ,REG_VALUE_TYPE,REG_SAM_FLAGS,

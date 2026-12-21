@@ -9,6 +9,17 @@ import zipfile
 import xml.etree.ElementTree as ET
 from package_desktop import package, TARGETS
 
+def write_msix(path, executable=b"fixture", omit_folder=False):
+    template = Path(__file__).resolve().parents[1] / "windows/shell/Package.appxmanifest.in"
+    manifest = template.read_bytes()
+    if omit_folder:
+        manifest = manifest.replace(b'Type="Directory"', b'Type="Other"')
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("AppxManifest.xml", manifest)
+        archive.writestr("ShareCraftCommand.dll", b"command")
+        archive.writestr("sharecraft-desktop.exe", executable)
+
+
 class PackageTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "win32", "Windows executable resources")
     def test_window_icon(self):
@@ -95,11 +106,19 @@ class PackageTests(unittest.TestCase):
             logo = root / "logo.png"
             logo.write_bytes(b"logo")
             msix = root / "test.msix"
-            msix.write_bytes(b"msix fixture")
+            write_msix(msix)
             out = package("windows-x86_64", binary, logo, root / "dist", "0.1.0", msix=msix)
             with zipfile.ZipFile(out) as archive:
                 self.assertEqual(archive.read("ShareCraft/ShareCraft-x64.msix"), msix.read_bytes())
                 self.assertIn("ShareCraft/install-msix.ps1", archive.namelist())
+            previous = out.read_bytes()
+            for options in ({"omit_folder": True}, {"executable": b"another build"}):
+                with self.subTest(options=options):
+                    write_msix(msix, **options)
+                    with self.assertRaises(ValueError):
+                        package("windows-x86_64", binary, logo, root / "dist", "0.1.0", msix=msix)
+                    self.assertEqual(out.read_bytes(), previous)
+
     def test_msix_startup_disabled_by_default(self):
         manifest = Path(__file__).resolve().parent.parent / "windows/shell/Package.appxmanifest.in"
         root = ET.parse(manifest).getroot()

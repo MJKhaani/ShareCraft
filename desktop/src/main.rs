@@ -85,7 +85,7 @@ struct Desktop{
     auto_scan:bool,next_scan:Instant,seen:HashMap<u64,Phase>,
     pending_files:Selection,draft:Editor,draft_focus:FocusHandle,
     network_edit:Option<u8>,remote_ca_path:Option<PathBuf>,name_draft:Editor,listen_draft:Editor,name_focus:FocusHandle,listen_focus:FocusHandle,
-    tray_ready:bool,close_policy:Rc<Cell<bool>>,
+    quit_prompt:bool,tray_ready:bool,close_policy:Rc<Cell<bool>>,
     notifier:notifications::Notifier,
     ime:native_input::State,
     integration:integration::Controller,
@@ -161,7 +161,7 @@ impl Desktop{
             }
             controller
         };
-        Self{network_edit:None,remote_ca_path:rt.settings.remote.ca_certificate.clone(),photo:photo::preview(&rt.settings),remote_enabled,remote_startup,remote_relay_only,remote_advertise,remote_query,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]turn_secret:None,#[cfg(feature="remote-connectivity")]turn_keychain_busy:false,#[cfg(feature="remote-connectivity")]turn_url:Editor::default(),#[cfg(feature="remote-connectivity")]turn_user:Editor::default(),#[cfg(feature="remote-connectivity")]turn_password:Zeroizing::new(Vec::with_capacity(1024)),#[cfg(feature="remote-connectivity")]turn_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_controller,#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_text:Editor::default(),#[cfg(feature="remote-connectivity")]remote_text_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,text_mode:false,search:Editor::default(),search_focus:cx.focus_handle(),show_direct:false,settings_section:SettingsSection::Profile,peers:Vec::new(),selected:None,peer_details:false,file_details:false,refresh_metadata:false,photo_menu:false,scan:None,notice:String::new(),notice_timer:Default::default(),opening_picker:false,auto_scan,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,ime:Default::default(),integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,retry_files:HashMap::new(),send_queue:send_queue::Queue::default(),review:Default::default(),review_focus:cx.focus_handle(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),health_busy:false,health_results:Vec::new(),history_view:Default::default(),unlock_credential_busy:false,unlock_credential_confirm:false,unlock_enroll:false,unlock_password:Zeroizing::new(Vec::with_capacity(1024)),unlock_focus:cx.focus_handle(),#[cfg(target_os="macos")]show_inbox:false,#[cfg(target_os="macos")]share_inbox:Default::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
+        Self{quit_prompt:false,network_edit:None,remote_ca_path:rt.settings.remote.ca_certificate.clone(),photo:photo::preview(&rt.settings),remote_enabled,remote_startup,remote_relay_only,remote_advertise,remote_query,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]turn_secret:None,#[cfg(feature="remote-connectivity")]turn_keychain_busy:false,#[cfg(feature="remote-connectivity")]turn_url:Editor::default(),#[cfg(feature="remote-connectivity")]turn_user:Editor::default(),#[cfg(feature="remote-connectivity")]turn_password:Zeroizing::new(Vec::with_capacity(1024)),#[cfg(feature="remote-connectivity")]turn_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_controller,#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_text:Editor::default(),#[cfg(feature="remote-connectivity")]remote_text_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,text_mode:false,search:Editor::default(),search_focus:cx.focus_handle(),show_direct:false,settings_section:SettingsSection::Profile,peers:Vec::new(),selected:None,peer_details:false,file_details:false,refresh_metadata:false,photo_menu:false,scan:None,notice:String::new(),notice_timer:Default::default(),opening_picker:false,auto_scan,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,ime:Default::default(),integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,retry_files:HashMap::new(),send_queue:send_queue::Queue::default(),review:Default::default(),review_focus:cx.focus_handle(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),health_busy:false,health_results:Vec::new(),history_view:Default::default(),unlock_credential_busy:false,unlock_credential_confirm:false,unlock_enroll:false,unlock_password:Zeroizing::new(Vec::with_capacity(1024)),unlock_focus:cx.focus_handle(),#[cfg(target_os="macos")]show_inbox:false,#[cfg(target_os="macos")]share_inbox:Default::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
     }
     fn tick(&mut self){
         self.notice_timer.update(&mut self.notice,Instant::now());
@@ -382,6 +382,32 @@ impl Desktop{
             }
             Err(e)=>self.notice=format!("Could not queue transfer: {e}"),
         }
+    }
+    fn tray_status(&self)->tray::Status{
+            let jobs=self.rt.manager.snapshots();
+            tray::Status{active:jobs.iter().filter(|s|!s.phase.terminal()).count(),
+                pending:jobs.iter().filter(|s|matches!(s.phase,Phase::Verify|Phase::AwaitingApproval)).count(),
+                queued:self.send_queue.len(),paused:self.send_queue.paused(),listening:self.rt.receiver_running(),
+                invitations:{#[cfg(feature="remote-connectivity")]{self.remote_controller.invitations.len()}#[cfg(not(feature="remote-connectivity"))]{0}}}
+    }
+    fn request_quit(&mut self,window:&mut Window,cx:&mut Context<Self>){
+        if self.quit_prompt{return;}
+        if !self.tray_status().has_work(){
+            self.close_policy.set(false);
+            cx.quit();
+            return;
+        }
+        self.quit_prompt=true;
+        let answer=window.prompt(gpui::PromptLevel::Warning,"Quit ShareCraft?",
+            Some("Active transfers will stop. Queued transfers and pending requests will be discarded."),
+            &["Cancel","Quit and cancel transfers"],cx);
+        cx.spawn(async move|view,cx|{
+            let quit=matches!(answer.await,Ok(1));
+            let _=view.update(cx,|this,cx|{
+                this.quit_prompt=false;
+                if quit{this.close_policy.set(false);this.cancel_all_transfers();cx.quit();}
+            });
+        }).detach();
     }
     fn cancel_all_transfers(&mut self){
         self.send_queue.cancel_all();
@@ -1666,7 +1692,7 @@ impl Desktop{
             body=body.child(self.system_integration(c,cx))
                 .child(panel(c).p_3().gap_1()
                 .child(div().flex().items_center().justify_between().child("Background and system tray")
-                    .child(button("quit","Quit and cancel transfers",c,false,cx.listener(|this,_,_,cx|{this.close_policy.set(false);this.cancel_all_transfers();cx.quit();}))))
+                    .child(button("quit","Quit and cancel transfers",c,false,cx.listener(|this,_,window,cx|this.request_quit(window,cx)))))
                 .child(switch("background-close","Keep running on close",c,s.background_on_close,cx.listener(|this,_,_,cx|{
                     let mut next=this.rt.settings.clone();next.background_on_close=!next.background_on_close;
                     let result=this.rt.save_settings(next);
@@ -2007,7 +2033,7 @@ struct Launch{
     initial_paths:Vec<PathBuf>,
     instance:instance::Primary,
     native_events:mpsc::Receiver<Result<Vec<PathBuf>,&'static str>>,
-    tray:Option<tray::Tray>,tray_retry:Option<Instant>,tray_pixels:Option<mpsc::Receiver<std::io::Result<Vec<u8>>>>,close_policy:Rc<Cell<bool>>,
+    tray:Option<tray::Tray>,tray_retry:Option<Instant>,tray_pixels:Option<mpsc::Receiver<std::io::Result<Option<Vec<u8>>>>>,close_policy:Rc<Cell<bool>>,
     last_status:Option<tray::Status>,
 }
 impl Launch{
@@ -2077,12 +2103,13 @@ impl Launch{
             }
         }
     }
-    fn poll_tray(&mut self,window:&mut Window,cx:&mut Context<Self>){
+    fn poll_registration(&mut self,cx:&mut Context<Self>){
         let Some(desktop)=self.desktop.clone()else{return;};
-        if self.tray.is_none()&&self.tray_retry.is_none_or(|when|Instant::now()>=when){
+        if (self.tray.is_none()||cfg!(any(target_os="linux",target_os="freebsd")))&&self.tray_retry.is_none_or(|when|Instant::now()>=when){
             if self.tray_pixels.is_none(){
                 let (tx,rx)=mpsc::sync_channel(1);
-                let _=thread::Builder::new().name("tray-image".into()).spawn(move||{let _=tx.send(tray::pixels());});
+                let existing=self.tray.is_some();
+                let _=thread::Builder::new().name("tray-registration".into()).spawn(move||{let _=tx.send(tray::prepare(existing));});
                 self.tray_pixels=Some(rx);
             }
             let pixels=match self.tray_pixels.as_ref().unwrap().try_recv(){
@@ -2091,10 +2118,11 @@ impl Launch{
                 Err(_)=>Err(std::io::Error::other("tray image worker unavailable")),
             };
             self.tray_pixels=None;
-            let initial=self.tray_retry.is_none();
+            let initial=self.tray_retry.is_none()||self.tray.is_some();
             self.tray_retry=Some(Instant::now()+Duration::from_secs(30));
-            self.tray=match pixels.and_then(tray::Tray::new){
-                Ok(tray)=>{diagnostics::record(Event::TrayReady);Some(tray)},
+            self.tray=match pixels.and_then(|image|image.map(tray::Tray::new).transpose()){
+                Ok(None)=>return,
+                Ok(Some(tray))=>{diagnostics::record(Event::TrayReady);Some(tray)},
                 Err(e)=>{diagnostics::failure(diagnostics::Operation::Tray,&e);eprintln!("ShareCraft: native tray unavailable");None}
             };
             let available=self.tray.is_some();
@@ -2105,13 +2133,11 @@ impl Launch{
                 cx.notify();
             });
         }
-        let status=desktop.update(cx,|view,_|{
-            let jobs=view.rt.manager.snapshots();
-            tray::Status{active:jobs.iter().filter(|s|!s.phase.terminal()).count(),
-                pending:jobs.iter().filter(|s|matches!(s.phase,Phase::Verify|Phase::AwaitingApproval)).count(),
-                queued:view.send_queue.len(),paused:view.send_queue.paused(),listening:view.rt.receiver_running(),
-                invitations:{#[cfg(feature="remote-connectivity")]{view.remote_controller.invitations.len()}#[cfg(not(feature="remote-connectivity"))]{0}}}
-        });
+    }
+    fn poll_tray(&mut self,window:&mut Window,cx:&mut Context<Self>){
+        self.poll_registration(cx);
+        let Some(desktop)=self.desktop.clone()else{return;};
+        let status=desktop.read(cx).tray_status();
         if self.last_status!=Some(status){
             let title=if status.pending>0{format!("ShareCraft — {} awaiting review",status.pending)}else if status.invitations>0{format!("ShareCraft — {} incoming invitations",status.invitations)}else{"ShareCraft".into()};
             window.set_window_title(&title);self.last_status=Some(status);
@@ -2158,10 +2184,10 @@ impl Launch{
                         foreground(window,cx);
                     }
                     Some(tray::Action::ToggleQueue)=>desktop.update(cx,|view,cx|{view.toggle_queue();cx.notify();}),
-                    Some(action @ (tray::Action::History|tray::Action::Diagnostics))=>{
+                    Some(action @ (tray::Action::History|tray::Action::Settings|tray::Action::Diagnostics))=>{
                         desktop.update(cx,|view,cx|{
                             if action==tray::Action::History{view.navigate(Page::History);}
-                            else{view.navigate(Page::Settings);view.settings_section=SettingsSection::Diagnostics;}
+                            else{view.navigate(Page::Settings);view.settings_section=if action==tray::Action::Settings{SettingsSection::System}else{SettingsSection::Diagnostics};}
                             cx.notify();
                         });
                         foreground(window,cx);
@@ -2177,9 +2203,9 @@ impl Launch{
                         });
                     }
                     Some(tray::Action::Quit)=>{
-                        self.close_policy.set(false);
-                        desktop.update(cx,|view,_|view.cancel_all_transfers());
-                        cx.quit();break;
+                        foreground(window,cx);
+                        desktop.update(cx,|view,cx|view.request_quit(window,cx));
+                        break;
                     }
                     None=>break,
                 }

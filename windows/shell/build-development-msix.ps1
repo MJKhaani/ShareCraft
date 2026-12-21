@@ -44,7 +44,7 @@ try {
         $oldDirectory = Join-Path $work 'older'
         & $builder -Executable $Executable -Output $oldDirectory -Version ($oldVersion.ToString()) -Publisher $publisher -CertificateThumbprint $cert.Thumbprint
         $older = Join-Path $oldDirectory 'ShareCraft-x64.msix'
-        & $installer -Package $older -Publisher $publisher -Confirm:$false
+        & $installer -Package $older -Publisher $publisher -LegacySendTo -Confirm:$false
         $old = @(Get-DevelopmentInstall)
         if ($old.Count -ne 1 -or [version]$old[0].Version -ne $oldVersion) { throw 'Development fixture installation failed' }
         $family = $old[0].PackageFamilyName
@@ -54,6 +54,11 @@ try {
     if ($installed.Count -ne 1 -or [version]$installed[0].Version -ne $currentVersion) { throw 'Development package installation/upgrade failed' }
     if ($family -and $installed[0].PackageFamilyName -ne $family) { throw 'Upgrade changed package family' }
     if (-not (Test-Path -LiteralPath (Join-Path $installed[0].InstallLocation 'ShareCraftCommand.dll'))) { throw 'Installed shell command payload missing' }
+    if (-not $family) { & $installer -Action EnableSendTo -Publisher $publisher -Confirm:$false }
+    if ((& $installer -Action Status -Publisher $publisher).SendTo -ne 'Enabled') { throw 'Legacy Send To did not survive installation' }
+    & $installer -Action DisableSendTo -Publisher $publisher -Confirm:$false
+    if ((& $installer -Action Status -Publisher $publisher).SendTo -ne 'Disabled') { throw 'Legacy Send To did not disable' }
+    & $installer -Action EnableSendTo -Publisher $publisher -Confirm:$false
     if ($family) {
         $rejected = $false
         try { & $installer -Package $older -Publisher $publisher -WhatIf }
@@ -61,6 +66,7 @@ try {
         if (-not $rejected) { throw 'MSIX downgrade not rejected' }
     }
     & $installer -Action Remove -Publisher $publisher -Confirm:$false
+    if (Test-Path -LiteralPath (Join-Path ([Environment]::GetFolderPath('SendTo')) 'ShareCraft (MSIX).lnk')) { throw 'Legacy shortcut left after uninstall' }
     if (@(Get-DevelopmentInstall).Count -ne 0) { throw 'Development package removal failed' }
 
     Copy-Item -LiteralPath $installer -Destination $bundle
@@ -69,6 +75,9 @@ ShareCraft Windows 11 DEVELOPMENT package
 This is a self-signed, short-lived test package, NOT a publicly trusted release.
 Verify the artifact and public certificate SHA256 from a trusted source before
 trusting it. See docs/RELEASE_SIGNING.md for installation and cleanup steps.
+After trust is configured, run ./install-msix.ps1 -LegacySendTo to install
+both Windows 11 primary menu and classic Send To. Use -Action Remove to
+remove both. Omit -LegacySendTo to install only the primary menu.
 Only the PUBLIC certificate is included. The private key is not exportable.
 Use a disposable Windows 11 test machine. Never import this certificate into
 Trusted Root Certification Authorities. Trust only the exact leaf in Trusted

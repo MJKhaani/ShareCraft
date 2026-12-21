@@ -11,18 +11,18 @@ mod win_protocol;
 #[cfg(target_os="macos")]
 mod mac;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Kind{Launcher,Gnome,Kde,SendTo,Login,NativeShare,NotificationActivation}
+pub enum Kind{Launcher,Gnome,Kde,SendTo,Classic,Login,NativeShare,NotificationActivation}
 impl Kind{
-    pub fn id(self)->&'static str{match self{Self::Launcher=>"launcher",Self::Gnome=>"gnome",Self::Kde=>"kde",Self::SendTo=>"send-to",Self::Login=>"login",Self::NativeShare=>"native-share",Self::NotificationActivation=>"notification-activation"}}
-    pub fn label(self)->&'static str{match self{Self::Launcher=>"Application launcher",Self::Gnome=>"GNOME Files (Nautilus Scripts)",Self::Kde=>"KDE Dolphin (service menu)",Self::SendTo=>"Explorer Send To (legacy)",Self::Login=>"Launch at login",Self::NativeShare=>"Native share menu",Self::NotificationActivation=>"Notification activation after exit"}}
-    pub fn parse(value:&str)->Option<Self>{[Self::Launcher,Self::Gnome,Self::Kde,Self::SendTo,Self::Login,Self::NativeShare,Self::NotificationActivation].into_iter().find(|k|k.id()==value)}
+    pub fn id(self)->&'static str{match self{Self::Launcher=>"launcher",Self::Gnome=>"gnome",Self::Kde=>"kde",Self::Classic=>"explorer-classic",Self::SendTo=>"send-to",Self::Login=>"login",Self::NativeShare=>"native-share",Self::NotificationActivation=>"notification-activation"}}
+    pub fn label(self)->&'static str{match self{Self::Launcher=>"Application launcher",Self::Gnome=>"GNOME Files (Nautilus Scripts)",Self::Kde=>"KDE Dolphin (service menu)",Self::Classic=>"Explorer · Show more options",Self::SendTo=>"Explorer · Send To",Self::Login=>"Launch at login",Self::NativeShare=>if cfg!(windows){"Windows 11 · Primary menu"}else{"Native share menu"},Self::NotificationActivation=>"Notification activation after exit"}}
+    pub fn parse(value:&str)->Option<Self>{[Self::Launcher,Self::Gnome,Self::Kde,Self::SendTo,Self::Classic,Self::Login,Self::NativeShare,Self::NotificationActivation].into_iter().find(|k|k.id()==value)}
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 // Status vocabulary is shared by platform-specific backends and the common UI.
 #[allow(dead_code)]
-pub enum State{Disabled,Enabled,Repair,Conflict,Unavailable,ApprovalRequired,PolicyEnabled,PolicyDisabled,UserDisabled,LoginSuppressed,LoginPolicyUnknown,AssociationPending,XdgSystemDefault,XdgSuppressed,PackageManaged,PackageOverride,BundleManaged,NotBundled}
+pub enum State{Disabled,Enabled,Repair,Conflict,Unavailable,ApprovalRequired,PolicyEnabled,PolicyDisabled,UserDisabled,LoginSuppressed,LoginPolicyUnknown,AssociationPending,XdgSystemDefault,XdgSuppressed,PackageManaged,PackageOverride,BundleManaged,NotBundled,ExplorerReady,ExplorerUnavailable}
 impl State{
-    pub fn label(self)->&'static str{match self{Self::Disabled=>"Not registered",Self::Enabled=>"Registered",Self::Repair=>"Registered; repair recommended",Self::Conflict=>"Unmanaged entry; left untouched",Self::Unavailable=>"Unavailable or inaccessible",Self::ApprovalRequired=>"Requires approval in macOS System Settings → Login Items",Self::PolicyEnabled=>"Enabled by system policy",Self::PolicyDisabled=>"Disabled by system policy",Self::UserDisabled=>"Disabled by user in Windows Startup Apps; re-enable there",Self::LoginSuppressed=>"Shortcut registered; Windows Startup Apps indicates disabled",Self::LoginPolicyUnknown=>"Shortcut registered; check Windows Startup Apps for approval",Self::AssociationPending=>"Registered; Windows has not selected this URL handler",Self::XdgSystemDefault=>"System autostart entry; desktop rules apply",Self::XdgSuppressed=>"Disabled by per-user autostart override",Self::PackageManaged=>"Installed by native package; manage through package manager",Self::PackageOverride=>"Duplicate user launcher; remove to use system launcher",Self::BundleManaged=>"Supplied by installation; OS availability not verified",Self::NotBundled=>"Native share menu not included in this installation"}}
+    pub fn label(self)->&'static str{match self{Self::Disabled=>"Not registered",Self::Enabled=>"Registered",Self::Repair=>"Registered; repair recommended",Self::Conflict=>"Unmanaged entry; left untouched",Self::Unavailable=>"Unavailable or inaccessible",Self::ApprovalRequired=>"Requires approval in macOS System Settings → Login Items",Self::PolicyEnabled=>"Enabled by system policy",Self::PolicyDisabled=>"Disabled by system policy",Self::UserDisabled=>"Disabled by user in Windows Startup Apps; re-enable there",Self::LoginSuppressed=>"Shortcut registered; Windows Startup Apps indicates disabled",Self::LoginPolicyUnknown=>"Shortcut registered; check Windows Startup Apps for approval",Self::AssociationPending=>"Registered; Windows has not selected this URL handler",Self::XdgSystemDefault=>"System autostart entry; desktop rules apply",Self::XdgSuppressed=>"Disabled by per-user autostart override",Self::PackageManaged=>"Installed by native package; manage through package manager",Self::PackageOverride=>"Duplicate user launcher; remove to use system launcher",Self::ExplorerReady=>"MSIX command verified. Explorer controls placement.",Self::ExplorerUnavailable=>"Explorer command unavailable. Repair the MSIX installation.",Self::BundleManaged=>"Supplied by installation; OS availability not verified",Self::NotBundled=>"Native share menu not included in this installation"}}
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Change{Enable,Disable}
@@ -30,7 +30,7 @@ pub enum Change{Enable,Disable}
 pub struct Row{pub kind:Kind,pub state:State}
 pub fn kinds()->&'static [Kind]{
     #[cfg(any(target_os="linux",target_os="freebsd"))]{&[Kind::Launcher,Kind::Gnome,Kind::Kde,Kind::Login]}
-    #[cfg(windows)]{if win::portable(){&[Kind::Launcher,Kind::SendTo,Kind::Login,Kind::NativeShare,Kind::NotificationActivation]}else{&[Kind::Login,Kind::NativeShare]}}
+    #[cfg(windows)]{if win::portable(){&[Kind::Launcher,Kind::SendTo,Kind::Classic,Kind::Login,Kind::NativeShare,Kind::NotificationActivation]}else{&[Kind::Login,Kind::NativeShare]}}
     #[cfg(target_os="macos")]{&[Kind::Login,Kind::NativeShare]}
     #[cfg(not(any(target_os="linux",target_os="freebsd",target_os="macos",windows)))]{&[]}
 }
@@ -42,7 +42,7 @@ pub fn platform_note()->&'static str{
         "Choose the integration for your file manager; availability depends on your desktop session."
     }
     #[cfg(windows)]{
-        if win::portable(){"Portable Windows: manage per-user shortcuts. The Start-menu launcher also enables native notification identity. Install MSIX for the modern Windows 11 menu."}
+        if win::portable(){"Use Show more options for one item or Send To for multiple items. Install MSIX for the Windows 11 primary menu."}
         else{"Packaged Windows: primary context-menu registration is managed by MSIX. Startup uses Windows StartupTask and respects system policy."}
     }
     #[cfg(target_os="macos")]{"Finder registration is supplied by ShareCraft.app. Login Items requires a code-signed app on macOS 13 or later. The signed distribution can provide a native Share Extension; availability depends on installation and system settings."}

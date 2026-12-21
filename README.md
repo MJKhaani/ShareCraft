@@ -124,10 +124,12 @@ The main branch calls the reusable five-target GUI build and packaging workflow 
 ShareCraft's license has not yet been finalized. The extracted LANDrop application and its assets are not redistributed. LANDrop is a separate product.
 
 ### File-manager integration
-Use **Settings → System integration** to register or remove per-user Windows portable Explorer Send To, application launcher and login shortcuts, or Linux/BSD XDG launcher, KDE service menu, GNOME Files Scripts and login entries. Registration is implemented in Rust; no end-user Python or PowerShell dependency. See [desktop guide](docs/DESKTOP.md) for controls and optional native headless commands. Selected files are staged for review, never automatically sent. The native Windows 11 primary context-menu handler and MSIX build are implemented as an unsigned preview; signing and real Explorer acceptance remain required. Legacy Send To remains available.
+Windows portable builds offer **Show more options → Send with ShareCraft** for one file or folder and **Send To** for multiple selections. Enable either in Settings → System. For the Windows 11 primary menu, install the signed x64 MSIX. Its installer also accepts `-LegacySendTo`. All routes stage selections for review.
+
+On Linux and FreeBSD, Settings manages the launcher, KDE service menu, GNOME Files Scripts and login entry. See the [desktop guide](docs/DESKTOP.md#file-explorer-on-windows-11).
 
 ### Background operation
-**Settings → System → Keep running on close** hides the unlocked app on Windows and macOS. Linux and FreeBSD minimize the window. The tray can pause the outgoing queue or LAN receiver, show pending requests, open History and Diagnostics, or quit. If the tray is unavailable, closing exits normally.
+**Settings → System → Keep running on close** hides the unlocked app on Windows and macOS. Linux and FreeBSD minimize the window. The tray can pause the outgoing queue or LAN receiver, show pending requests, open History, System settings and Diagnostics, or quit. Quitting from the tray asks before discarding pending work. If the tray is unavailable, closing exits normally.
 
 ### Diagnostics
 
