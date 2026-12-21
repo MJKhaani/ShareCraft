@@ -1,6 +1,6 @@
 //! Native GPUI 0.2.2 text input for nonsecret message fields.
 use super::{Desktop,Page};
-use crate::text_edit::{Editor,ime_bridge::{Composition,adjusted_read_range,byte_range,utf16_range}};
+use crate::text_edit::{Editor,closest_on_row,ime_bridge::{Composition,adjusted_read_range,byte_range,utf16_range}};
 use gpui::{Bounds,Context,EntityInputHandler,HighlightStyle,Pixels,Point,StyledText,TextLayout,UTF16Selection,UnderlineStyle,Window,px,rgb,size};
 use std::{cell::RefCell,ops::Range,rc::Rc};
 // Layout is captured during paint, after GPUI has shaped and wrapped the text.
@@ -12,6 +12,22 @@ pub(super) struct Geometry{
     pub field:Bounds<Pixels>,
 }
 impl Geometry{
+    fn vertical_target(&self,cursor:usize,preferred:Option<f32>,down:bool)->Option<(usize,f32)>{
+        let start=self.layout.position_for_index(cursor)?;
+        let height=self.layout.line_height().to_f64() as f32;
+        if height<=0.||!height.is_finite(){return None;}
+        let origin_x=self.layout.bounds().origin.x.to_f64() as f32;
+        let column=preferred.unwrap_or(start.x.to_f64() as f32-origin_x);
+        let x=origin_x+column;
+        let y=start.y.to_f64() as f32+if down{height}else{-height};
+        // Query the middle of the adjacent visual row, not its boundary.
+        let hit=pointer_index(&self.layout,&self.text,Point{x:px(x),y:px(y+height/2.)});
+        let next=closest_on_row(&self.text,hit,x,y,height/2.,|i|{
+            let p=self.layout.position_for_index(i)?;
+            Some((p.x.to_f64() as f32,p.y.to_f64() as f32))
+        }).unwrap_or(cursor);
+        Some((next,column))
+    }
     fn range_bounds(&self,range:Range<usize>)->Option<Bounds<Pixels>>{
         let start=self.layout.position_for_index(range.start)?;
         let end=self.layout.position_for_index(range.end)?;
@@ -70,6 +86,16 @@ impl Desktop{
         #[cfg(feature="remote-connectivity")]
         if which==11{return (&mut self.ime,&mut self.remote_text);}
         (&mut self.ime,&mut self.draft)
+    }
+    pub(super) fn message_vertical(&mut self,which:u8,down:bool,extend:bool){
+        // The layout may be from an earlier frame after a native text edit.
+        // Never apply stale hit-test indices to the current document.
+        let geometry=self.ime.geometry.borrow().as_ref()
+            .filter(|g|g.owner==which&&g.text==self.input_editor(which).text()).cloned();
+        let editor=self.input_parts(which).1;
+        if !editor.visual_vertical(extend,|cursor,preferred|{
+            geometry.as_ref()?.vertical_target(cursor,preferred,down)
+        }){editor.vertical(down,extend);}
     }
     pub(super) fn input_snapshot(&self,which:u8)->(String,Option<Range<usize>>,Range<usize>,bool){
         let e=self.input_editor(which);

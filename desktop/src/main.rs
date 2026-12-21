@@ -652,8 +652,13 @@ impl Desktop{
                     this.ime.drag_owner=None;
                     if !this.ime.active(which)&&this.input_editor(which).text()==click_text{
                         let index=native_input::pointer_index(&click_layout,&click_text,event.position);
-                        this.input_parts(which).1.pointer_select(index,event.modifiers.shift);
-                        this.ime.drag_owner=Some(which);
+                        let editor=this.input_parts(which).1;
+                        if !event.modifiers.shift&&event.click_count>=3{editor.select_line_at(index);}
+                        else if !event.modifiers.shift&&event.click_count==2{editor.select_word_at(index);}
+                        else{
+                            editor.pointer_select(index,event.modifiers.shift);
+                            this.ime.drag_owner=Some(which);
+                        }
                     }
                     cx.notify();
                 }))
@@ -678,8 +683,13 @@ impl Desktop{
                 if multiline&&this.ime.active(which){if event.keystroke.key=="escape"{this.ime.cancel();cx.stop_propagation();cx.notify();}return;}
                 #[cfg(feature="remote-connectivity")]
                 if matches!(which,12|13)&&!this.turn_idle(){return;}
-                let target=match which{0=>&mut this.draft,1=>&mut this.name_draft,2=>&mut this.listen_draft,3=>&mut this.direct_draft,5..=9=>&mut this.remote_fields[usize::from(which-5)],#[cfg(feature="remote-connectivity")]10=>&mut this.remote_peer,#[cfg(feature="remote-connectivity")]11=>&mut this.remote_text,#[cfg(feature="remote-connectivity")]12=>&mut this.turn_url,#[cfg(feature="remote-connectivity")]13=>&mut this.turn_user,_=>&mut this.label_draft};
                 let k=&event.keystroke;
+                if multiline&&matches!(k.key.as_str(),"up"|"down")
+                    &&!k.modifiers.control&&!k.modifiers.platform&&!k.modifiers.alt&&!k.modifiers.function{
+                    this.message_vertical(which,k.key=="down",k.modifiers.shift);
+                    cx.stop_propagation();cx.notify();return;
+                }
+                let target=match which{0=>&mut this.draft,1=>&mut this.name_draft,2=>&mut this.listen_draft,3=>&mut this.direct_draft,5..=9=>&mut this.remote_fields[usize::from(which-5)],#[cfg(feature="remote-connectivity")]10=>&mut this.remote_peer,#[cfg(feature="remote-connectivity")]11=>&mut this.remote_text,#[cfg(feature="remote-connectivity")]12=>&mut this.turn_url,#[cfg(feature="remote-connectivity")]13=>&mut this.turn_user,_=>&mut this.label_draft};
                 let shortcut=(k.modifiers.control||k.modifiers.platform)&&!k.modifiers.alt;
                 let shift=k.modifiers.shift;
                 let mut result=Ok(());

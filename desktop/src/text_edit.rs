@@ -7,13 +7,30 @@ pub(crate) mod ime_bridge;
 #[derive(Clone,Default)]
 struct Snapshot{value:String,anchor:usize,cursor:usize}
 #[derive(Default)]
-pub struct Editor{current:Snapshot,undo:VecDeque<Snapshot>,redo:VecDeque<Snapshot>,preferred_column:Option<usize>}
+pub struct Editor{current:Snapshot,undo:VecDeque<Snapshot>,redo:VecDeque<Snapshot>,preferred_column:Option<usize>,preferred_visual_x:Option<f32>}
 fn floor_boundary(s:&str,at:usize)->usize{
     if at>=s.len(){return s.len();}
     s.grapheme_indices(true).map(|(i,_)|i).take_while(|i|*i<=at).last().unwrap_or(0)
 }
 fn ceil_boundary(s:&str,at:usize)->usize{
     s.grapheme_indices(true).map(|(i,_)|i).find(|i|*i>=at).unwrap_or(s.len())
+}
+// Only inspect nearby grapheme boundaries: the shaping hit-test already
+// identifies the glyph/edge. Avoid measuring every grapheme in a 64 KiB draft.
+pub(crate) fn closest_on_row(text:&str,hit:usize,x:f32,y:f32,tolerance:f32,mut position:impl FnMut(usize)->Option<(f32,f32)>)->Option<usize>{
+    let hit=hit.min(text.len());
+    let mut before=[None,None];let mut after=[None,None];
+    let mut n=0;
+    for i in text.grapheme_indices(true).map(|(i,_)|i).chain(std::iter::once(text.len())){
+        if i<=hit{before[0]=before[1];before[1]=Some(i);}
+        else{after[n]=Some(i);n+=1;if n==after.len(){break;}}
+    }
+    before.into_iter().chain(after).flatten()
+        .filter_map(|i|{let (px,py)=position(i)?;
+            if (py-y).abs()>=tolerance{return None;}
+            Some((i,(px-x).abs()))
+        })
+        .min_by(|a,b|a.1.total_cmp(&b.1)).map(|(i,_)|i)
 }
 fn push_bounded(history:&mut VecDeque<Snapshot>,snapshot:Snapshot){
     if history.len()>=HISTORY_LIMIT{history.pop_front();}
@@ -29,22 +46,22 @@ impl Editor{
     pub(crate) fn selection(&self)->Range<usize>{self.current.anchor.min(self.current.cursor)..self.current.anchor.max(self.current.cursor)}
     pub(crate) fn reversed(&self)->bool{self.current.cursor<self.current.anchor}
     pub fn selected(&self)->&str{&self.text()[self.selection()]}
-    pub fn select_all(&mut self){self.preferred_column=None;self.current.anchor=0;self.current.cursor=self.len();}
-    fn checkpoint(&mut self){self.preferred_column=None;push_bounded(&mut self.undo,self.current.clone());self.redo.clear();}
+    pub fn select_all(&mut self){self.preferred_column=None;self.preferred_visual_x=None;self.current.anchor=0;self.current.cursor=self.len();}
+    fn checkpoint(&mut self){self.preferred_column=None;self.preferred_visual_x=None;push_bounded(&mut self.undo,self.current.clone());self.redo.clear();}
     pub fn undo(&mut self){
-        self.preferred_column=None;
+        self.preferred_column=None;self.preferred_visual_x=None;
         if let Some(previous)=self.undo.pop_back(){
             let old=std::mem::replace(&mut self.current,previous);push_bounded(&mut self.redo,old);
         }
     }
     pub fn redo(&mut self){
-        self.preferred_column=None;
+        self.preferred_column=None;self.preferred_visual_x=None;
         if let Some(next)=self.redo.pop_back(){
             let old=std::mem::replace(&mut self.current,next);push_bounded(&mut self.undo,old);
         }
     }
     fn move_to(&mut self,target:usize,extend:bool){
-        self.preferred_column=None;
+        self.preferred_column=None;self.preferred_visual_x=None;
         self.current.cursor=floor_boundary(self.text(),target);
         if !extend{self.current.anchor=self.current.cursor;}
     }
@@ -52,6 +69,30 @@ impl Editor{
     // same safe boundaries as keyboard movement, without adding undo entries.
     pub(crate) fn pointer_select(&mut self,target:usize,extend:bool){
         self.move_to(target,extend);
+    }
+    pub(crate) fn select_word_at(&mut self,target:usize){
+        let text=self.text();
+        if text.is_empty()||(target>=text.len()&&text.ends_with('\n')){self.move_to(text.len(),false);return;}
+        let at=floor_boundary(text,target.min(text.len()-1));
+        let range=text.unicode_word_indices().find(|(start,word)|*start<=at&&at<*start+word.len())
+            .map(|(start,word)|floor_boundary(text,start)..ceil_boundary(text,start+word.len()))
+            .unwrap_or_else(||at..ceil_boundary(text,at+1));
+        self.move_to(range.start,false);self.move_to(range.end,true);
+    }
+    pub(crate) fn select_line_at(&mut self,target:usize){
+        let text=self.text();let at=floor_boundary(text,target);
+        let start=text[..at].rfind('\n').map(|i|i+1).unwrap_or(0);
+        let end=text[at..].find('\n').map(|i|at+i+1).unwrap_or(text.len());
+        self.move_to(start,false);self.move_to(end,true);
+    }
+    // The native layout supplies a candidate and a relative pixel column.
+    // No geometry is a distinct outcome from a valid edge-of-document no-op.
+    pub(crate) fn visual_vertical(&mut self,extend:bool,navigate:impl FnOnce(usize,Option<f32>)->Option<(usize,f32)>)->bool{
+        let Some((next,x))=navigate(self.current.cursor,self.preferred_visual_x)else{self.preferred_visual_x=None;return false;};
+        let next=floor_boundary(self.text(),next);
+        if next!=self.current.cursor{self.move_to(next,extend);}
+        self.preferred_column=None;self.preferred_visual_x=Some(x);
+        true
     }
     fn collapse_after_edit(&mut self,at:usize){
         // An edit can join neighboring clusters, so snap to a valid boundary.
@@ -246,6 +287,36 @@ mod tests{
         e.vertical(true,false);assert_eq!(&e.text()[e.current.cursor..],"5");
         e.vertical(false,false);e.left(false);e.vertical(false,false);
         assert_eq!(e.current.cursor,0);
+    }
+    #[test]fn visual_navigation_preserves_pixel_column_and_selection(){
+        let mut e=Editor::new("abc\nx\nabc".into());
+        e.pointer_select(2,false);
+        assert!(e.visual_vertical(true,|cursor,x|{assert_eq!((cursor,x),(2,None));Some((5,20.))}));
+        assert_eq!(e.selected(),"c\nx");
+        assert!(e.visual_vertical(true,|cursor,x|{assert_eq!((cursor,x),(5,Some(20.)));Some((8,20.))}));
+        assert_eq!(e.selected(),"c\nx\nab");
+        assert!(e.visual_vertical(false,|cursor,x|Some((cursor,x.unwrap()))));
+        assert_eq!(e.selected(),"c\nx\nab");
+        e.left(false);assert_eq!(e.preferred_visual_x,None);
+        assert!(!e.visual_vertical(false,|_,_|None));
+    }
+    #[test]fn closest_visual_row_rejects_wrap_boundary_and_splits(){
+        let text="a\u{301}bcd";
+        let position=|i|match i{0=>Some((0.,0.)),3=>Some((8.,0.)),4=>Some((0.,16.)),5=>Some((8.,16.)),6=>Some((16.,16.)),_=>panic!("not a grapheme boundary")};
+        assert_eq!(closest_on_row(text,4,25.,0.,8.,position),Some(3));
+        assert_eq!(closest_on_row(text,4,7.,16.,8.,position),Some(5));
+        assert_eq!(closest_on_row(text,1,6.,0.,8.,position),Some(3));
+        assert_eq!(closest_on_row(text,6,0.,32.,8.,position),None);
+    }
+    #[test]fn multi_click_selection_respects_unicode_and_line_breaks(){
+        let mut e=Editor::new("café 👩‍💻\nسلام world\n".into());
+        e.select_word_at(3);assert_eq!(e.selected(),"café");
+        e.select_word_at(8);assert_eq!(e.selected(),"👩‍💻");
+        let at=e.text().find("سلام").unwrap();e.select_word_at(at+1);assert_eq!(e.selected(),"سلام");
+        e.select_line_at(at);assert_eq!(e.selected(),"سلام world\n");
+        e.select_line_at(e.len());assert!(e.selected().is_empty());
+        e.select_word_at(e.len());assert!(e.selected().is_empty());
+        e.undo();assert_eq!(e.text(),"café 👩‍💻\nسلام world\n");
     }
     #[test]fn pointer_selection_is_grapheme_safe_and_does_not_edit(){
         let mut e=Editor::new("a\u{301}👩‍💻z".into());
