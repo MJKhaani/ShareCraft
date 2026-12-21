@@ -1,6 +1,7 @@
 //! All application-owned surfaces derive from the persisted dark_theme choice.
 #[derive(Clone, Copy, Debug)]
 pub struct Colors {
+    pub drop_zone: u32,
     pub online: u32,
     pub scrim: u32,
     pub bg: u32,
@@ -20,6 +21,7 @@ impl Colors {
     pub fn new(midnight: bool) -> Self {
         if midnight {
             Self {
+                drop_zone: 0x152540,
                 online: 0x42df99,
                 scrim: 0x030814b0,
                 bg: 0x0b1120,
@@ -37,6 +39,7 @@ impl Colors {
             }
         } else {
             Self {
+                drop_zone: 0xf0f5ff,
                 online: 0x0ca65a,
                 scrim: 0x16295155,
                 bg: 0xffffff,

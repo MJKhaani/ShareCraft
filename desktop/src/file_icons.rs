@@ -53,12 +53,16 @@ impl Kind {
     }
 }
 
-struct Directory;
-impl Asset for Directory {
+struct LocalInfo;
+impl Asset for LocalInfo {
     type Source = PathBuf;
-    type Output = bool;
-    fn load(path: PathBuf, _: &mut App) -> impl Future<Output = bool> + Send + 'static {
-        async move { path.is_dir() }
+    type Output = Option<(bool, u64)>;
+    fn load(path: PathBuf, _: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
+        async move {
+            std::fs::symlink_metadata(path)
+                .ok()
+                .map(|m| (m.is_dir(), m.len()))
+        }
     }
 }
 // Peer-supplied extensions can be arbitrarily varied over a long session.
@@ -79,9 +83,10 @@ fn touch(kind: &Kind, cx: &mut App) {
 struct Native;
 impl Asset for Native {
     type Source = Kind;
-    type Output = Option<Arc<Image>>;
-    fn load(kind: Kind, _: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
-        async move { kind.lookup().map(Arc::new) }
+    type Output = Option<Arc<gpui::RenderImage>>;
+    fn load(kind: Kind, cx: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
+        let renderer = cx.svg_renderer();
+        async move { kind.lookup()?.to_image_data(renderer).ok() }
     }
 }
 #[derive(IntoElement)]
@@ -92,28 +97,39 @@ pub(super) struct FileIcon {
 }
 impl RenderOnce for FileIcon {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        if let Some(path) = self.local.as_ref() {
-            match window.use_asset::<Directory>(path, cx) {
-                Some(true) => self.kind = Kind::Folder,
-                None => {
-                    return gpui::div()
-                        .size(px(self.side))
-                        .flex_none()
-                        .into_any_element();
-                }
-                _ => {}
-            }
+        // Start native lookup in parallel with metadata. A resident type
+        // illustration covers cold starts, including unmounted local volumes.
+        let info = self
+            .local
+            .as_ref()
+            .map(|p| window.use_asset::<LocalInfo>(p, cx));
+        if matches!(info, Some(Some(Some((true, _))))) {
+            self.kind = Kind::Folder;
         }
         touch(&self.kind, cx);
-        match window.use_asset::<Native>(&self.kind, cx) {
-            Some(Some(icon)) => img(icon).size(px(self.side)).flex_none().into_any_element(),
-            Some(None) => self.kind.fallback().draw(self.side).into_any_element(),
-            None => gpui::div()
-                .size(px(self.side))
-                .flex_none()
-                .into_any_element(),
-        }
+        let image = window
+            .use_asset::<Native>(&self.kind, cx)
+            .flatten()
+            .unwrap_or_else(|| self.kind.fallback().instant(cx));
+        img(image).size(px(self.side)).flex_none()
     }
+}
+pub(super) fn warm(window: &mut Window, cx: &mut App) {
+    let _ = window.use_asset::<Native>(&Kind::Folder, cx);
+    for ext in ["pdf", "png", "jpg", "txt", "zip", "docx"] {
+        let _ = window.use_asset::<Native>(&Kind::File(ext.into()), cx);
+    }
+}
+pub(super) fn description(path: &Path, window: &mut Window, cx: &mut App) -> String {
+    match window.use_asset::<LocalInfo>(&path.to_owned(), cx) {
+        Some(Some((true, _))) => "Folder".into(),
+        Some(Some((false, n))) => crate::rates::bytes(n),
+        Some(None) => "Unavailable".into(),
+        None => "Checking size…".into(),
+    }
+}
+pub(super) fn invalidate(path: &Path, cx: &mut App) {
+    cx.remove_asset::<LocalInfo>(&path.to_owned());
 }
 pub(super) fn local(path: &Path, side: f32) -> FileIcon {
     FileIcon {

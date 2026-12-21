@@ -5,18 +5,46 @@ use gpui::{
 };
 use std::sync::{Arc, LazyLock};
 
+// Native-sized rasters avoid sampling the 1254px packaging image in a
+// 32px box. Decode each scale once and keep the transparent edges.
+#[derive(IntoElement)]
+struct Brand;
+impl gpui::RenderOnce for Brand {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        macro_rules! raster {
+            ($file:literal) => {{
+                static LOGO: LazyLock<Arc<gpui::Image>> = LazyLock::new(|| {
+                    Arc::new(gpui::Image::from_bytes(
+                        gpui::ImageFormat::Png,
+                        include_bytes!(concat!("../../resources/brand/", $file)).to_vec(),
+                    ))
+                });
+                Arc::clone(&LOGO)
+            }};
+        }
+        let scale = window.scale_factor();
+        let logo = if scale <= 1. {
+            raster!("logo-32.png")
+        } else if scale <= 2. {
+            raster!("logo-64.png")
+        } else {
+            raster!("logo-96.png")
+        };
+
+        gpui::img(logo).size(px(32.)).flex_none().rounded(px(8.))
+    }
+}
 pub fn logo() -> impl IntoElement {
-    static LOGO: LazyLock<Arc<gpui::Image>> = LazyLock::new(|| {
-        Arc::new(gpui::Image::from_bytes(
-            gpui::ImageFormat::Png,
-            include_bytes!("../../resources/logo.png").to_vec(),
-        ))
-    });
-    gpui::img(Arc::clone(&LOGO)).size(px(30.)).flex_none()
+    Brand
 }
 
 #[derive(Clone, Copy)]
 pub enum Icon {
+    Sliders,
+    Down,
+    Up,
+    More,
+
     Person,
     Camera,
     Plus,
@@ -60,6 +88,12 @@ pub enum Icon {
 impl Icon {
     fn path(self) -> &'static str {
         match self {
+            Self::Sliders => {
+                "M3 7H8M12 7H21M3 17H14M18 17H21M12 7A2 2 0 1 1 8 7A2 2 0 1 1 12 7M18 17A2 2 0 1 1 14 17A2 2 0 1 1 18 17"
+            }
+            Self::Down => "M5 9L12 16L19 9",
+            Self::Up => "M5 15L12 8L19 15",
+            Self::More => "M5 12H5.2M12 12H12.2M19 12H19.2",
             Self::Person => "M16 7A4 4 0 1 1 8 7A4 4 0 1 1 16 7ZM4 21V19Q4 14 12 14T20 19V21",
             Self::Camera => {
                 "M3 6H7L9 3H15L17 6H21Q22 6 22 8V18Q22 20 20 20H4Q2 20 2 18V8Q2 6 3 6ZM16 13A4 4 0 1 1 8 13A4 4 0 1 1 16 13Z"
@@ -127,6 +161,10 @@ impl Icon {
     }
     fn name(self) -> &'static str {
         match self {
+            Self::Sliders => "sliders.svg",
+            Self::Down => "down.svg",
+            Self::Up => "up.svg",
+            Self::More => "more.svg",
             Self::Person => "person.svg",
             Self::Camera => "camera.svg",
             Self::Plus => "plus.svg",
@@ -171,7 +209,11 @@ impl Icon {
 
 // GPUI caches the monochrome mask at the requested pixel size. Tint is applied at paint.
 pub struct Icons;
-const ICONS: [Icon; 38] = [
+const ICONS: [Icon; 42] = [
+    Icon::Sliders,
+    Icon::Down,
+    Icon::Up,
+    Icon::More,
     Icon::Person,
     Icon::Camera,
     Icon::Plus,
@@ -273,8 +315,41 @@ fn action_icon(id: &str) -> Option<Icon> {
         _ => return None,
     })
 }
-fn glyph(icon: Icon) -> impl IntoElement {
-    gpui::svg().path(icon.name()).size(px(16.)).flex_none()
+pub fn icon_button(
+    id: impl Into<SharedString>,
+    icon: Icon,
+    c: Colors,
+    outlined: bool,
+    click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id.into())
+        .flex_none()
+        .size(px(36.))
+        .flex()
+        .justify_center()
+        .items_center()
+        .rounded_md()
+        .when(outlined, |row| row.border_1().border_color(rgb(c.border)))
+        .cursor_pointer()
+        .hover(move |row| row.bg(rgb(c.raised)))
+        .child(icon.draw(c.text, 18.))
+        .on_click(click)
+}
+pub fn link(
+    id: &'static str,
+    label: &'static str,
+    c: Colors,
+    click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .cursor_pointer()
+        .text_sm()
+        .text_color(rgb(c.focus))
+        .underline()
+        .child(label)
+        .on_click(click)
 }
 pub fn section(icon: Icon, label: &'static str, c: Colors) -> Div {
     div()
@@ -295,6 +370,10 @@ pub fn button(
     div().flex().items_center().child(
         div()
             .id(id.clone())
+            .when(
+                id.as_ref() == "setup-next" || id.as_ref() == "setup-start",
+                |d| d.min_w(px(158.)),
+            )
             .debug_selector(|| format!("btn-{id}"))
             .flex()
             .items_center()
@@ -311,17 +390,17 @@ pub fn button(
             .font_weight(gpui::FontWeight::MEDIUM)
             .hover(move |d| {
                 d.border_color(rgb(c.focus))
-                    .bg(rgb(if primary { c.focus } else { c.raised }))
-                    .text_color(rgb(if primary { c.panel } else { c.text }))
+                    .bg(rgb(if primary { c.accent } else { c.raised }))
+                    .text_color(rgb(if primary { c.on_accent } else { c.text }))
             })
             .gap_2()
             .when_some(
                 action_icon(&id).filter(|_| id.as_ref() != "setup-next"),
-                |row, icon| row.child(glyph(icon)),
+                |row, icon| row.child(icon.draw(if primary { c.on_accent } else { c.text }, 16.)),
             )
             .child(label.into())
             .when(id.as_ref() == "setup-next", |row| {
-                row.child(glyph(Icon::Next))
+                row.child(Icon::Next.draw(c.on_accent, 16.))
             })
             .on_click(click),
     )
@@ -342,7 +421,7 @@ pub fn segment(
         .justify_center()
         .items_center()
         .gap_2()
-        .py_2()
+        .py(px(5.))
         .px_3()
         .cursor_pointer()
         .rounded_md()
@@ -404,7 +483,9 @@ pub fn tab(
         .flex()
         .items_center()
         .gap_2()
-        .when_some(action_icon(&id), |row, icon| row.child(glyph(icon)))
+        .when_some(action_icon(&id), |row, icon| {
+            row.child(icon.draw(if active { c.focus } else { c.text }, 16.))
+        })
         .px_3()
         .py_2()
         .cursor_pointer()
@@ -635,6 +716,23 @@ pub fn profile_error(listen: bool, text: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn scaled_brand_assets_keep_alpha() {
+        for (side, png) in [
+            (32, &include_bytes!("../../resources/brand/logo-32.png")[..]),
+            (64, &include_bytes!("../../resources/brand/logo-64.png")[..]),
+            (96, &include_bytes!("../../resources/brand/logo-96.png")[..]),
+        ] {
+            let logo = image::load_from_memory(png).unwrap().into_rgba8();
+            assert_eq!(logo.dimensions(), (side, side));
+            assert_eq!(logo.get_pixel(side / 2, side / 2)[3], 255);
+            for x in [0, side - 1] {
+                for y in [0, side - 1] {
+                    assert_eq!(logo.get_pixel(x, y)[3], 0);
+                }
+            }
+        }
+    }
     #[test]
     fn logo_corners_are_transparent() {
         let img = image::load_from_memory(include_bytes!("../../resources/logo.png"))

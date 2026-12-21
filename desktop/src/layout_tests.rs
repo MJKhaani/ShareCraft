@@ -50,7 +50,7 @@ fn desktop_bounds() {
             cx,
         )
     });
-    cx.simulate_resize(size(px(768.), px(600.)));
+    cx.simulate_resize(size(px(768.), px(530.)));
     cx.run_until_parked();
     for step in [
         SetupStep::Profile,
@@ -73,7 +73,7 @@ fn desktop_bounds() {
             .unwrap();
         eprintln!("{}: {frame:?}, {action:?}", step.label());
         assert!(action.right() <= px(768.) && action.origin.x > px(480.));
-        assert!(action.bottom() <= px(600.));
+        assert!(action.bottom() <= px(530.));
     }
     let mut s = Settings::default();
     s.listen = std::net::TcpListener::bind("127.0.0.1:0")
@@ -165,6 +165,21 @@ fn desktop_bounds() {
     eprintln!("list {list:?} composer {compose:?} footer {footer:?}");
     assert_eq!(list.origin.y, compose.origin.y);
     assert!(list.right() < compose.origin.x && compose.right() <= px(1060.));
+    let first = dir.join("sample.pdf");
+    let second = dir.join("cover.png");
+    std::fs::write(&first, b"test").unwrap();
+    std::fs::write(&second, b"test").unwrap();
+    desktop.update(cx, |d, cx| {
+        d.select_peer_key("peer-0".into());
+        assert!(d.stage_files(vec![first, second]));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let send = cx.debug_bounds("btn-send-staged").unwrap();
+    assert!(
+        send.bottom() <= px(720.) && send.right() <= px(1060.),
+        "{send:?}"
+    );
     for page in [Page::History, Page::Transfers, Page::Settings] {
         desktop.update(cx, |d, cx| {
             d.page = page;

@@ -1,4 +1,4 @@
-//! Explicit one-time import. Only the decoded 96px thumbnail is saved.
+//! Read the current account picture. Only explicit imports persist a thumbnail.
 #[cfg(target_os = "macos")]
 use super::photo::decode;
 use super::photo::thumbnail;
@@ -39,7 +39,7 @@ pub fn load() -> io::Result<Vec<u8>> {
     }
     let out = read("Picture")?;
     let text = String::from_utf8_lossy(&out.stdout);
-    let path = PathBuf::from(text.strip_prefix("Picture:").ok_or_else(missing)?.trim());
+    let path = PathBuf::from(attribute(&text, "Picture:").ok_or_else(missing)?.trim());
     if !out.status.success() || !path.is_absolute() {
         return Err(missing());
     }
@@ -69,8 +69,26 @@ pub fn load() -> io::Result<Vec<u8>> {
 }
 
 #[cfg(any(target_os = "macos", test))]
+fn attribute<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    let text = text.trim_start();
+    text.strip_prefix("dsAttrTypeStandard:")
+        .unwrap_or(text)
+        .strip_prefix(key)
+}
+#[test]
+fn directory_service_attribute_names() {
+    assert_eq!(
+        jpeg_photo(b" dsAttrTypeStandard:JPEGPhoto: ff d8"),
+        Some(vec![255, 216])
+    );
+    assert_eq!(
+        attribute("dsAttrTypeStandard:Picture: /a.png", "Picture:"),
+        Some(" /a.png")
+    );
+}
+#[cfg(any(target_os = "macos", test))]
 fn jpeg_photo(data: &[u8]) -> Option<Vec<u8>> {
-    let data = std::str::from_utf8(data).ok()?.strip_prefix("JPEGPhoto:")?;
+    let data = attribute(std::str::from_utf8(data).ok()?, "JPEGPhoto:")?;
     let mut result = Vec::new();
     let mut high = None;
     for c in data.chars().filter(|c| !c.is_ascii_whitespace()) {

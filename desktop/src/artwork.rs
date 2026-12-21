@@ -63,6 +63,22 @@ impl Art {
             Self::Document => png!("document"),
         }
     }
+    pub fn instant(self, cx: &gpui::App) -> Arc<gpui::RenderImage> {
+        // The fallback set is finite and each illustration is decoded at most once.
+        static CACHE: LazyLock<
+            std::sync::Mutex<std::collections::HashMap<u64, Arc<gpui::RenderImage>>>,
+        > = LazyLock::new(Default::default);
+        let image = self.image();
+        let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        cache
+            .entry(image.id())
+            .or_insert_with(|| {
+                image
+                    .to_image_data(cx.svg_renderer())
+                    .expect("tested embedded artwork")
+            })
+            .clone()
+    }
     pub fn draw(self, side: f32) -> impl IntoElement {
         img(self.image()).size(px(side)).flex_none()
     }
@@ -87,6 +103,53 @@ impl Art {
             "nas" | "server" => Self::Server,
             _ => Self::Laptop,
         }
+    }
+    pub fn hardware(kind: &str) -> impl IntoElement {
+        let badge = Self::device(kind);
+        let hardware = match badge {
+            Self::Macos => Self::Mac,
+            Self::Windows => Self::Tower,
+            Self::Freebsd => Self::Server,
+            Self::Ios | Self::Android => Self::Phone,
+            Self::Arch | Self::Opensuse | Self::Debian | Self::Ubuntu => Self::Laptop,
+            _ => badge,
+        };
+        gpui::div()
+            .relative()
+            .size(px(68.))
+            .flex_none()
+            .child(hardware.draw(68.))
+            .when(hardware != badge, |row| {
+                row.child(
+                    gpui::div()
+                        .absolute()
+                        .bottom_0()
+                        .right_0()
+                        .child(badge.draw(23.)),
+                )
+            })
+    }
+    pub fn platform_label(kind: &str) -> String {
+        match Self::device(kind) {
+            Self::Macos => "macOS",
+            Self::Windows => "Windows",
+            Self::Freebsd => "FreeBSD",
+            Self::Ios => "iOS",
+            Self::Android => "Android",
+            Self::Arch => "Arch Linux",
+            Self::Opensuse => "openSUSE",
+            Self::Debian => "Debian",
+            Self::Ubuntu => "Ubuntu",
+            _ if kind.eq_ignore_ascii_case("linux") => "Linux",
+            _ => {
+                return kind
+                    .chars()
+                    .filter(|ch| !ch.is_control())
+                    .take(30)
+                    .collect();
+            }
+        }
+        .into()
     }
     pub fn file(name: &str) -> Self {
         let ext = std::path::Path::new(name)

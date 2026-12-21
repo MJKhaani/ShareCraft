@@ -52,12 +52,74 @@ pub(super) fn decode(bytes: Vec<u8>) -> io::Result<Vec<u8>> {
         .into_raw())
 }
 pub(super) fn preview(settings: &Settings) -> Option<Arc<gpui::RenderImage>> {
-    let mut rgba = settings.avatar_pixels()?;
-    for px in rgba.chunks_exact_mut(4) {
+    render(settings.avatar_pixels()?)
+}
+fn render(mut rgba: Vec<u8>) -> Option<Arc<gpui::RenderImage>> {
+    // Apply the circular mask before GPU scaling on every backend.
+    for (i, px) in rgba.chunks_exact_mut(4).enumerate() {
+        let radius = ((i % 96) as f32 - 47.5).hypot((i / 96) as f32 - 47.5);
+        px[3] = (px[3] as f32 * (48.5 - radius).clamp(0., 1.)).round() as u8;
         px.swap(0, 2);
     }
     let frame = image::Frame::new(image::RgbaImage::from_raw(96, 96, rgba)?);
     Some(Arc::new(gpui::RenderImage::new(vec![frame])))
+}
+// Shared across setup, sidebar and Settings. No OS photo is written to
+// settings or sent to peers merely because the avatar becomes visible.
+struct Account;
+impl gpui::Asset for Account {
+    type Source = ();
+    type Output = Option<Arc<gpui::RenderImage>>;
+    fn load(_: (), _: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
+        async { render(account_photo::load().ok()?) }
+    }
+}
+#[derive(IntoElement)]
+struct Avatar {
+    photo: Option<Arc<gpui::RenderImage>>,
+    auto: bool,
+    side: f32,
+    fallback: Div,
+}
+impl gpui::RenderOnce for Avatar {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let photo = self.photo.or_else(|| {
+            if self.auto {
+                window.use_asset::<Account>(&(), cx).flatten()
+            } else {
+                None
+            }
+        });
+        match photo {
+            Some(image) => div()
+                .debug_selector(|| "picture-avatar".into())
+                .size(px(self.side))
+                .flex_none()
+                .rounded_full()
+                .overflow_hidden()
+                .child(gpui::img(image).rounded_full().size_full()),
+            None => self.fallback,
+        }
+    }
+}
+pub(super) fn avatar(
+    photo: &Option<Arc<gpui::RenderImage>>,
+    s: &Settings,
+    side: f32,
+    fallback: Div,
+) -> Div {
+    div()
+        .flex_none()
+        .size(px(side))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(Avatar {
+            photo: photo.clone(),
+            auto: !s.hide_account_photo,
+            side,
+            fallback,
+        })
 }
 fn pick<V: 'static>(
     account: bool,

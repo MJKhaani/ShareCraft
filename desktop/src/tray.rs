@@ -20,7 +20,7 @@ pub struct Tray{
     _icon:TrayIcon,status:MenuItem,open:MenuId,transfers:MenuId,review:MenuItem,devices:MenuItem,pause:MenuItem,resume:MenuItem,quit:MenuId,last:Option<Status>,
 }
 pub fn pixels()->io::Result<Vec<u8>>{
-        let image=image::load_from_memory_with_format(include_bytes!("../../resources/logo.png"),image::ImageFormat::Png)
+        let image=image::load_from_memory_with_format(include_bytes!("../../resources/brand/logo-32.png"),image::ImageFormat::Png)
             .map_err(|_|io::Error::other("tray logo could not be decoded"))?
             .resize_exact(32,32,image::imageops::FilterType::Lanczos3).to_rgba8();
         Ok(image.into_raw())

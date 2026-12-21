@@ -31,15 +31,12 @@ impl Launch {
             .relative()
             .cursor_pointer()
             .flex_none()
-            .child(if let Some(photo) = &self.setup_photo {
-                div()
-                    .size(px(88.))
-                    .rounded_full()
-                    .overflow_hidden()
-                    .child(gpui::img(photo.clone()).size_full())
-            } else {
-                widgets::initials(self.setup_name.text(), s.avatar_style, 88., c)
-            })
+            .child(photo::avatar(
+                &self.setup_photo,
+                s,
+                108.,
+                widgets::initials(self.setup_name.text(), s.avatar_style, 108., c),
+            ))
             .child(
                 div()
                     .absolute()
@@ -51,55 +48,21 @@ impl Launch {
                     .child(Icon::Edit.draw(c.focus, 18.)),
             )
             .on_click(cx.listener(|this, _, _, cx| {
-                this.pick_photo(false, cx);
+                this.avatar_menu = !this.avatar_menu;
                 cx.notify();
             }));
         let avatar = div()
+            .w(px(144.))
+            .flex_none()
             .flex()
-            .flex_col()
             .items_center()
-            .gap_2()
-            .child(avatar)
-            .child(button(
-                "setup-account",
-                "Account photo",
-                c,
-                false,
-                cx.listener(|this, _, _, cx| {
-                    this.pick_photo(true, cx);
-                    cx.notify();
-                }),
-            ))
-            .child(button(
-                "setup-initials",
-                if self.setup_photo.is_some() {
-                    "Use initials"
-                } else {
-                    "Change color"
-                },
-                c,
-                false,
-                cx.listener(|this, _, _, cx| {
-                    if !this.busy()
-                        && !this.picking
-                        && let Some(s) = this.settings.as_mut()
-                    {
-                        s.avatar_style = s.avatar_style % 6 + 1;
-                        let _ = s.set_avatar_pixels(None);
-                        this.setup_photo = None;
-                        this.notice.clear();
-                        cx.notify();
-                    }
-                }),
-            ));
+            .justify_center()
+            .child(avatar);
         let mut body = div()
             .flex()
             .flex_col()
             .gap_4()
-            .child(subtitle(
-                "Nearby devices see your name. Your photo stays on this device.",
-                c,
-            ))
+            .child(subtitle("Choose how you appear to nearby devices.", c))
             .child(
                 div().flex().gap_5().items_center().child(avatar).child(
                     div()
@@ -114,6 +77,55 @@ impl Launch {
                         .child(themes),
                 ),
             )
+            .when(self.avatar_menu, |body| {
+                body.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(button(
+                            "setup-account",
+                            "Account photo",
+                            c,
+                            false,
+                            cx.listener(|this, _, _, cx| {
+                                this.avatar_menu = false;
+                                this.pick_photo(true, cx);
+                                cx.notify();
+                            }),
+                        ))
+                        .child(button(
+                            "avatar-photo",
+                            "Choose photo",
+                            c,
+                            false,
+                            cx.listener(|this, _, _, cx| {
+                                this.avatar_menu = false;
+                                this.pick_photo(false, cx);
+                                cx.notify();
+                            }),
+                        ))
+                        .child(button(
+                            "avatar-cycle",
+                            "Use initials",
+                            c,
+                            false,
+                            cx.listener(|this, _, _, cx| {
+                                if !this.picking
+                                    && let Some(s) = this.settings.as_mut()
+                                {
+                                    s.hide_account_photo = true;
+                                    s.avatar_style = s.avatar_style % 6 + 1;
+                                    let _ = s.set_avatar_pixels(None);
+                                    this.setup_photo = None;
+                                    this.avatar_menu = false;
+                                    this.notice.clear();
+                                    cx.notify();
+                                }
+                            }),
+                        )),
+                )
+            })
             .child(
                 div()
                     .id("setup-advanced")
@@ -125,9 +137,9 @@ impl Launch {
                     .border_1()
                     .border_color(rgb(c.border))
                     .cursor_pointer()
-                    .child(heading(Icon::Settings, "Advanced network settings", c))
+                    .child(heading(Icon::Sliders, "Advanced network settings", c))
                     .child(div().flex_1())
-                    .child(subtitle(if self.advanced { "Hide" } else { "Show" }, c))
+                    .child(if self.advanced { Icon::Up } else { Icon::Down }.draw(c.text, 18.))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.advanced = !this.advanced;
                         cx.notify();
@@ -158,8 +170,7 @@ impl Launch {
                 div()
                     .flex()
                     .justify_center()
-                    .py_1()
-                    .child(Art::Download.draw(174.)),
+                    .child(Art::Download.draw(166.)),
             )
             .child(
                 div()
@@ -410,19 +421,21 @@ impl Launch {
         }
         if self.step == SetupStep::Identity {
             actions = actions
-                .child(button(
-                    "setup-review",
-                    "Review setup",
-                    c,
-                    false,
-                    cx.listener(|this, _, _, cx| {
-                        this.clear_secrets();
-                        this.forget_confirm = false;
-                        this.step = SetupStep::Profile;
-                        this.notice.clear();
-                        cx.notify();
-                    }),
-                ))
+                .when(self.mode == IdentityMode::Existing, |row| {
+                    row.child(button(
+                        "setup-review",
+                        "Review setup",
+                        c,
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.clear_secrets();
+                            this.forget_confirm = false;
+                            this.step = SetupStep::Profile;
+                            this.notice.clear();
+                            cx.notify();
+                        }),
+                    ))
+                })
                 .child(div().flex_1());
             if self.mode != IdentityMode::Unavailable {
                 actions = actions.child(button(
@@ -457,6 +470,9 @@ impl Launch {
 }
 impl Render for Launch {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.last_step.is_none() && self.desktop.is_none() {
+            file_icons::warm(window, cx);
+        }
         if let Some(view) = &self.desktop {
             let auto = std::mem::take(&mut self.checked_keychain);
             if (self.last_step.take().is_some() || auto)
@@ -507,7 +523,7 @@ impl Render for Launch {
         }
         let mut steps = div().flex().items_center().gap_1();
         for i in 1..=4 {
-            steps = steps.child(div().rounded_full().w(px(34.)).h(px(7.)).bg(rgb(
+            steps = steps.child(div().rounded_full().w(px(48.)).h(px(7.)).bg(rgb(
                 if i <= self.step.index() {
                     c.accent
                 } else {
@@ -528,8 +544,8 @@ impl Render for Launch {
             .max_w(px(780.))
             .min_h(window.viewport_size().height)
             .px_6()
-            .py_4()
-            .gap_4()
+            .py_3()
+            .gap_3()
             .flex_none()
             .child(
                 div()
@@ -553,9 +569,8 @@ impl Render for Launch {
                 div()
                     .flex()
                     .flex_col()
-                    .gap_4()
-                    .px_5()
-                    .py_2()
+                    .gap_2()
+                    .px_8()
                     .child(widgets::page_heading(label))
                     .child(content),
             );
