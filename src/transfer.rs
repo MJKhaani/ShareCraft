@@ -138,7 +138,7 @@ impl SendPlan {
         Ok(())
     }
 }
-pub struct Staged { directory: tempfile::TempDir, request: Request }
+pub struct Staged { directory: tempfile::TempDir, _lease:Option<File>, request: Request }
 impl Staged {
     /// Root must be a user-controlled local directory; do not choose a shared writable root.
     pub fn prepare(root: &Path, request: Request) -> io::Result<Self> {
@@ -150,11 +150,27 @@ impl Staged {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(directory.path(),fs::Permissions::from_mode(0o700))?;
         }
+        // Hold an exclusive batch lease before exposing .partial. TempDir
+        // cleanup runs before the lease closes so recovery cannot race it.
+        let mut options=OpenOptions::new();options.read(true).write(true).create_new(true);
+        #[cfg(unix)]{use std::os::unix::fs::OpenOptionsExt;options.mode(0o600);}
+        let lock_path=directory.path().join(".receive.lock");
+        let lease=options.open(&lock_path)?;
+        let lease=match lease.try_lock(){
+            Ok(())=>Some(lease),
+            Err(std::fs::TryLockError::Error(e)) if e.kind()==io::ErrorKind::Unsupported=>{
+                // Preserve transfers on filesystems without a lock primitive,
+                // but never mark those batches as eligible for quarantine.
+                drop(lease);fs::remove_file(&lock_path)?;None
+            }
+            Err(e)=>return Err(lock_error(e)),
+        };
+        let stage=Self{directory,_lease:lease,request};
         // Reserve every path before accepting. Exclusive file creation catches filesystem aliases.
-        let partial = directory.path().join(".partial");
+        let partial = stage.directory.path().join(".partial");
         fs::create_dir(&partial)?;
         let mut created_dirs = HashSet::new();
-        for info in &request.files {
+        for info in &stage.request.files {
             let parts = validate_path(&info.filename)?;
             let mut dest = partial.clone();
             for part in &parts[..parts.len()-1] {
@@ -166,7 +182,7 @@ impl Staged {
             #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
             options.open(dest)?;
         }
-        Ok(Self { directory, request })
+        Ok(stage)
     }
     /// On any error the staging tree is deleted by TempDir. A successful batch keeps
     /// its unique directory; v2 has no final delivery acknowledgement.
@@ -311,7 +327,7 @@ pub fn incomplete_batches(root: &Path) -> io::Result<Vec<PathBuf>> {
 /// a published directory indicates the staging rename happened, not integrity
 /// verification of files currently on disk.
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum BatchStatus { Published, IncompleteOrActive }
+pub enum BatchStatus { Published, IncompleteOrActive, Quarantined }
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct Batch { pub directory:PathBuf, pub status:BatchStatus }
 #[derive(Debug)]
@@ -337,9 +353,10 @@ fn batch_status(root:&Path,directory:&Path)->io::Result<Option<BatchStatus>>{
         return Ok(None);
     }
     if !real_directory(directory)?{return Ok(None);}
-    let files=directory.join("files");let partial=directory.join(".partial");
-    if real_directory(&files)?&&absent(&partial)?{Ok(Some(BatchStatus::Published))}
-    else if real_directory(&partial)?&&absent(&files)?{Ok(Some(BatchStatus::IncompleteOrActive))}
+    let files=directory.join("files");let partial=directory.join(".partial");let quarantine=directory.join(".quarantined");
+    if real_directory(&files)?&&absent(&partial)?&&absent(&quarantine)?{Ok(Some(BatchStatus::Published))}
+    else if real_directory(&partial)?&&absent(&files)?&&absent(&quarantine)?{Ok(Some(BatchStatus::IncompleteOrActive))}
+    else if real_directory(&quarantine)?&&absent(&files)?&&absent(&partial)?{Ok(Some(BatchStatus::Quarantined))}
     else{Ok(None)}
 }
 pub fn batch_inventory(root:&Path)->io::Result<BatchInventory>{
@@ -363,11 +380,51 @@ pub fn batch_inventory(root:&Path)->io::Result<BatchInventory>{
 pub fn checked_batch_directory(root:&Path,directory:&Path,expected:BatchStatus)->io::Result<PathBuf>{
     if !root.is_absolute()||!real_directory(root)?{return Err(invalid("invalid receive root"));}
     if batch_status(root,directory)?!=Some(expected){return Err(invalid("batch is no longer available in the expected state"));}
-    Ok(match expected{BatchStatus::Published=>directory.join("files"),BatchStatus::IncompleteOrActive=>directory.to_path_buf()})
+    Ok(match expected{BatchStatus::Published=>directory.join("files"),BatchStatus::IncompleteOrActive|BatchStatus::Quarantined=>directory.to_path_buf()})
+}
+fn lock_error(error:std::fs::TryLockError)->io::Error{
+    match error{
+        std::fs::TryLockError::WouldBlock=>io::Error::new(io::ErrorKind::WouldBlock,"receive batch is active"),
+        std::fs::TryLockError::Error(e)=>e,
+    }
+}
+/// Move an abandoned, leased partial tree to a private quarantine without
+/// traversing or deleting its contents. Old unleased batches are deliberately
+/// refused: their writer may be an older running ShareCraft process.
+/// The root must be private and user-controlled, as for ordinary receives.
+pub fn quarantine_batch(root:&Path,directory:&Path)->io::Result<PathBuf>{
+    let _=checked_batch_directory(root,directory,BatchStatus::IncompleteOrActive)?;
+    let lock_path=directory.join(".receive.lock");
+    let meta=fs::symlink_metadata(&lock_path)?;
+    if !meta.is_file()||!safe_local(&meta)||meta.len()!=0{return Err(invalid("invalid receive lease"));}
+    let lock=OpenOptions::new().read(true).write(true).open(&lock_path)?;
+    lock.try_lock().map_err(lock_error)?;
+    // Revalidate after locking: another receiver or quarantine operation may
+    // have completed before our lock was acquired.
+    checked_batch_directory(root,directory,BatchStatus::IncompleteOrActive)?;
+    let destination=directory.join(".quarantined");
+    fs::rename(directory.join(".partial"),&destination)?;
+    Ok(destination)
 }
 #[cfg(test)]
 mod inventory_tests{
     use super::*;
+    #[test]fn quarantine_requires_abandoned_lease_and_preserves_bytes(){
+        let tmp=tempfile::tempdir().unwrap();let root=fs::canonicalize(tmp.path()).unwrap();
+        let batch=root.join("ShareCraft-transfer-leased");
+        fs::create_dir_all(batch.join(".partial")).unwrap();
+        fs::write(batch.join(".partial/payload"),b"incomplete bytes").unwrap();
+        assert!(quarantine_batch(&root,&batch).is_err());
+        let lease=OpenOptions::new().read(true).write(true).create_new(true).open(batch.join(".receive.lock")).unwrap();
+        lease.try_lock().unwrap();
+        assert_eq!(quarantine_batch(&root,&batch).unwrap_err().kind(),io::ErrorKind::WouldBlock);
+        drop(lease);
+        let out=quarantine_batch(&root,&batch).unwrap();
+        assert_eq!(fs::read(out.join("payload")).unwrap(),b"incomplete bytes");
+        assert!(!batch.join(".partial").exists());assert!(!batch.join("files").exists());
+        assert_eq!(batch_inventory(&root).unwrap().batches[0].status,BatchStatus::Quarantined);
+        assert!(quarantine_batch(&root,&batch).is_err());
+    }
     #[test]fn inventory_distinguishes_published_and_partial(){
         let tmp=tempfile::tempdir().unwrap();let root=fs::canonicalize(tmp.path()).unwrap();
         let done=root.join("ShareCraft-transfer-done");let pending=root.join("ShareCraft-transfer-pending");

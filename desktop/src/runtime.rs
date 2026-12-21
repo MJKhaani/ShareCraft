@@ -13,6 +13,7 @@ pub struct Runtime {
     pub listen:SocketAddr,
     pub discovery_status:String,
     pub persistent_identity:bool,
+    pub unlock_credential_slot:Option<String>,
     pub key:Arc<SigningKey>,
     stop:Arc<AtomicBool>,
     listener:Option<thread::JoinHandle<()>>,
@@ -37,7 +38,7 @@ impl Runtime {
         if let Some(h)=history.clone(){manager=manager.with_history(h);}
         let (listen,responder,discovery_status,stop,worker)=start_receiver(settings.listen,&key,&settings.device_name,settings.discoverable,&manager,&root)?;
         let receiver_name=settings.device_name.clone();let receiver_discoverable=settings.discoverable;
-        Ok(Self{manager,settings,settings_path,root,history,listen,discovery_status,persistent_identity,key:Arc::new(key),stop,listener:Some(worker),_responder:responder,receiver_name,receiver_discoverable})
+        Ok(Self{manager,settings,settings_path,root,history,listen,discovery_status,persistent_identity,unlock_credential_slot:None,key:Arc::new(key),stop,listener:Some(worker),_responder:responder,receiver_name,receiver_discoverable})
     }
     pub fn receiver_running(&self)->bool{!self.stop.load(Ordering::Acquire)}
     /// Stop new LAN admissions and discovery; existing jobs retain their manager.

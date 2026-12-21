@@ -117,7 +117,7 @@ Completed batches are published in a unique `files` subdirectory; `.partial` mea
 
 ## Build and release
 
-The main branch calls the reusable five-target GUI build and packaging workflow from seven-target core CI. Tags require all twelve target jobs and publish seven CLI binaries, five portable GUI archives and SHA256SUMS as a prerelease. Native app bundles/portable archives are implemented; signed installers and runtime validation are pending. No release tag has been created by this milestone.
+The main branch calls the reusable five-target GUI build and packaging workflow from seven-target core CI. Tags require the twelve CLI/GUI target jobs and a Fedora-native RPM job, publishing seven CLI binaries, five portable GUI archives, two macOS DMGs, one Debian package and one Fedora RPM plus SHA256SUMS as a prerelease. Native packages are preview builds; signed installers and runtime validation are pending. No release tag has been created by this milestone.
 
 ## License and attribution
 
@@ -139,7 +139,7 @@ Explicitly queue file selections or text messages for the selected recipient. Up
 Inspect the complete offered file list, individual file sizes, destination and remaining decision time before accepting. The graphical review is paginated. Managed CLI users can use `review ID` during the live approval prompt. No files are staged before acceptance.
 
 ### Received files and recovery
-Completed incoming file transfers have a native file-manager reveal action. Diagnostics > Received batches provides a bounded, read-only inventory of published and incomplete/active batches, including batches from previous sessions. The CLI also offers `batch-list DIR`. Nothing is automatically deleted, recovered, or opened.
+Completed incoming file transfers have a native file-manager reveal action. Diagnostics > Received batches provides a bounded, read-only inventory of published and incomplete/active batches, including batches from previous sessions. The CLI also offers `batch-list DIR`. Nothing is automatically deleted, recovered, or opened. Explicit quarantine can preserve an abandoned leased partial tree separately from published files; it does not resume or verify incomplete content.
 
 ### Direct and remembered devices
 Enter or paste a numeric `IP:PORT PUBLIC_KEY` to select a direct peer. Remembered devices can have local labels and explicitly saved endpoints for future sessions. Addresses are routing hints, not online status or authentication; every transfer still requires identity verification and consent.

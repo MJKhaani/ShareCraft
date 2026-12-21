@@ -16,6 +16,8 @@ mod rates;
 mod preflight;
 mod send_queue;
 mod recovery;
+mod history_view;
+mod avatar;
 mod direct_peer;
 #[cfg(feature="remote-connectivity")]
 mod remote_controller;
@@ -68,6 +70,17 @@ fn button(id:impl Into<SharedString>,label:impl Into<SharedString>,c:Colors,prim
 fn panel(c:Colors)->Div{
     div().flex().flex_col().gap_2().p_4().rounded_lg().border_1().border_color(rgb(c.border)).bg(rgb(c.panel))
 }
+fn device_avatar(key:&str,c:Colors)->Div{
+    let (cells,color)=avatar::pattern(key);
+    let palette=[0x3391f2,0x16a085,0xb875ed,0xe78a3d,0xdb5e83,0x6aa84f];
+    let mut image=div().flex().flex_col().p_1().rounded_md().bg(rgb(c.raised));
+    for y in 0..5{
+        let mut row=div().flex();
+        for x in 0..5{row=row.child(div().w(px(6.)).h(px(6.)).bg(rgb(if cells[y*5+x]{palette[color]}else{c.raised}))); }
+        image=image.child(row);
+    }
+    image
+}
 fn title(s:impl Into<SharedString>)->Div{div().text_xl().font_weight(gpui::FontWeight::SEMIBOLD).child(s.into())}
 fn subtitle(s:impl Into<SharedString>,c:Colors)->Div{div().text_sm().text_color(rgb(c.muted)).child(s.into())}
 
@@ -87,6 +100,8 @@ struct Desktop{
     send_queue:send_queue::Queue,
     review_pages:HashMap<u64,usize>,
     recovery:recovery::Recovery,
+    history_view:history_view::View,
+    unlock_credential_busy:bool,unlock_credential_confirm:bool,
     #[cfg(target_os="macos")]
     share_inbox:share_inbox::Controller,
     direct_draft:Editor,direct_focus:FocusHandle,label_draft:Editor,label_focus:FocusHandle,
@@ -146,7 +161,7 @@ impl Desktop{
             }
             controller
         };
-        Self{remote_enabled,remote_startup,remote_relay_only,remote_advertise,remote_query,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]turn_secret:None,#[cfg(feature="remote-connectivity")]turn_keychain_busy:false,#[cfg(feature="remote-connectivity")]turn_url:Editor::default(),#[cfg(feature="remote-connectivity")]turn_user:Editor::default(),#[cfg(feature="remote-connectivity")]turn_password:Zeroizing::new(Vec::new()),#[cfg(feature="remote-connectivity")]turn_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_controller,#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_text:Editor::default(),#[cfg(feature="remote-connectivity")]remote_text_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,dark,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,ime:Default::default(),integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),#[cfg(target_os="macos")]share_inbox:Default::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
+        Self{remote_enabled,remote_startup,remote_relay_only,remote_advertise,remote_query,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]turn_secret:None,#[cfg(feature="remote-connectivity")]turn_keychain_busy:false,#[cfg(feature="remote-connectivity")]turn_url:Editor::default(),#[cfg(feature="remote-connectivity")]turn_user:Editor::default(),#[cfg(feature="remote-connectivity")]turn_password:Zeroizing::new(Vec::new()),#[cfg(feature="remote-connectivity")]turn_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_controller,#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_text:Editor::default(),#[cfg(feature="remote-connectivity")]remote_text_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,dark,peers:Vec::new(),selected:None,scan:None,notice:"Refresh to discover devices on your LAN.".into(),opening_picker:false,auto_scan:false,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,ime:Default::default(),integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,send_queue:send_queue::Queue::default(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),history_view:Default::default(),unlock_credential_busy:false,unlock_credential_confirm:false,#[cfg(target_os="macos")]share_inbox:Default::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
     }
     fn tick(&mut self){
         self.rt.reap_failed_receiver();
@@ -261,12 +276,24 @@ impl Desktop{
         self.report(r,"Text job started. Compare codes before sending.");self.page=Page::Transfers;
     }
     // A drop or picker selection never starts network activity by itself.
-    fn stage_files(&mut self,paths:Vec<PathBuf>){
-        if paths.is_empty(){return;}
-        self.notice=match self.pending_files.add(paths){
-            Ok(())=>{self.preflight.invalidate();"Review the selected files and recipient, then Send files.".into()},
-            Err(message)=>message.into(),
-        };
+    fn stage_files(&mut self,paths:Vec<PathBuf>)->bool{
+        if paths.is_empty(){return false;}
+        let before=self.pending_files.len();
+        match self.pending_files.add(paths){
+            Ok(())=>{
+                let added=self.pending_files.len()-before;
+                if added>0{self.preflight.invalidate();}
+                self.notice=format!("{added} new item(s) staged; {} total. Review files and recipient before sending.",self.pending_files.len());true
+            }
+            Err(message)=>{self.notice=message.into();false}
+        }
+    }
+    fn stage_for_peer(&mut self,key:&str,paths:Vec<PathBuf>){
+        if !self.peers.iter().any(|p|p.key==key){self.notice="Device no longer available.".into();return;}
+        if !self.pending_files.is_empty()&&self.selected.as_deref()!=Some(key){
+            self.notice="Existing staged files are for another selection. Clear them or explicitly select this device before dropping.".into();return;
+        }
+        if self.stage_files(paths){self.select_peer_key(key.to_owned());}
     }
     fn dispatch_queue(&mut self){
         if self.send_queue.is_empty()||self.send_queue.paused(){return;}
@@ -862,7 +889,7 @@ impl Desktop{
     fn devices(&self,c:Colors,window:&Window,cx:&mut Context<Self>)->Div{
         let mut list=div().flex().flex_col().gap_2()
             .child(title("Nearby devices"))
-            .child(subtitle("Select a peer, then choose what to send.",c))
+            .child(subtitle("Select a peer, or drop files onto a device to stage them for review.",c))
             .child(div().flex().flex_wrap().gap_2()
                 .child(button("scan",if self.scan.is_some(){"Scanning…"}else{"Refresh devices"},c,true,cx.listener(|this,_,_,cx|{this.refresh();cx.notify();})))
                 .child(button("manual","Paste peer address + key",c,false,cx.listener(|this,_,_,cx|{this.paste_peer(cx);cx.notify();})))
@@ -891,13 +918,16 @@ impl Desktop{
             let key=p.key.clone();let selected=self.selected.as_ref()==Some(&p.key);
             let trusted=self.rt.settings.trusted_devices.get(&p.key);
             let label=if let Some(label)=trusted{format!("{label} · remembered key")}else{p.name.chars().filter(|ch|!ch.is_control()).take(80).collect::<String>()};
-            list=list.child(panel(c).child(div().flex().items_center().justify_between().gap_2()
-                .child(div().flex().flex_col().gap_1().child(label).child(subtitle(format!("{} · {}",p.address,p.kind.chars().filter(|ch|!ch.is_control()).take(30).collect::<String>()),c)))
-                .child(button(format!("select-{}",p.key),if selected{"Selected"}else{"Select"},c,selected,cx.listener(move|this,_,_,cx|{this.select_peer_key(key.clone());cx.notify();})))));
+            let drop_key=key.clone();
+            list=list.child(panel(c).child(div().id(format!("peer-drop-{}",p.key)).flex().items_center().justify_between().gap_2()
+                .child(device_avatar(&p.key,c))
+                .child(div().flex_1().min_w_0().flex().flex_col().gap_1().child(label).child(subtitle(format!("{} · {}",p.address,p.kind.chars().filter(|ch|!ch.is_control()).take(30).collect::<String>()),c)))
+                .child(button(format!("select-{}",p.key),if selected{"Selected"}else{"Select"},c,selected,cx.listener(move|this,_,_,cx|{this.select_peer_key(key.clone());cx.notify();})))
+                .on_drop(cx.listener(move|this,paths:&ExternalPaths,_,cx|{this.stage_for_peer(&drop_key,paths.paths().to_vec());cx.notify();}))));
         }
         if let Some(peer)=self.selected_peer(){
             let key=peer.key.clone();
-            let mut selected=panel(c).child("Selected device")
+            let mut selected=panel(c).child(div().flex().items_center().gap_2().child(device_avatar(&peer.key,c)).child("Selected device"))
                 .child(subtitle(format!("{} · {}",peer.address,peer.key),c))
                 .child(subtitle("Always compare codes before sending. Discovery and saved addresses are not proof of identity.",c));
             if self.rt.settings.trusted_devices.contains_key(&peer.key){
@@ -1123,14 +1153,51 @@ impl Desktop{
         body
     }
     fn history(&self,c:Colors,cx:&mut Context<Self>)->Div{
+        use history_view::{Direction,Outcome};
         let mut body=div().flex().flex_col().gap_2().child(title("History")).child(subtitle("Redacted local history; no names, text, keys or file paths.",c));
         match &self.rt.history{
             Some(h)=>{
-                body=body.child(button("clear-history","Clear retained history",c,false,cx.listener(|this,_,_,cx|{if let Some(history)=this.rt.history.clone(){let r=history.clear();this.report(r,"History cleared.");}cx.notify();})));
-                let entries=h.entries();
-                if entries.is_empty(){body=body.child(panel(c).child("No retained transfers."));}
-                for e in entries.into_iter().rev(){
-                    body=body.child(panel(c).child(format!("{} · {}",if e.outgoing{"Sent"}else{"Received"},e.outcome)).child(subtitle(format!("{} / {} bytes · Unix time {}",e.done,e.total,e.timestamp),c)));
+                let mut directions=div().flex().flex_wrap().gap_2();
+                for direction in Direction::ALL{
+                    directions=directions.child(button(direction.label(),direction.label(),c,self.history_view.direction==direction,cx.listener(move|this,_,_,cx|{this.history_view.direction=direction;this.history_view.page=0;cx.notify();})));
+                }
+                let mut outcomes=div().flex().flex_wrap().gap_2();
+                for outcome in Outcome::ALL{
+                    outcomes=outcomes.child(button(outcome.label(),outcome.label(),c,self.history_view.outcome==outcome,cx.listener(move|this,_,_,cx|{this.history_view.outcome=outcome;this.history_view.page=0;cx.notify();})));
+                }
+                let entries=self.history_view.filtered(h.entries());
+                let (page,pages,range)=self.history_view.range(entries.len());
+                body=body.child(directions).child(outcomes)
+                    .child(div().flex().flex_wrap().gap_2()
+                        .child(button("copy-history","Copy filtered history as JSON",c,false,cx.listener(|this,_,_,cx|{
+                            if let Some(h)=&this.rt.history{
+                                match this.history_view.export(h.entries()){
+                                    Ok(json)=>{cx.write_to_clipboard(ClipboardItem::new_string(json));this.notice="Redacted filtered history copied.".into();}
+                                    Err(_)=>this.notice="History export failed.".into(),
+                                }
+                            }cx.notify();
+                        })))
+                        .child(button("clear-history","Clear retained history",c,false,cx.listener(|this,_,_,cx|{this.history_view.confirm_clear=true;cx.notify();}))));
+                if self.history_view.confirm_clear{
+                    body=body.child(panel(c).child("Permanently clear all retained history?")
+                        .child(subtitle("This removes local history records, not received files or active transfers.",c))
+                        .child(div().flex().gap_2()
+                            .child(button("cancel-history-clear","Cancel",c,false,cx.listener(|this,_,_,cx|{this.history_view.confirm_clear=false;cx.notify();})))
+                            .child(button("confirm-history-clear","Clear all history",c,true,cx.listener(|this,_,_,cx|{
+                                this.history_view.confirm_clear=false;this.history_view.page=0;
+                                if let Some(history)=this.rt.history.clone(){let r=history.clear();this.report(r,"History cleared.");}cx.notify();
+                            })))));
+                }
+                body=body.child(subtitle(format!("{} matching records",entries.len()),c));
+                if entries.is_empty(){body=body.child(panel(c).child("No matching retained transfers."));}
+                for e in &entries[range]{
+                    body=body.child(panel(c).child(format!("{} · {}",if e.outgoing{"Sent"}else{"Received"},e.outcome)).child(subtitle(format!("{} / {} bytes · {}",e.done,e.total,history_view::timestamp(e.timestamp)),c)));
+                }
+                if pages>1{
+                    body=body.child(div().flex().gap_2().items_center()
+                        .child(button("history-prev","Previous",c,false,cx.listener(move|this,_,_,cx|{this.history_view.page=page.saturating_sub(1);cx.notify();})))
+                        .child(subtitle(format!("Page {} of {pages}",page+1),c))
+                        .child(button("history-next","Next",c,false,cx.listener(move|this,_,_,cx|{this.history_view.page=(page+1).min(pages-1);cx.notify();}))));
                 }
             }
             None=>body=body.child(panel(c).child("History is disabled for this session.").child(subtitle("Enable it in Settings and restart.",c))),
@@ -1158,12 +1225,33 @@ impl Desktop{
         if !self.integration.busy(){
             section=section.child(button("integration-refresh","Refresh registration status",c,false,cx.listener(|this,_,_,cx|{this.integration.request(None);cx.notify();})));
         }
-        section.child(subtitle("Per-user registration only. Login opens the normal unlock screen; no transfer is sent automatically.",c))
+        section.child(button("integration-copy","Copy registration status",c,false,cx.listener(|this,_,_,cx|{
+            let mut report=String::from(integration::platform_note());report.push('\n');
+            for row in &this.integration.rows{report.push_str(&format!("{}: {}\n",row.kind.label(),row.state.label()));}
+            cx.write_to_clipboard(ClipboardItem::new_string(report));this.notice="Registration status copied (no paths or credentials).".into();cx.notify();
+        }))).child(subtitle("Per-user registration only. Login opens the normal unlock screen; no transfer is sent automatically.",c))
+    }
+    fn remove_unlock_credential(&mut self,cx:&mut Context<Self>){
+        if self.unlock_credential_busy||!self.rt.persistent_identity||!self.unlock_credential_confirm{return;}
+        self.unlock_credential_confirm=false;
+        let Some(slot)=self.rt.unlock_credential_slot.clone()else{self.notice="Unlock credential slot unavailable; no credential removed.".into();return;};
+        self.unlock_credential_busy=true;
+        let task=cx.delete_credentials(&slot);
+        cx.spawn(async move|view,cx|{
+            let result=task.await;
+            let _=view.update(cx,|this,cx|{
+                this.unlock_credential_busy=false;
+                this.notice=if result.is_ok(){"Saved unlock credential removed; encrypted identity preserved.".into()}else{"Could not remove saved unlock credential.".into()};
+                cx.notify();
+            });
+        }).detach();
     }
     fn settings(&self,c:Colors,window:&Window,cx:&mut Context<Self>)->Div{
         let s=&self.rt.settings;
         let mut body=div().flex().flex_col().gap_3().child(title("Settings"))
             .child(panel(c).child("Device and network")
+                .child(div().flex().items_center().gap_2().child(device_avatar(&self.rt.manager.public_id(),c))
+                    .child(div().flex().flex_col().gap_1().child(s.device_name.clone()).child(subtitle("Generated local avatar · not proof of identity",c))))
                 .child(subtitle("Device name",c)).child(self.field(1,c,window,cx))
                 .child(subtitle("Listening address (numeric IP:PORT)",c)).child(self.field(2,c,window,cx))
                 .child(button("save-network","Save device and network settings",c,true,cx.listener(|this,_,_,cx|{this.save_network();cx.notify();})))
@@ -1176,6 +1264,20 @@ impl Desktop{
                 .child(button("root","Choose receive directory",c,false,cx.listener(|this,_,_,cx|{this.choose_root(cx);cx.notify();}))))
             .child(panel(c).child("Privacy")
                 .child(button("history-setting",if s.retain_history{"Disable history on next launch"}else{"Enable history on next launch"},c,false,cx.listener(|this,_,_,cx|{let mut s=this.rt.settings.clone();s.retain_history=!s.retain_history;this.save(s);cx.notify();}))))
+            .child({
+                let mut credential=panel(c).child("Identity unlock credential")
+                    .child(subtitle(if self.rt.persistent_identity{"Encrypted identity stays intact when the saved OS credential is removed."}else{"Temporary identity; no persistent unlock credential."},c));
+                if self.unlock_credential_busy{credential=credential.child(subtitle("Keychain operation in progress…",c));}
+                else if self.rt.unlock_credential_slot.is_some(){
+                    if self.unlock_credential_confirm{
+                        credential=credential.child(subtitle("Remove the saved unlock credential? You will need your passphrase to unlock next time.",c))
+                            .child(div().flex().gap_2()
+                                .child(button("cancel-unlock-credential","Cancel",c,false,cx.listener(|this,_,_,cx|{this.unlock_credential_confirm=false;cx.notify();})))
+                                .child(button("confirm-unlock-credential","Remove saved credential",c,true,cx.listener(|this,_,_,cx|{this.remove_unlock_credential(cx);cx.notify();}))));
+                    }else{credential=credential.child(button("remove-unlock-credential","Remove saved unlock credential",c,false,cx.listener(|this,_,_,cx|{this.unlock_credential_confirm=true;cx.notify();})));}
+                }
+                credential
+            })
             .child(self.system_integration(c,cx))
             .child(panel(c).child("Background and system tray")
                 .child(subtitle(if self.tray_ready{"Native tray registered. Closing can minimize the window while the unlocked receiver stays active."}else{"Tray unavailable; closing exits normally. Use the ordinary minimize control."},c))
@@ -1234,32 +1336,50 @@ impl Desktop{
     fn recovery_panel(&self,c:Colors,cx:&mut Context<Self>)->Div{
         use sharecraft::transfer::BatchStatus;
         let mut section=panel(c).child("Received batches")
-            .child(subtitle("Read-only inventory of published and incomplete/active batches in the current receive root. Nothing is deleted.",c));
-        if self.recovery.busy(){return section.child(subtitle("Inspecting local directory…",c));}
+            .child(subtitle("Inspect received batches. Abandoned leased partials can be quarantined without deleting or publishing their bytes.",c));
+        if self.recovery.busy(){return section.child(subtitle(if self.recovery.quarantining{"Quarantining batch…"}else{"Inspecting local directory…"},c));}
         section=section.child(button("recovery","Refresh received batches",c,false,cx.listener(|this,_,_,cx|{
             let result=this.recovery.refresh(this.rt.root.clone());
             this.report(result,"Inspecting local receive directory.");cx.notify();
         })));
+        if let Some(message)=&self.recovery.message{section=section.child(subtitle(message.clone(),c));}
         if let Some(result)=self.recovery.result.as_ref(){
             match result{
                 Err(kind)=>section=section.child(subtitle(format!("Inventory failed ({kind})."),c)),
                 Ok(inventory)=>{
                     let published=inventory.batches.iter().filter(|b|b.status==BatchStatus::Published).count();
-                    section=section.child(subtitle(format!("{published} published · {} incomplete or active · {} entries scanned",inventory.batches.len()-published,inventory.scanned),c));
+                    let quarantined=inventory.batches.iter().filter(|b|b.status==BatchStatus::Quarantined).count();
+                    section=section.child(subtitle(format!("{published} published · {} incomplete or active · {quarantined} quarantined · {} entries scanned",inventory.batches.len()-published-quarantined,inventory.scanned),c));
                     if inventory.limited{section=section.child(subtitle("Inventory limit reached; results are not exhaustive.",c));}
                     if inventory.batches.is_empty(){section=section.child(subtitle("No recognized batches found.",c));}
                     for (index,batch) in self.recovery.visible().iter().enumerate(){
-                        let directory=batch.directory.clone();let expected=batch.status;
-                        section=section.child(div().flex().items_center().justify_between().gap_2()
+                        let directory=batch.directory.clone();let quarantine=directory.clone();let expected=batch.status;
+                        let mut row=div().flex().items_center().justify_between().gap_2()
                             .child(div().flex_1().min_w_0().flex().flex_col().gap_1()
                                 .child(format!("{:?}",directory.file_name().unwrap_or_default()))
-                                .child(subtitle(match expected{BatchStatus::Published=>"Published",BatchStatus::IncompleteOrActive=>"Incomplete or active — do not delete"},c)))
+                                .child(subtitle(match expected{BatchStatus::Published=>"Published",BatchStatus::IncompleteOrActive=>"Incomplete or active — quarantine only if writer is absent",BatchStatus::Quarantined=>"Quarantined — incomplete, not verified"},c)))
                             .child(button(format!("reveal-batch-{index}"),"Show in file manager",c,false,cx.listener(move|this,_,_,cx|{
                                 match sharecraft::transfer::checked_batch_directory(&this.rt.root,&directory,expected){
                                     Ok(target)=>{cx.reveal_path(&target);this.notice="File manager reveal requested.".into();}
                                     Err(e)=>this.notice=format!("Batch changed or cannot be revealed ({}). Refresh inventory.",e.kind()),
                                 }cx.notify();
-                            }))));
+                            })));
+                        if expected==BatchStatus::IncompleteOrActive{
+                            row=row.child(button(format!("quarantine-batch-{index}"),"Quarantine",c,false,cx.listener(move|this,_,_,cx|{
+                                this.recovery.confirm=Some(quarantine.clone());cx.notify();
+                            })));
+                        }
+                        section=section.child(row);
+                    }
+                    if let Some(directory)=self.recovery.confirm.as_ref(){
+                        section=section.child(panel(c).child(format!("Quarantine {:?}?",directory.file_name().unwrap_or_default()))
+                            .child(subtitle("Retains incomplete bytes locally. The active writer lease must be available; older unleased batches are refused. This does not resume or verify the transfer.",c))
+                            .child(div().flex().gap_2()
+                                .child(button("cancel-quarantine","Cancel",c,false,cx.listener(|this,_,_,cx|{this.recovery.confirm=None;cx.notify();})))
+                                .child(button("confirm-quarantine","Quarantine copy",c,true,cx.listener(|this,_,_,cx|{
+                                    let result=this.recovery.quarantine(this.rt.root.clone());
+                                    this.report(result,"Checking batch lease and quarantining if abandoned.");cx.notify();
+                                })))));
                     }
                     if self.recovery.page_count()>1{
                         section=section.child(div().flex().items_center().gap_2()
@@ -1349,6 +1469,7 @@ struct Launch{
     identity_path:Option<PathBuf>,mode:IdentityMode,
     password:Zeroizing<Vec<u8>>,confirmation:Zeroizing<Vec<u8>>,
     password_focus:FocusHandle,confirm_focus:FocusHandle,
+    setup_name:Editor,setup_name_focus:FocusHandle,
     remember:bool,keychain_busy:bool,
     starting:Option<mpsc::Receiver<std::io::Result<Ready>>>,
     desktop:Option<gpui::Entity<Desktop>>,
@@ -1384,7 +1505,8 @@ impl Launch{
                 if window_handle.update(cx,|view,window,cx|{view.poll_forward(window,cx);view.poll(cx);view.poll_tray(window,cx);}).is_err(){break;}
             }
         }).detach();
-        Self{settings,path,identity_path,mode,password:Zeroizing::new(Vec::new()),confirmation:Zeroizing::new(Vec::new()),password_focus:cx.focus_handle(),confirm_focus:cx.focus_handle(),remember:false,keychain_busy:false,starting:None,desktop:None,notice,picking:false,initial_paths,instance,native_events,tray:None,tray_attempted:false,close_policy,last_status:None}
+        let setup_name=Editor::new(settings.as_ref().map(|s|s.device_name.clone()).unwrap_or_default());
+        Self{settings,path,identity_path,mode,setup_name,setup_name_focus:cx.focus_handle(),password:Zeroizing::new(Vec::new()),confirmation:Zeroizing::new(Vec::new()),password_focus:cx.focus_handle(),confirm_focus:cx.focus_handle(),remember:false,keychain_busy:false,starting:None,desktop:None,notice,picking:false,initial_paths,instance,native_events,tray:None,tray_attempted:false,close_policy,last_status:None}
     }
     fn stage_launch(&mut self,paths:Vec<PathBuf>,window:&mut Window,cx:&mut Context<Self>){
         cx.activate(true);window.activate_window();
@@ -1551,8 +1673,10 @@ impl Launch{
     }
     fn start_with(&mut self,secret:Zeroizing<Vec<u8>>,remember:bool){
         if self.busy()||self.picking{return;}
-        let (Some(settings),Some(path),Some(id_path))=(self.settings.clone(),self.path.clone(),self.identity_path.clone())else{return;};
+        let (Some(mut settings),Some(path),Some(id_path))=(self.settings.clone(),self.path.clone(),self.identity_path.clone())else{return;};
         if settings.download_dir.is_none(){self.notice="Select a private receive directory first.".into();return;}
+        settings.device_name=self.setup_name.text().to_owned();
+        if let Err(e)=settings.validate(){self.notice=format!("Invalid setup settings: {e}. Check device name and network.");return;}
         let mode=self.mode;
         if mode==IdentityMode::Unavailable{return;}
         let(tx,rx)=mpsc::sync_channel(1);
@@ -1574,9 +1698,11 @@ impl Launch{
                     }
                     IdentityMode::Unavailable=>return Err(std::io::Error::other("Identity unavailable")),
                 };
-                let credential=if persistent&&remember{Some((identity_store::credential_slot(&id_path)?,secret))}else{None};
+                let slot=if persistent{identity_store::credential_slot(&id_path).ok()}else{None};
+                let credential=if persistent&&remember{Some((slot.clone().ok_or_else(||std::io::Error::other("Unlock credential slot unavailable"))?,secret))}else{None};
                 settings.save(&path)?;
-                let rt=Runtime::start(key,persistent)?;
+                let mut rt=Runtime::start(key,persistent)?;
+                rt.unlock_credential_slot=slot;
                 Ok(Ready{rt,remember:credential})
             })();
             let _=tx.send(result);
@@ -1683,15 +1809,41 @@ impl Launch{
     }
 }
 impl Render for Launch{
-    fn render(&mut self,_:&mut Window,cx:&mut Context<Self>)->impl IntoElement{
+    fn render(&mut self,_window:&mut Window,cx:&mut Context<Self>)->impl IntoElement{
         if let Some(view)=&self.desktop{return div().size_full().child(view.clone()).into_any_element();}
-        let c=Colors::new(true);
+        let c=Colors::new(self.settings.as_ref().map(|s|s.dark_theme).unwrap_or(true));
         let mut body=div().w_full().max_w(px(650.)).flex().flex_col().gap_3()
             .child(title("Welcome to ShareCraft"))
             .child(subtitle(if self.initial_paths.is_empty(){"No launch files staged".into()}else{format!("{} launch item(s) will be staged after setup; nothing is sent automatically.",self.initial_paths.len())},c))
             .child(subtitle("Private, local file and text sharing. Your device remains hidden unless you enable visibility.",c));
         if let Some(s)=&self.settings{
-            body=body.child(panel(c).child("1. Receive directory")
+            let name_focus=self.setup_name_focus.clone();
+            let focused=self.setup_name_focus.is_focused(_window);
+            body=body.child(panel(c).child("Device profile")
+                .child(subtitle("Device name",c))
+                .child(div().id("setup-device-name").track_focus(&self.setup_name_focus).border_1().border_color(rgb(if focused{c.accent}else{c.border})).rounded_md().p_3()
+                    .child(self.setup_name.display(focused,"Device name"))
+                    .on_click(move|_,window,_|window.focus(&name_focus))
+                    .on_key_down(cx.listener(|this,event:&KeyDownEvent,_,cx|{
+                        if this.busy(){return;}
+                        let k=&event.keystroke;let shift=k.modifiers.shift;
+                        let shortcut=(k.modifiers.control||k.modifiers.platform)&&!k.modifiers.alt;
+                        let mut result=Ok(());
+                        if shortcut{match k.key.as_str(){
+                            "a"=>this.setup_name.select_all(),
+                            "v"=>if let Some(text)=cx.read_from_clipboard().and_then(|item|item.text()){result=this.setup_name.insert(&text,256,false);},
+                            _=>return,
+                        }}else{match k.key.as_str(){
+                            "left"=>this.setup_name.left(shift),"right"=>this.setup_name.right(shift),
+                            "home"=>this.setup_name.home(shift,true),"end"=>this.setup_name.end(shift,true),
+                            "backspace"=>this.setup_name.backspace(),"delete"=>this.setup_name.delete(),
+                            _=>if let Some(text)=&k.key_char{result=this.setup_name.insert(text,256,false);}else{return;},
+                        }}
+                        if let Err(message)=result{this.notice=message.into();}
+                        cx.stop_propagation();cx.notify();
+                    })))
+                .child(button("setup-theme",if s.dark_theme{"Theme: Dark"}else{"Theme: Light"},c,false,cx.listener(|this,_,_,cx|{if !this.busy(){if let Some(s)=this.settings.as_mut(){s.dark_theme=!s.dark_theme;}}cx.notify();}))))
+                .child(panel(c).child("1. Receive directory")
                 .child(subtitle(s.download_dir.as_ref().map(|p|p.display().to_string()).unwrap_or_else(||"Not selected".into()),c))
                 .child(button("setup-dir","Choose folder",c,false,cx.listener(|this,_,_,cx|{this.choose(cx);cx.notify();}))))
                 .child(panel(c).child("2. Privacy")

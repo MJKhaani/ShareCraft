@@ -20,6 +20,10 @@ desktop-file-validate "$work/SOURCES/sharecraft.desktop"
 build_options=(--define "_topdir $work")
 if [[ $# == 3 ]]; then
     build_options+=(--define "sharecraft_upgrade_fixture 1")
+elif [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
+    version="$(python3 "$repo/scripts/release_version.py" bundle "$GITHUB_REF_NAME")"
+    release="$(python3 "$repo/scripts/release_version.py" rpm-release "$GITHUB_REF_NAME")"
+    build_options+=(--define "sharecraft_version $version" --define "sharecraft_release $release")
 fi
 rpmbuild -bb "${build_options[@]}" "$repo/packaging/rpm/sharecraft.spec"
 shopt -s nullglob
@@ -29,6 +33,10 @@ candidate="${packages[0]}"
 test "$(rpm -qp --qf '%{NAME} %{ARCH}' "$candidate")" = "sharecraft-desktop x86_64"
 if [[ $# == 3 ]]; then
     test "$(rpm -qp --qf '%{VERSION}' "$candidate")" = "0.0.0"
+elif [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
+    test "$(rpm -qp --qf '%{VERSION}' "$candidate")" = "$version"
+    actual_release="$(rpm -qp --qf '%{RELEASE}' "$candidate")"
+    [[ "$actual_release" == "$release" || "$actual_release" == "$release".* ]]
 fi
 rpm -qp --requires "$candidate"
 rpm -qpl "$candidate"

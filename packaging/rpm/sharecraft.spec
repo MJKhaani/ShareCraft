@@ -3,9 +3,9 @@ Name: sharecraft-desktop
 # Synthetic lower version for disposable package-manager upgrade tests only.
 Version: 0.0.0
 %else
-Version: 0.1.0
+Version: %{?sharecraft_version}%{!?sharecraft_version:0.1.0}
 %endif
-Release: 0.alpha.0%{?dist}
+Release: %{?sharecraft_release}%{!?sharecraft_release:0.alpha.0}%{?dist}
 Summary: Private local file and text sharing
 License: LicenseRef-ShareCraft-Unfinalized
 ExclusiveArch: x86_64
