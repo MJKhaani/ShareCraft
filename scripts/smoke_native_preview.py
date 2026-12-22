@@ -3,6 +3,7 @@
 Run in an interactive Windows or macOS session. This does not unlock identities or
 validate transfers, packaged Explorer registration, or signing.
 """
+from contextlib import ExitStack
 import ctypes as C
 from ctypes import wintypes as W
 import os
@@ -86,7 +87,7 @@ def mac_probe(root):
 
 
 def smoke(archive):
-    with tempfile.TemporaryDirectory(prefix="sharecraft-native-preview-") as directory:
+    with tempfile.TemporaryDirectory(prefix="sharecraft-native-preview-") as directory, ExitStack() as handles:
         root = Path(directory)
         unpacked = root / "preview"
         with zipfile.ZipFile(archive) as bundle:
@@ -108,11 +109,12 @@ def smoke(archive):
                 env.update(SHARECRAFT_CONFIG_DIR=str(profile / "config"),
                            SHARECRAFT_LOG_DIR=str(profile / "logs"),
                            SHARECRAFT_IDENTITY=str(profile / "identity.sc"))
-                log = profile / "startup.log"
-                logs.append(log)
-                with log.open("wb") as output:
-                    children.append(subprocess.Popen([str(binary)], cwd=profile, env=env,
-                                                     stdout=output, stderr=subprocess.STDOUT))
+                # Descendants may retain inherited stdout after the window exits.
+                # Keep it outside the profile and let the OS delete it on last close.
+                output = handles.enter_context(tempfile.TemporaryFile(mode="w+b"))
+                logs.append(output)
+                children.append(subprocess.Popen([str(binary)], cwd=profile, env=env,
+                                                 stdout=output, stderr=subprocess.STDOUT))
             pids = {child.pid for child in children}
             deadline = time.monotonic() + 45
             while time.monotonic() < deadline:
@@ -125,15 +127,20 @@ def smoke(archive):
                 time.sleep(0.25)
             raise RuntimeError("Expected a visible ShareCraft setup window for each of the two PIDs")
         except Exception:
-            for log in logs:
-                with log.open("rb") as output:
-                    print(output.read(16384).decode(errors="replace"), file=sys.stderr)
+            for output in logs:
+                output.seek(0)
+                print(output.read(16384).decode(errors="replace"), file=sys.stderr)
             raise
         finally:
             for child in children:
                 if child.poll() is None:
                     child.terminate()
-                child.wait(timeout=10)
+            for child in children:
+                try:
+                    child.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait(timeout=5)
 
 
 if __name__ == "__main__":

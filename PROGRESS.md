@@ -516,3 +516,10 @@
 - CI runs the GPUI layout and virtual WebRTC tests. Publication checks the tag against the source commit, excludes tag deletion and checks artifact digests.
 - The tracker estimates implementation within the documented desktop preview scope. Public signing, manual acceptance, real LANDrop interoperability and native build results are separate. Remote connectivity remains an optional feature. OpenBSD and NetBSD are CLI targets.
 - Local Linux results include 84 core tests, 105 desktop tests with GPUI and 109 with remote connectivity. Managed file and text tests timed out with loopback only and passed in a temporary build using virtual network interfaces. Real ICE and TURN checks remain in CI.
+
+## 2026-12-22 — CI fixes for Windows packaging and desktop previews
+
+- Pass an explicit null backup filename to Windows file replacement for the Send To shortcut, MSIX and development archive. Preserve the shortcut ownership and upgrade checks.
+- Keep native preview logs outside disposable profiles and close them after both desktop processes exit. Retain failure output.
+- Align the X11 journey with the current wizard, focused passphrase editor, collapsed navigation and consent dialogs. Keep the two-code comparison, rejection, file contents, clipboard, reconnection and disconnect checks.
+- Local package tests and subprocess fixtures passed. Windows lifecycle and full X11 results require the new CI run.

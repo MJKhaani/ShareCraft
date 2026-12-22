@@ -90,7 +90,8 @@ People and remove that trust when testing ends. Each build has a fresh key.
     $archive = Join-Path $work 'development.zip'
     Compress-Archive -Path (Join-Path $bundle '*') -DestinationPath $archive
     $destination = Join-Path $outputPath 'sharecraft-desktop-windows-x86_64-development.zip'
-    if ([IO.File]::Exists($destination)) { [IO.File]::Replace($archive,$destination,$null) }
+    # PowerShell converts $null to an empty backup path for string parameters.
+    if ([IO.File]::Exists($destination)) { [IO.File]::Replace($archive,$destination,[System.Management.Automation.Language.NullString]::Value) }
     else { [IO.File]::Move($archive,$destination) }
     Write-Output $destination
 } finally {

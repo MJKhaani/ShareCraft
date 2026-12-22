@@ -45,7 +45,8 @@ function Set-LinkState($item, [bool]$enable) {
         $link.Description = "ShareCraft Send To $($item.PackageFamilyName)"
         $link.Save()
         if ((Get-LinkState $item) -ne $state) { throw 'Send To changed during update' }
-        if ($state -eq 'Repair') { [IO.File]::Replace($temp,$path,$null) }
+        # PowerShell converts $null to an empty backup path for string parameters.
+        if ($state -eq 'Repair') { [IO.File]::Replace($temp,$path,[System.Management.Automation.Language.NullString]::Value) }
         else { [IO.File]::Move($temp,$path) }
     } finally { if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) } }
     if ((Get-LinkState $item) -ne 'Enabled') { throw 'Send To verification failed' }

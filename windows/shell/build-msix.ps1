@@ -105,7 +105,8 @@ try {
     $staged = Join-Path $outputPath ('.ShareCraft-' + [Guid]::NewGuid().ToString('N') + '.msix')
     try {
         Copy-Item -LiteralPath $candidate -Destination $staged
-        if ([IO.File]::Exists($package)) { [IO.File]::Replace($staged,$package,$null) }
+        # PowerShell converts $null to an empty backup path for string parameters.
+        if ([IO.File]::Exists($package)) { [IO.File]::Replace($staged,$package,[System.Management.Automation.Language.NullString]::Value) }
         else { [IO.File]::Move($staged,$package) }
     } finally {
         if ([IO.File]::Exists($staged)) { [IO.File]::Delete($staged) }

@@ -65,7 +65,10 @@ def label_matches(tsv, want, *, control=False):
                     def separated(left, right):
                         return right[1] - (left[1] + left[3]) >= 30
                     end = i + len(want)
-                    if (i and not separated(line[i - 1], span[0])) or (
+                    # Tesseract can read a leading checkmark or arrow as one letter.
+                    # Never let the explanatory "both codes match" count as a button.
+                    icon = i == 1 and len(line[0][0]) == 1
+                    if (i and not icon and not separated(line[i - 1], span[0])) or (
                         end < len(line) and not separated(span[-1], line[end])
                     ):
                         continue
@@ -95,7 +98,7 @@ def verification_code(window):
     raise RuntimeError("Could not read one six-digit verification code")
 
 
-def find_text(window, phrase, seconds=25, *, control=False, expected=1):
+def find_text(window, phrase, seconds=25, *, control=False, expected=1, scroll=False):
     want = phrase.lower().split()
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
@@ -112,6 +115,10 @@ def find_text(window, phrase, seconds=25, *, control=False, expected=1):
             lines, matches = label_matches(result.stdout.decode(), want, control=control)
             if len(matches) == expected:
                 return matches[0]
+        if scroll:
+            # Invitations can extend below the fold after the card expands.
+            command("xdotool", "mousemove", "--window", window, "340", "700",
+                    "click", "--repeat", "5", "5")
         time.sleep(0.25)
     if capture_dir := os.environ.get("SHARECRAFT_GUI_CAPTURE_DIR"):
         directory = Path(capture_dir)
@@ -124,8 +131,8 @@ def find_text(window, phrase, seconds=25, *, control=False, expected=1):
     raise RuntimeError(f"Did not find {expected} visible UI label(s): {phrase}")
 
 
-def click(window, phrase):
-    x, y = find_text(window, phrase, control=True)
+def click(window, phrase, *, control=False, scroll=False):
+    x, y = find_text(window, phrase, control=control, scroll=scroll)
     click_at(window, x, y)
 
 
@@ -134,42 +141,25 @@ def click_at(window, x, y):
             "sleep", "0.10", "mousedown", "1", "sleep", "0.10", "mouseup", "1")
 
 
-def field_pixels(window, x, y):
-    png = command("import", "-window", window, "png:-", capture_output=True).stdout
-    crop = f"96x18+{max(0, x - 48)}+{max(0, y - 9)}"
-    return command("convert", "png:-", "-crop", crop, "rgb:-",
-                   input=png, capture_output=True).stdout
+def unlock(window, password):
+    # The wizard focuses the secret editor after keychain lookup. Its
+    # placeholder disappears on focus. Wait for the ready form before typing.
+    command("xdotool", "windowraise", window, "windowfocus", "--sync", window)
+    find_text(window, "unlock sharecraft")
+    command("xdotool", "type", "--delay", "30", "--clearmodifiers", "--", password)
+    command("xdotool", "key", "--clearmodifiers", "Return")
+    find_text(window, "listening for invitations")
 
 
-def type_passphrase(window, password):
-    hint = "click here and type passphrase"
-    for _ in range(3):
-        command("xdotool", "windowraise", window, "windowfocus", "--sync", window)
-        # X11 can report the resized surface before GPUI relays out the
-        # centered form. A stale position can land outside the password box.
-        point = find_text(window, hint)
-        time.sleep(0.25)
-        x, y = find_text(window, hint)
-        if abs(x - point[0]) > 8 or abs(y - point[1]) > 8:
-            continue
-        before = field_pixels(window, x, y)
-        click_at(window, x, y)
-        # Let GPUI process focus before sending XTEST keystrokes.
-        time.sleep(0.25)
-        command("xdotool", "type", "--delay", "30", "--clearmodifiers", "--", password)
-        for _ in range(5):
-            if field_pixels(window, x, y) != before:
-                return
-            time.sleep(0.1)
-    if location := os.environ.get("SHARECRAFT_GUI_CAPTURE_DIR"):
-        directory = Path(location)
-        directory.mkdir(parents=True, exist_ok=True)
-        command("import", "-window", window, str(directory / "passphrase-input.png"))
-        focus = command("xdotool", "getwindowfocus", capture_output=True, text=True).stdout.strip()
-        pointer = command("xdotool", "getmouselocation", capture_output=True, text=True).stdout.strip()
-        (directory / "input-state.txt").write_text(f"Target window: {window}; keyboard focus: {focus}\nPointer: {pointer}\n")
-    raise RuntimeError("Passphrase field did not redraw after entering disposable input")
+def devices(window):
+    # The default sidebar displays icons only.
+    command("xdotool", "key", "--clearmodifiers", "ctrl+1")
+    find_text(window, "listening for invitations")
 
+
+def select_recipient(window):
+    # Presence status follows the unique contact name in the same button.
+    click(window, "test recipient")
 
 
 class LoopbackJourney:
@@ -240,18 +230,17 @@ class LoopbackJourney:
         receive_dir = self.incoming["receiver"]
         before = set(receive_dir.rglob("*"))
         command("xdotool", "windowraise", sender, "windowfocus", "--sync", sender)
-        click(sender, "test recipient")
-        click(sender, "send staged files remotely")
+        select_recipient(sender)
+        click(sender, "send staged files remotely", scroll=True)
         command("xdotool", "windowraise", receiver, "windowfocus", "--sync", receiver)
-        find_text(receiver, "accept invitation")
+        find_text(receiver, "accept invitation", control=True, scroll=True)
         click(receiver, "decline")
         find_text(receiver, "no pending invitations")
         command("xdotool", "windowraise", sender, "windowfocus", "--sync", sender)
         find_text(sender, "approval declined")
         if set(receive_dir.rglob("*")) != before:
             raise RuntimeError("Declining the invitation changed the receive directory")
-        click(sender, "devices")
-        find_text(sender, "listening for invitations")
+        devices(sender)
         print("Receiver declined the file invitation; no files were published and sender reconnected.")
 
     def review_file_content(self, windows, *, accept):
@@ -259,10 +248,10 @@ class LoopbackJourney:
         receive_dir = self.incoming["receiver"]
         before = set(receive_dir.rglob("*"))
         command("xdotool", "windowraise", sender, "windowfocus", "--sync", sender)
-        click(sender, "test recipient")
-        click(sender, "send staged files remotely")
+        select_recipient(sender)
+        click(sender, "send staged files remotely", scroll=True)
         command("xdotool", "windowraise", receiver, "windowfocus", "--sync", receiver)
-        click(receiver, "accept invitation")
+        click(receiver, "accept invitation", control=True, scroll=True)
         print("Waiting for both verification prompts after requesting invitation acceptance.", flush=True)
         # Do not confirm either dialog unless the codes independently read from
         # both windows match exactly.
@@ -270,11 +259,13 @@ class LoopbackJourney:
             raise RuntimeError("Verification codes did not match")
         for window in (sender, receiver):
             command("xdotool", "windowraise", window, "windowfocus", "--sync", window)
-            click(window, "codes match")
-        find_text(receiver, "offered files")
+            click(window, "codes match", control=True)
+        find_text(receiver, "incoming files")
+        find_text(receiver, "destination")
         if set(receive_dir.rglob("*")) != before:
             raise RuntimeError("Receive directory changed before content approval")
         if accept:
+            # The file button includes a byte count, unlike the text button.
             click(receiver, "accept")
             find_text(sender, "remote publication acknowledged", seconds=45)
             find_text(receiver, "show received folder in file manager")
@@ -284,7 +275,7 @@ class LoopbackJourney:
                 raise RuntimeError("Approved file was not published with identical contents")
             print("Approved file matched byte for byte and sender confirmed publication.", flush=True)
         else:
-            click(receiver, "reject")
+            click(receiver, "decline")
             find_text(receiver, "approval declined")
             # The sender must distinguish a content rejection from transport
             # failure, in addition to the earlier rejected invitation.
@@ -294,28 +285,27 @@ class LoopbackJourney:
             print("Verified codes matched, but receiver rejected content and wrote no files.", flush=True)
         for window in (sender, receiver):
             command("xdotool", "windowraise", window, "windowfocus", "--sync", window)
-            click(window, "devices")
-            find_text(window, "listening for invitations")
+            devices(window)
 
     def send_remote_text(self, windows):
         sender, receiver = windows["sender"], windows["receiver"]
         body = "ShareCraft remote message fixture"
         command("xdotool", "windowraise", sender, "windowfocus", "--sync", sender)
-        click(sender, "test recipient")
+        select_recipient(sender)
         x, y = find_text(sender, "type a remote message")
         click_at(sender, x, y)
         time.sleep(0.25)
         command("xdotool", "type", "--delay", "30", "--clearmodifiers", "--", body)
         find_text(sender, body)
-        click(sender, "send text remotely")
+        click(sender, "send text remotely", scroll=True)
         command("xdotool", "windowraise", receiver, "windowfocus", "--sync", receiver)
-        click(receiver, "accept invitation")
+        click(receiver, "accept invitation", control=True, scroll=True)
         if verification_code(sender) != verification_code(receiver):
             raise RuntimeError("Text transfer verification codes did not match")
         for window in (sender, receiver):
             command("xdotool", "windowraise", window, "windowfocus", "--sync", window)
-            click(window, "codes match")
-        find_text(receiver, "bytes of text")
+            click(window, "codes match", control=True)
+        find_text(receiver, "incoming text")
         click(receiver, "accept")
         find_text(sender, "text acknowledged", seconds=45)
         click(receiver, "copy received text")
@@ -331,8 +321,7 @@ class LoopbackJourney:
             time.sleep(0.2)
         for window in (sender, receiver):
             command("xdotool", "windowraise", window, "windowfocus", "--sync", window)
-            click(window, "devices")
-            find_text(window, "listening for invitations")
+            devices(window)
         print("Approved text matched exactly on the receiver, sender acknowledged, and both reconnected.", flush=True)
 
     def run(self, windows):
@@ -341,7 +330,7 @@ class LoopbackJourney:
         # Keep the two X11 windows physically separate: no click or hover can
         # land on the overlapping peer, even if it repaints during focus.
         for index, window in enumerate(windows.values()):
-            command("xdotool", "windowsize", "--sync", window, "1360", "1080")
+            command("xdotool", "windowsize", "--sync", window, "1360", "1160")
             command("xdotool", "windowmove", "--sync", window, str(20 + 1400 * index), "20")
         for name, window in windows.items():
             command("xdotool", "windowraise", window, "windowfocus", "--sync", window)
@@ -349,16 +338,14 @@ class LoopbackJourney:
             if name == "sender":
                 # Exercise the full review wizard with an already configured
                 # folder. Receiver separately covers the direct unlock path.
-                click(window, "review setup preferences")
-                find_text(window, "listening address")
+                click(window, "review setup")
+                find_text(window, "device name")
                 click(window, "continue")
-                find_text(window, "choose folder", control=True)
+                find_text(window, "choose folder")
                 click(window, "continue")
-                find_text(window, "retain redacted history")
+                find_text(window, "keep transfer history")
                 click(window, "continue")
-            type_passphrase(window, self.passwords[name])
-            click(window, "start sharecraft")
-            find_text(window, "listening for invitations")
+            unlock(window, self.passwords[name])
         self.decline_file_invitation(windows)
         try:
             self.review_file_content(windows, accept=False)
@@ -374,7 +361,7 @@ class LoopbackJourney:
             raise
         for window in windows.values():
             command("xdotool", "windowraise", window, "windowfocus", "--sync", window)
-            click(window, "disconnect stop reconnecting")
+            click(window, "disconnect stop reconnecting", control=True)
             find_text(window, "connect to signaling")
         # Exceed the initial reconnect back-off. Each window must remain disconnected.
         time.sleep(4)
