@@ -90,6 +90,22 @@ fn read_identity(path: &Path) -> io::Result<Vec<u8>> {
     if bytes.len()!=LENGTH || &bytes[..8]!=MAGIC { return Err(err("unknown or damaged identity format")); }
     Ok(bytes)
 }
+/// Copy only the encrypted snapshot that was unlocked by the current session.
+pub fn export_encrypted(path:&Path,expected_slot:&str,directory:&Path)->io::Result<()>{
+    let encrypted=read_identity(path)?;
+    if slot_for(&encrypted)!=expected_slot{return Err(err("identity changed since unlock"));}
+    let mut file=tempfile::NamedTempFile::new_in(directory)?;
+    file.write_all(&encrypted)?;
+    file.as_file().sync_all()?;
+    file.persist_noclobber(directory.join("ShareCraft-identity.scid")).map_err(|e|e.error)?;
+    Ok(())
+}
+/// Restore to a vacant slot only. Authenticate the backup before creating anything.
+pub fn restore_new(source:&Path,destination:&Path,password:&[u8])->io::Result<(SigningKey,String)>{
+    let key=load(source,password)?;
+    let slot=save_new_with_slot(destination,&key,password)?;
+    Ok((key,slot))
+}
 pub fn load(path: &Path, password: &[u8]) -> io::Result<SigningKey> {
     load_with_slot(path,password).map(|(key,_)|key)
 }
@@ -150,6 +166,31 @@ mod tests {
         assert!(verify_unlock_credential(&path,&slot,&peer,b"wrong passphrase").is_err());
         assert!(verify_unlock_credential(&path,&slot,"other",pass).is_err());
         assert!(verify_unlock_credential(&path,"different slot",&peer,pass).is_err());
+    }
+    #[test]
+    fn backup_checks_session_and_never_replaces(){
+        let dir=tempfile::tempdir().unwrap();
+        let path=dir.path().join("identity.scid");
+        let backup=dir.path().join("ShareCraft-identity.scid");
+        let pass=b"test passphrase long enough";
+        let key=crate::identity();
+        let slot=save_new_with_slot(&path,&key,pass).unwrap();
+        assert!(export_encrypted(&path,"wrong",dir.path()).is_err());
+        assert!(!backup.exists());
+        export_encrypted(&path,&slot,dir.path()).unwrap();
+        assert_eq!(fs::read(&path).unwrap(),fs::read(&backup).unwrap());
+        let restored=dir.path().join("restored.scid");
+        assert!(restore_new(&backup,&restored,b"incorrect password").is_err());
+        assert!(!restored.exists());
+        let (restored_key,new_slot)=restore_new(&backup,&restored,pass).unwrap();
+        assert_ne!(new_slot,slot);
+        assert_eq!(credential_slot(&restored).unwrap(),new_slot);
+        assert_eq!(restored_key.verifying_key(),key.verifying_key());
+        assert!(restore_new(&backup,&path,pass).is_err());
+        assert_eq!(credential_slot(&path).unwrap(),slot);
+        fs::write(&backup,b"keep").unwrap();
+        assert!(export_encrypted(&path,&slot,dir.path()).is_err());
+        assert_eq!(fs::read(backup).unwrap(),b"keep");
     }
     #[test]
     fn save_does_not_replace_existing_identity() {

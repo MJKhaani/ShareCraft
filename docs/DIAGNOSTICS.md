@@ -111,3 +111,10 @@ Diagnostics > Received batches refreshes a read-only, bounded inventory off the 
 
 ### Direct and saved endpoints
 If discovery fails, use Direct connection with the peer's actual numeric IP:PORT and canonical public key, obtained over a separate trusted channel. IPv6 addresses require brackets. The endpoint parser does not perform DNS or reachability checks. Saved endpoints can become stale after network changes; explicitly enter/select the new address, verify the identity during a transfer and update the saved endpoint if appropriate. Removing a saved endpoint does not cancel an existing transfer or queue entry. Inspect the active/queued transfer controls separately. No endpoint/key material is added to diagnostic log events.
+
+## Connectivity and recovery
+
+- **Waiting for LAN** means the responder has no eligible IPv4 interface. Check Wi-Fi, VPN routing and any SHARECRAFT_INTERFACE override. Memberships refresh every five seconds. A stopped responder retries after up to ten seconds while sharing remains enabled.
+- **Remote devices** shows a countdown after a signaling failure. Retry now reconnects signaling only. After five consecutive failures, use Connect. If ICE gathers no candidates, check for a non-loopback interface or an authenticated TURN relay. A virtual network test verifies the encrypted channel independently of host network access.
+- If backup fails, choose a writable private folder without an existing ShareCraft-identity.scid. If the source changed after unlock, restart and verify the active identity. A failed backup restore leaves existing identity files intact. Deleting a keychain item cannot recover the original passphrase.
+- Disabling result notifications invalidates pending result actions. Windows retries notification initialization on the next request. Use the test alert and check the OS notification settings if no banner appears.

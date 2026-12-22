@@ -78,7 +78,7 @@ use sharecraft::display_path;
 use widgets::{Input,Icon,button,tab,switch,panel,progress,device_avatar,heading,title,subtitle};
 
 struct Desktop{
-    rt:Runtime,page:Page,text_mode:bool,search:Editor,search_focus:FocusHandle,show_direct:bool,settings_section:SettingsSection,
+    root_focus:FocusHandle,initial_focus:bool,rt:Runtime,page:Page,text_mode:bool,search:Editor,search_focus:FocusHandle,show_direct:bool,settings_section:SettingsSection,
     peers:Vec<Peer>,selected:Option<String>,peer_details:bool,file_details:bool,refresh_metadata:bool,photo_menu:bool,
     scan:Option<mpsc::Receiver<std::io::Result<Vec<discovery::Peer>>>>,
     notice:String,notice_timer:notice_timer::NoticeTimer,opening_picker:bool,
@@ -99,7 +99,7 @@ struct Desktop{
     log_filter:diagnostics::Level,log_snapshot:Option<Vec<String>>,log_limit:usize,
     picker_status:Option<&'static str>,credential_status:Option<&'static str>,
     health_busy:bool,health_results:Vec<String>,
-    history_view:history_view::View,
+    history_busy:bool,history_view:history_view::View,
     unlock_credential_busy:bool,unlock_credential_confirm:bool,unlock_enroll:bool,
     unlock_password:Zeroizing<Vec<u8>>,unlock_focus:FocusHandle,
     #[cfg(target_os="macos")]
@@ -163,7 +163,7 @@ impl Desktop{
             }
             controller
         };
-        Self{quit_prompt:false,network_edit:None,remote_ca_path:rt.settings.remote.ca_certificate.clone(),photo:photo::preview(&rt.settings),remote_enabled,remote_startup,remote_relay_only,remote_advertise,remote_query,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]turn_secret:None,#[cfg(feature="remote-connectivity")]turn_keychain_busy:false,#[cfg(feature="remote-connectivity")]turn_url:Editor::default(),#[cfg(feature="remote-connectivity")]turn_user:Editor::default(),#[cfg(feature="remote-connectivity")]turn_password:Zeroizing::new(Vec::with_capacity(1024)),#[cfg(feature="remote-connectivity")]turn_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_controller,#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_text:Editor::default(),#[cfg(feature="remote-connectivity")]remote_text_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,text_mode:false,search:Editor::default(),search_focus:cx.focus_handle(),show_direct:false,settings_section:SettingsSection::Profile,peers:Vec::new(),selected:None,peer_details:false,file_details:false,refresh_metadata:false,photo_menu:false,scan:None,notice:String::new(),notice_timer:Default::default(),opening_picker:false,auto_scan,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,ime:Default::default(),integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,retry_files:HashMap::new(),send_queue:send_queue::Queue::default(),review:Default::default(),review_focus:cx.focus_handle(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),log_filter:diagnostics::Level::Trace,log_snapshot:None,log_limit:8,picker_status:None,credential_status:None,health_busy:false,health_results:Vec::new(),history_view:Default::default(),unlock_credential_busy:false,unlock_credential_confirm:false,unlock_enroll:false,unlock_password:Zeroizing::new(Vec::with_capacity(1024)),unlock_focus:cx.focus_handle(),#[cfg(target_os="macos")]show_inbox:false,#[cfg(target_os="macos")]share_inbox:Default::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
+        Self{root_focus:cx.focus_handle(),initial_focus:true,quit_prompt:false,network_edit:None,remote_ca_path:rt.settings.remote.ca_certificate.clone(),photo:photo::preview(&rt.settings),remote_enabled,remote_startup,remote_relay_only,remote_advertise,remote_query,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]turn_secret:None,#[cfg(feature="remote-connectivity")]turn_keychain_busy:false,#[cfg(feature="remote-connectivity")]turn_url:Editor::default(),#[cfg(feature="remote-connectivity")]turn_user:Editor::default(),#[cfg(feature="remote-connectivity")]turn_password:Zeroizing::new(Vec::with_capacity(1024)),#[cfg(feature="remote-connectivity")]turn_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_controller,#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_text:Editor::default(),#[cfg(feature="remote-connectivity")]remote_text_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,text_mode:false,search:Editor::default(),search_focus:cx.focus_handle(),show_direct:false,settings_section:SettingsSection::Profile,peers:Vec::new(),selected:None,peer_details:false,file_details:false,refresh_metadata:false,photo_menu:false,scan:None,notice:String::new(),notice_timer:Default::default(),opening_picker:false,auto_scan,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,ime:Default::default(),integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,retry_files:HashMap::new(),send_queue:send_queue::Queue::default(),review:Default::default(),review_focus:cx.focus_handle(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),log_filter:diagnostics::Level::Trace,log_snapshot:None,log_limit:8,picker_status:None,credential_status:None,health_busy:false,health_results:Vec::new(),history_busy:false,history_view:Default::default(),unlock_credential_busy:false,unlock_credential_confirm:false,unlock_enroll:false,unlock_password:Zeroizing::new(Vec::with_capacity(1024)),unlock_focus:cx.focus_handle(),#[cfg(target_os="macos")]show_inbox:false,#[cfg(target_os="macos")]share_inbox:Default::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
     }
     fn tick(&mut self){
         self.notice_timer.update(&mut self.notice,Instant::now());
@@ -225,7 +225,7 @@ impl Desktop{
     }
     fn refresh(&mut self){
         if self.scan.is_some(){return;}
-        self.next_scan=Instant::now()+Duration::from_secs(20);
+        self.next_scan=Instant::now()+Duration::from_secs(self.rt.settings.scan_seconds);
         diagnostics::record(Event::DiscoveryStarted);
         let key=self.rt.key.clone();
         let(tx,rx)=mpsc::sync_channel(1);
@@ -740,6 +740,14 @@ impl Desktop{
             .child(subtitle(if self.rt.settings.remote.relay_only{"Remote transport: TURN relay required"}else{"Remote transport: automatic ICE"},c))
             .child(subtitle(if controller.status.is_empty(){"Disconnected".to_string()}else{controller.status.clone()},c))
             .child(subtitle("Connect manually or enable Connect after unlock in Settings. Listening resumes after a job or temporary disconnect. Transfers are never retried. Only one remote job at a time.",c));
+        if let Some(seconds)=controller.reconnect.retry_in(Instant::now()){
+            body=body.child(div().flex().gap_2().items_center()
+                .child(subtitle(format!("Reconnecting in {seconds}s"),c))
+                .child(button("retry-signaling","Retry now",c,false,cx.listener(|this,_,_,cx|{
+                    if this.remote_controller.reconnect.retry_in(Instant::now()).is_some(){this.remote_controller.reconnect.enable(Instant::now());}
+                    cx.notify();
+                }))));
+        }
         if controller.running()||controller.reconnect.wanted(){
             body=body.child(button("remote-disconnect","Disconnect / stop reconnecting",c,false,cx.listener(|this,_,_,cx|{this.remote_controller.disconnect();cx.notify();})));
         }else if self.remote_job.is_none(){
@@ -811,57 +819,7 @@ impl Desktop{
         let input=Input{colors:c,focused,empty:editor.is_empty(),placeholder:hint,error};
         let mut field=input.frame(("edit",u32::from(which)),&focus).debug_selector(move||format!("field-{which}"));
         if which==14{field=field.flex().items_center().gap_2().child(Icon::Search.draw(c.muted,17.));}
-        {
-            let (text,marked,selected,_)=self.input_snapshot(which);
-            let styled=native_input::message_text(&text,marked,selected.clone(),focused,input.placeholder,c);
-            let layout=styled.layout().clone();
-            let click_layout=layout.clone();let drag_layout=layout.clone();
-            let click_text=text.clone();let drag_text=text.clone();
-            let input_focus=focus.clone();let click_focus=focus.clone();
-            let slot=self.ime.geometry.clone();let entity=cx.entity();
-            field=field.child(styled)
-                .child(gpui::canvas(|_,_,_|(),move|bounds,(),window,cx|{
-                    if input_focus.is_focused(window){
-                        if selected.is_empty(){
-                            if let Some(origin)=layout.position_for_index(selected.start){
-                                window.paint_quad(gpui::fill(Bounds::new(origin,size(px(1.5),layout.line_height())),rgb(c.focus)));
-                            }
-                        }
-                        *slot.borrow_mut()=Some(native_input::Geometry{owner:which,text,layout,field:bounds});
-                        window.handle_input(&input_focus,gpui::ElementInputHandler::new(bounds,entity),cx);
-                    }
-                }).absolute().size_full().top_0().left_0())
-                .on_mouse_down(gpui::MouseButton::Left,cx.listener(move|this,event:&gpui::MouseDownEvent,window,cx|{
-                    window.focus(&click_focus);
-                    // Do not discard an in-progress native composition with a pointer event.
-                    this.ime.drag_owner=None;
-                    if !this.ime.active(which)&&this.input_editor(which).text()==click_text{
-                        let index=native_input::pointer_index(&click_layout,&click_text,event.position);
-                        let editor=this.input_parts(which).1;
-                        if !event.modifiers.shift&&event.click_count>=3{editor.select_line_at(index);}
-                        else if !event.modifiers.shift&&event.click_count==2{editor.select_word_at(index);}
-                        else{
-                            editor.pointer_select(index,event.modifiers.shift);
-                            this.ime.drag_owner=Some(which);
-                        }
-                    }
-                    cx.notify();
-                }))
-                .on_mouse_move(cx.listener(move|this,event:&gpui::MouseMoveEvent,window,cx|{
-                    if !event.dragging(){if this.ime.drag_owner==Some(which){this.ime.drag_owner=None;}return;}
-                    if this.ime.drag_owner==Some(which)&&this.input_owner_for_render(window)==Some(which)
-                        &&!this.ime.active(which)&&this.input_editor(which).text()==drag_text{
-                        let index=native_input::pointer_index(&drag_layout,&drag_text,event.position);
-                        this.input_parts(which).1.pointer_select(index,true);cx.notify();
-                    }
-                }))
-                .on_mouse_up(gpui::MouseButton::Left,cx.listener(move|this,_,_,_|{
-                    if this.ime.drag_owner==Some(which){this.ime.drag_owner=None;}
-                }))
-                .on_mouse_up_out(gpui::MouseButton::Left,cx.listener(move|this,_,_,_|{
-                    if this.ime.drag_owner==Some(which){this.ime.drag_owner=None;}
-                }));
-        }
+        let field=self.native_field(field,which,focus.clone(),focused,input,c,cx);
         input.wrap(field.on_key_down(cx.listener(move|this,event:&KeyDownEvent,_,cx|{
                 if this.ime.active(which){if event.keystroke.key=="escape"{this.ime.cancel();cx.stop_propagation();cx.notify();}return;}
                 #[cfg(feature="remote-connectivity")]
@@ -1426,6 +1384,21 @@ impl Desktop{
         for job in terminal{body=body.child(self.job_card(job,c,cx));}
         body
     }
+    fn edit_history(&mut self,entry:Option<sharecraft::state::HistoryEntry>,cx:&mut Context<Self>){
+        if self.history_busy{return;}
+        let Some(history)=self.rt.history.clone()else{return;};
+        self.history_busy=true;
+        let message=if entry.is_some(){"Record removed."}else{"History cleared."};
+        let background=cx.background_executor().clone();
+        cx.spawn(async move|view,cx|{
+            let result=background.spawn(async move{match entry{
+                Some(entry)=>history.remove(&entry),None=>history.clear()
+            }}).await;
+            let _=view.update(cx,|this,cx|{
+                this.history_busy=false;this.report(result,message);cx.notify();
+            });
+        }).detach();
+    }
     fn history(&self,c:Colors,cx:&mut Context<Self>)->Div{
         use history_view::{Direction,Outcome};
         let mut body=div().flex().flex_col().gap_2().child(widgets::page_heading("History")).child(subtitle("Redacted local history; no names, text, keys or file paths.",c));
@@ -1445,6 +1418,10 @@ impl Desktop{
                         this.history_view.period=period;this.history_view.page=0;cx.notify();
                     })));
                 }
+                periods=periods.child(button("history-order",if self.history_view.oldest_first{"Oldest first"}else{"Newest first"},c,false,cx.listener(|this,_,_,cx|{
+                    this.history_view.oldest_first=!this.history_view.oldest_first;this.history_view.page=0;cx.notify();
+                }))).child(button("history-reset","Reset filters",c,false,cx.listener(|this,_,_,cx|{this.history_view=Default::default();cx.notify();})));
+                if self.history_busy{return body.child(subtitle("Updating history…",c));}
                 let entries=self.history_view.filtered(h.entries());
                 let (page,pages,range)=self.history_view.range(entries.len());
                 body=body.child(directions).child(outcomes).child(periods)
@@ -1465,7 +1442,7 @@ impl Desktop{
                             .child(button("cancel-history-clear","Cancel",c,false,cx.listener(|this,_,_,cx|{this.history_view.confirm_clear=false;cx.notify();})))
                             .child(button("confirm-history-clear","Clear all history",c,true,cx.listener(|this,_,_,cx|{
                                 this.history_view.confirm_clear=false;this.history_view.page=0;
-                                if let Some(history)=this.rt.history.clone(){let r=history.clear();this.report(r,"History cleared.");}cx.notify();
+                                this.edit_history(None,cx);cx.notify();
                             })))));
                 }
                 body=body.child(subtitle(history_view::summary(&entries),c));
@@ -1489,7 +1466,7 @@ impl Desktop{
                         row=row.child(button(format!("history-cancel-{index}"),"Cancel",c,false,cx.listener(|this,_,_,cx|{this.history_view.remove=None;cx.notify();})))
                             .child(button(format!("history-delete-{index}"),"Remove record",c,true,cx.listener(move|this,_,_,cx|{
                                 this.history_view.remove=None;
-                                if let Some(h)=&this.rt.history{let result=h.remove(&entry);this.report(result,"Record removed.");}
+                                this.edit_history(Some(entry.clone()),cx);
                                 cx.notify();
                             })));
                     }else{
@@ -1558,6 +1535,27 @@ impl Desktop{
     }
     fn clear_unlock_enrollment(&mut self){
         self.unlock_enroll=false;self.unlock_password.zeroize();self.unlock_password.clear();
+    }
+    fn backup_identity(&mut self,cx:&mut Context<Self>){
+        if self.opening_picker||!self.rt.persistent_identity{return;}
+        let Some(slot)=self.rt.unlock_credential_slot.clone()else{return;};
+        self.opening_picker=true;
+        let picker=cx.prompt_for_paths(PathPromptOptions{files:false,directories:true,multiple:false,prompt:Some("Choose a private folder for ShareCraft-identity.scid".into())});
+        let background=cx.background_executor().clone();
+        cx.spawn(async move|view,cx|{
+            let result=match picker.await{
+                Ok(Ok(Some(paths))) if paths.len()==1=>Some(background.spawn(async move{
+                    identity_store::export_encrypted(&identity_store::default_path()?,&slot,&paths[0])
+                }).await),
+                Ok(Ok(_))=>None,
+                _=>Some(Err(std::io::Error::other("Directory picker unavailable"))),
+            };
+            let _=view.update(cx,|this,cx|{
+                this.opening_picker=false;
+                if let Some(result)=result{this.report(result,"Saved ShareCraft-identity.scid. Keep your passphrase to restore it.");}
+                cx.notify();
+            });
+        }).detach();
     }
     fn enroll_unlock_credential(&mut self,cx:&mut Context<Self>){
         if self.unlock_credential_busy||!self.unlock_enroll||!self.rt.persistent_identity{return;}
@@ -1651,6 +1649,7 @@ impl Desktop{
         if self.settings_section==SettingsSection::Diagnostics{return body.child(self.diagnostics(c,cx));}
         if self.settings_section==SettingsSection::About{
             return body.child(panel(c).child(div().flex().gap_2().items_center().child(widgets::logo()).child(title("ShareCraft")))
+                .child(subtitle(if cfg!(target_os="macos"){"⌘1 Devices   ⌘2 Transfers   ⌘3 History   ⌘4 Settings   ⌘F Find a device"}else{"Ctrl+1 Devices   Ctrl+2 Transfers   Ctrl+3 History   Ctrl+4 Settings   Ctrl+F Find a device"},c))
                 .child(subtitle(format!("Desktop {} · Build {}",env!("CARGO_PKG_VERSION"),env!("SHARECRAFT_REVISION")),c)));
         }
         if self.settings_section==SettingsSection::Profile{
@@ -1676,11 +1675,19 @@ impl Desktop{
             body=body.child(widgets::section(Icon::Person,"Your device",c)).child(profile);
         }
         if self.settings_section==SettingsSection::Network{
+            let mut interval=div().flex().items_center().gap_2().flex_wrap().child("Refresh interval");
+            for (seconds,label) in [(10,"10s"),(20,"20s"),(60,"60s")]{
+                interval=interval.child(tab(label,label,c,s.scan_seconds==seconds,cx.listener(move|this,_,_,cx|{
+                    let mut next=this.rt.settings.clone();next.scan_seconds=seconds;this.save(next);
+                    this.next_scan=Instant::now()+Duration::from_secs(this.rt.settings.scan_seconds);cx.notify();
+                })));
+            }
             body=body.child(panel(c).child("Local discovery")
                 .child(switch("visible","Visible to nearby devices",c,s.discoverable,cx.listener(|this,_,_,cx|{
                     let r=this.rt.set_visibility(!this.rt.settings.discoverable);this.report(r,"LAN visibility updated.");cx.notify();
                 })))
                 .child(switch("settings-auto-refresh","Auto-refresh devices",c,self.auto_scan,cx.listener(|this,_,_,cx|{this.set_auto_refresh();cx.notify();})))
+                .when(self.auto_scan,|d|d.child(interval))
                 .child(subtitle(if self.rt.discovery_status=="Hidden; direct IP works"{"Hidden on LAN".into()}else{self.rt.discovery_status.clone()},c).truncate())
                 .child(subtitle("Listening address",c)).child(self.field(2,c,window,cx))
                 .child(subtitle("Press Enter or leave the field to apply the address.",c)))
@@ -1721,12 +1728,13 @@ impl Desktop{
                                 .child(button("save-unlock","Verify and save",c,true,cx.listener(|this,_,_,cx|{this.enroll_unlock_credential(cx);cx.notify();}))));
                     }else{
                         credential=credential.child(div().flex().flex_wrap().gap_2()
+                            .child(button("backup-identity","Back up identity",c,false,cx.listener(|this,_,_,cx|this.backup_identity(cx))))
                             .child(button("enroll-unlock","Save in keychain",c,false,cx.listener(|this,_,_,cx|{this.unlock_enroll=true;cx.notify();})))
                             .child(button("check-unlock","Check credential",c,false,cx.listener(|this,_,_,cx|{this.check_unlock_credential(cx);cx.notify();})))
                             .child(button("remove-unlock-credential","Remove credential",c,false,cx.listener(|this,_,_,cx|{this.unlock_credential_confirm=true;cx.notify();}))));
                     }
                 }
-                credential.child(switch("history-setting","Keep history after restart",c,s.retain_history,cx.listener(|this,_,_,cx|{let mut next=this.rt.settings.clone();next.retain_history=!next.retain_history;this.save(next);cx.notify();})))
+                credential.child(switch("history-setting","Keep history after restart",c,s.retain_history,cx.listener(|this,_,_,cx|{let mut next=this.rt.settings.clone();if this.history_busy{this.notice="Wait for the history update to finish.".into();cx.notify();return;}next.retain_history=!next.retain_history;this.save(next);cx.notify();})))
             });
             let mut themes=widgets::segments(c);
             for (theme,label,icon,id,_) in Theme::OPTIONS{
@@ -2026,6 +2034,7 @@ impl Desktop{
 }
 impl Render for Desktop{
     fn render(&mut self,window:&mut Window,cx:&mut Context<Self>)->impl IntoElement{
+        if std::mem::take(&mut self.initial_focus){window.focus(&self.root_focus);}
         // Commit complete network fields on blur or Enter, never a partial port while typing.
         if let Some(field)=self.network_edit{
             let focused=if field==2{self.listen_focus.is_focused(window)}else{self.remote_focus[usize::from(field-5)].is_focused(window)};
@@ -2072,7 +2081,20 @@ impl Render for Desktop{
         };
         // GPUI consumes a drop on the innermost matching element first, so
         // dropping on a device keeps its explicit recipient assignment.
-        div().id("desktop-window").size_full().relative().flex().bg(rgb(c.bg)).text_color(rgb(c.text))
+        let blocked=overlay.is_some()||self.quit_prompt;
+        div().id("desktop-window").track_focus(&self.root_focus)
+            .on_key_down(cx.listener(move|this,event:&KeyDownEvent,window,cx|{
+                let k=&event.keystroke;
+                if blocked||this.opening_picker||k.modifiers.alt||k.modifiers.shift||!(k.modifiers.control||k.modifiers.platform){return;}
+                if this.input_owner_for_render(window).is_some_and(|which|this.ime.active(which)){return;}
+                let page=match k.key.as_str(){
+                    "1"|"f"=>Page::Devices,"2"=>Page::Transfers,"3"=>Page::History,"4"=>Page::Settings,_=>return
+                };
+                this.navigate(page);
+                if k.key=="f"{this.search.select_all();window.focus(&this.search_focus);}
+                else{window.focus(&this.root_focus);}
+                cx.stop_propagation();cx.notify();
+            })).size_full().relative().flex().bg(rgb(c.bg)).text_color(rgb(c.text))
             .on_drop(cx.listener(|this,paths:&ExternalPaths,_,cx|{
                 this.stage_window_drop(paths.paths().to_vec());
                 cx.notify();
@@ -2123,8 +2145,8 @@ struct Launch{
     password_focus:FocusHandle,confirm_focus:FocusHandle,
     setup_photo:Option<std::sync::Arc<gpui::RenderImage>>,
     avatar_menu:bool,advanced:bool,last_step:Option<SetupStep>,
-    setup_name:Editor,setup_name_focus:FocusHandle,setup_listen:Editor,setup_listen_focus:FocusHandle,
-    replacement:bool,original_slot:Option<String>,remember:bool,checked_keychain:bool,keychain_busy:bool,forget_confirm:bool,
+    ime:native_input::State,setup_name:Editor,setup_name_focus:FocusHandle,setup_listen:Editor,setup_listen_focus:FocusHandle,
+    restore_source:Option<PathBuf>,replacement:bool,original_slot:Option<String>,remember:bool,checked_keychain:bool,keychain_busy:bool,forget_confirm:bool,
     starting:Option<mpsc::Receiver<std::io::Result<Ready>>>,
     desktop:Option<gpui::Entity<Desktop>>,
     notice:String,picking:bool,
@@ -2164,7 +2186,7 @@ impl Launch{
         let setup_name=Editor::new(settings.as_ref().map(|s|s.device_name.clone()).unwrap_or_default());
         let setup_listen=Editor::new(settings.as_ref().map(|s|s.listen.to_string()).unwrap_or_default());
         let step=if settings.as_ref().is_some_and(|s|setup_flow::receive_path(s).is_ok()){SetupStep::Identity}else{SetupStep::Profile};
-        Self{setup_photo:settings.as_ref().and_then(photo::preview),avatar_menu:false,advanced:false,last_step:None,settings,path,step,identity_path,mode,setup_name,setup_name_focus:cx.focus_handle(),setup_listen,setup_listen_focus:cx.focus_handle(),password:Zeroizing::new(Vec::with_capacity(1024)),confirmation:Zeroizing::new(Vec::with_capacity(1024)),password_focus:cx.focus_handle(),confirm_focus:cx.focus_handle(),replacement:false,original_slot:None,remember:false,checked_keychain:false,keychain_busy:false,forget_confirm:false,starting:None,desktop:None,notice,picking:false,initial_paths,instance,native_events,tray:None,tray_retry:None,tray_pixels:None,close_policy,last_status:None}
+        Self{setup_photo:settings.as_ref().and_then(photo::preview),avatar_menu:false,advanced:false,last_step:None,settings,path,step,identity_path,mode,ime:Default::default(),setup_name,setup_name_focus:cx.focus_handle(),setup_listen,setup_listen_focus:cx.focus_handle(),password:Zeroizing::new(Vec::with_capacity(1024)),confirmation:Zeroizing::new(Vec::with_capacity(1024)),password_focus:cx.focus_handle(),confirm_focus:cx.focus_handle(),restore_source:None,replacement:false,original_slot:None,remember:false,checked_keychain:false,keychain_busy:false,forget_confirm:false,starting:None,desktop:None,notice,picking:false,initial_paths,instance,native_events,tray:None,tray_retry:None,tray_pixels:None,close_policy,last_status:None}
     }
     fn stage_launch(&mut self,paths:Vec<PathBuf>,window:&mut Window,cx:&mut Context<Self>){
         foreground(window,cx);
@@ -2311,6 +2333,27 @@ impl Launch{
         }
     }
     fn busy(&self)->bool{self.starting.is_some()||self.keychain_busy}
+    fn choose_backup(&mut self,cx:&mut Context<Self>){
+        if self.busy()||self.picking||self.mode!=IdentityMode::Create||self.replacement{return;}
+        self.clear_secrets();self.notice.clear();
+        if self.restore_source.take().is_some(){cx.notify();return;}
+        self.picking=true;
+        let picker=cx.prompt_for_paths(PathPromptOptions{files:true,directories:false,multiple:false,prompt:Some("Choose an encrypted ShareCraft identity (.scid)".into())});
+        cx.spawn(async move|view,cx|{
+            let result=picker.await;
+            let _=view.update(cx,|this,cx|{
+                this.picking=false;
+                if this.mode!=IdentityMode::Create||this.replacement||this.step!=SetupStep::Identity{return;}
+                this.clear_secrets();
+                match result{
+                    Ok(Ok(Some(paths))) if paths.len()==1=>{this.restore_source=paths.into_iter().next();this.last_step=None;}
+                    Ok(Ok(_))=>{}
+                    _=>this.notice="Native file picker unavailable.".into(),
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
     fn choose(&mut self,cx:&mut Context<Self>){
         if self.picking||self.busy(){return;}
         self.picking=true;
@@ -2336,6 +2379,7 @@ impl Launch{
         }).detach();
     }
     fn advance_setup(&mut self){
+        if self.ime.active(1)||self.ime.active(2){return;}
         if self.busy()||self.picking{return;}
         let Some(settings)=self.settings.as_ref()else{return;};
         let mut draft=settings.clone();
@@ -2394,6 +2438,8 @@ impl Launch{
         if let Err(e)=settings.validate(){self.notice=format!("Invalid setup settings: {e}. Check device name and network.");return;}
         let mode=self.mode;
         if mode==IdentityMode::Unavailable{return;}
+        let restore_source=self.restore_source.clone();
+        if restore_source.is_some()&&(mode!=IdentityMode::Create||self.replacement||std::env::var_os("SHARECRAFT_IDENTITY").is_some()){return;}
         let backup_slot=if self.replacement {
             if mode!=IdentityMode::Create||std::env::var_os("SHARECRAFT_IDENTITY").is_some(){return;}
             let Some(slot)=self.original_slot.clone() else{return;};
@@ -2415,6 +2461,10 @@ impl Launch{
                         })?;
                         (key,Some(slot))
                     },
+                    IdentityMode::Create if restore_source.is_some()=>{
+                        let (key,slot)=identity_store::restore_new(restore_source.as_deref().unwrap(),&id_path,&secret)?;
+                        (key,Some(slot))
+                    }
                     IdentityMode::Create=>{
                         let key=identity();
                         let slot=if let Some(old)=backup_slot{
@@ -2544,7 +2594,7 @@ impl Launch{
                 self.starting=None;self.clear_secrets();
                 // Creation can succeed even if a later listener/config step fails.
                 if self.mode==IdentityMode::Create&&self.identity_path.as_ref().is_some_and(|p|std::fs::symlink_metadata(p).is_ok()){
-                    self.mode=IdentityMode::Existing;self.replacement=false;self.original_slot=None;self.last_step=None;
+                    self.mode=IdentityMode::Existing;self.restore_source=None;self.replacement=false;self.original_slot=None;self.last_step=None;
                 }
                 self.notice=e.to_string();cx.notify();
             }
@@ -2556,11 +2606,15 @@ impl Launch{
         let (editor,focus)=if listen{(&self.setup_listen,&self.setup_listen_focus)}else{(&self.setup_name,&self.setup_name_focus)};
         let focus=focus.clone();let focused=focus.is_focused(window);
         let input=Input{colors:c,focused,empty:editor.is_empty(),placeholder:if listen{"0.0.0.0:52638"}else{"Enter device name"},error:widgets::profile_error(listen,editor.text())};
-        input.wrap(input.frame(if listen{"setup-listen"}else{"setup-device-name"},&focus)
-            .child(editor.display(focused,input.placeholder))
-            .on_click(move|_,window,_|window.focus(&focus))
-            .on_key_down(cx.listener(move|this,event:&KeyDownEvent,_,cx|{
+        let which=if listen{2}else{1};
+        let field=input.frame(if listen{"setup-listen"}else{"setup-device-name"},&focus);
+        let field=self.native_field(field,which,focus.clone(),focused,input,c,cx);
+        input.wrap(field.on_key_down(cx.listener(move|this,event:&KeyDownEvent,window,cx|{
                 if this.busy(){return;}
+                if this.ime.active(which){
+                    if event.keystroke.key=="escape"{this.ime.cancel();cx.stop_propagation();cx.notify();}
+                    return;
+                }
                 let k=&event.keystroke;let shift=k.modifiers.shift;
                 let shortcut=(k.modifiers.control||k.modifiers.platform)&&!k.modifiers.alt;
                 let editor=if listen{&mut this.setup_listen}else{&mut this.setup_name};
@@ -2581,7 +2635,9 @@ impl Launch{
                 }}else{match k.key.as_str(){
                     "left"=>editor.left(shift),"right"=>editor.right(shift),"home"=>editor.home(shift,true),"end"=>editor.end(shift,true),
                     "backspace"=>editor.backspace(),"delete"=>editor.delete(),
-                    _=>if let Some(text)=&k.key_char{result=editor.insert(text,256,false);}else{return;},
+                    "enter"=>this.advance_setup(),
+                    "tab" if this.advanced=>window.focus(if listen{&this.setup_name_focus}else{&this.setup_listen_focus}),
+                    _=>return,
                 }}
                 if let Err(message)=result{this.notice=message.into();}
                 cx.stop_propagation();cx.notify();
@@ -2621,27 +2677,6 @@ impl Launch{
     }
 }
 
-impl gpui::EntityInputHandler for Launch{
-    fn text_for_range(&mut self,_:std::ops::Range<usize>,_:&mut Option<std::ops::Range<usize>>,_:&mut Window,_:&mut Context<Self>)->Option<String>{None}
-    fn selected_text_range(&mut self,_:bool,window:&mut Window,_:&mut Context<Self>)->Option<gpui::UTF16Selection>{
-        let value=if self.password_focus.is_focused(window){&self.password}else if self.confirm_focus.is_focused(window){&self.confirmation}else{return None};
-        let end=unlock::end(value);
-        Some(gpui::UTF16Selection{range:end..end,reversed:false})
-    }
-    fn marked_text_range(&self,_:&mut Window,_:&mut Context<Self>)->Option<std::ops::Range<usize>>{None}
-    fn unmark_text(&mut self,_:&mut Window,_:&mut Context<Self>){}
-    fn replace_and_mark_text_in_range(&mut self,_:Option<std::ops::Range<usize>>,_:&str,_:Option<std::ops::Range<usize>>,_:&mut Window,_:&mut Context<Self>){}
-    fn replace_text_in_range(&mut self,range:Option<std::ops::Range<usize>>,text:&str,window:&mut Window,cx:&mut Context<Self>){
-        if self.busy()||self.step!=SetupStep::Identity||self.desktop.is_some(){return;}
-        let value=if self.password_focus.is_focused(window){&mut self.password}
-            else if self.confirm_focus.is_focused(window)&&self.mode==IdentityMode::Create{&mut self.confirmation}
-            else{return;};
-        if !unlock::replace(value,range,text){self.notice="Input rejected. Check the passphrase or paste it as one line.".into();}
-        cx.notify();
-    }
-    fn bounds_for_range(&mut self,_:std::ops::Range<usize>,bounds:Bounds<gpui::Pixels>,_:&mut Window,_:&mut Context<Self>)->Option<Bounds<gpui::Pixels>>{Some(bounds)}
-    fn character_index_for_point(&mut self,_:gpui::Point<gpui::Pixels>,_:&mut Window,_:&mut Context<Self>)->Option<usize>{None}
-}
 #[test] fn secret_commits_are_bounded_and_masked(){
     let mut value=Zeroizing::new(Vec::new());unlock::replace(&mut value,None,"päss");assert_eq!(masked(&value),"••••");
     unlock::replace(&mut value,None,"a\nb");unlock::replace(&mut value,None,&"x".repeat(1024));assert_eq!(value.as_slice(),"päss".as_bytes());
@@ -2733,3 +2768,67 @@ fn main(){
     });
     diagnostics::flush();
 }
+
+// Keep pointer selection, native caret placement and composition identical in setup and the main window.
+macro_rules! native_field_renderer {
+    ($view:ty) => {
+    impl $view {
+        fn native_field(&self,mut field:gpui::Stateful<Div>,which:u8,focus:FocusHandle,focused:bool,input:Input,c:Colors,cx:&mut Context<Self>)->gpui::Stateful<Div>{
+        {
+            let (text,marked,selected,_)=self.input_snapshot(which);
+            let styled=native_input::message_text(&text,marked,selected.clone(),focused,input.placeholder,c);
+            let layout=styled.layout().clone();
+            let click_layout=layout.clone();let drag_layout=layout.clone();
+            let click_text=text.clone();let drag_text=text.clone();
+            let input_focus=focus.clone();let click_focus=focus.clone();
+            let slot=self.ime.geometry.clone();let entity=cx.entity();
+            field=field.child(styled)
+                .child(gpui::canvas(|_,_,_|(),move|bounds,(),window,cx|{
+                    if input_focus.is_focused(window){
+                        if selected.is_empty(){
+                            if let Some(origin)=layout.position_for_index(selected.start){
+                                window.paint_quad(gpui::fill(Bounds::new(origin,size(px(1.5),layout.line_height())),rgb(c.focus)));
+                            }
+                        }
+                        *slot.borrow_mut()=Some(native_input::Geometry{owner:which,text,layout,field:bounds});
+                        window.handle_input(&input_focus,gpui::ElementInputHandler::new(bounds,entity),cx);
+                    }
+                }).absolute().size_full().top_0().left_0())
+                .on_mouse_down(gpui::MouseButton::Left,cx.listener(move|this,event:&gpui::MouseDownEvent,window,cx|{
+                    window.focus(&click_focus);
+                    // Do not discard an in-progress native composition with a pointer event.
+                    this.ime.drag_owner=None;
+                    if !this.ime.active(which)&&this.input_editor(which).text()==click_text{
+                        let index=native_input::pointer_index(&click_layout,&click_text,event.position);
+                        let editor=this.input_parts(which).1;
+                        if !event.modifiers.shift&&event.click_count>=3{editor.select_line_at(index);}
+                        else if !event.modifiers.shift&&event.click_count==2{editor.select_word_at(index);}
+                        else{
+                            editor.pointer_select(index,event.modifiers.shift);
+                            this.ime.drag_owner=Some(which);
+                        }
+                    }
+                    cx.notify();
+                }))
+                .on_mouse_move(cx.listener(move|this,event:&gpui::MouseMoveEvent,window,cx|{
+                    if !event.dragging(){if this.ime.drag_owner==Some(which){this.ime.drag_owner=None;}return;}
+                    if this.ime.drag_owner==Some(which)&&this.input_owner_for_render(window)==Some(which)
+                        &&!this.ime.active(which)&&this.input_editor(which).text()==drag_text{
+                        let index=native_input::pointer_index(&drag_layout,&drag_text,event.position);
+                        this.input_parts(which).1.pointer_select(index,true);cx.notify();
+                    }
+                }))
+                .on_mouse_up(gpui::MouseButton::Left,cx.listener(move|this,_,_,_|{
+                    if this.ime.drag_owner==Some(which){this.ime.drag_owner=None;}
+                }))
+                .on_mouse_up_out(gpui::MouseButton::Left,cx.listener(move|this,_,_,_|{
+                    if this.ime.drag_owner==Some(which){this.ime.drag_owner=None;}
+                }));
+        }
+            field
+        }
+    }
+    };
+}
+native_field_renderer!(Desktop);
+native_field_renderer!(Launch);

@@ -102,8 +102,19 @@ pub fn scan(key: &SigningKey, duration: Duration) -> io::Result<Vec<Peer>> {
     }
     Ok(cache.into_peers())
 }
-pub struct Responder { reply:Arc<Mutex<Vec<u8>>>, stop: Arc<AtomicBool>, worker: Option<thread::JoinHandle<()>> }
+// Keep the socket alive across VPN, DHCP and Wi-Fi changes. Never block
+// the UI while enumerating interfaces or retrying a failed membership.
+fn reconcile_memberships(joined:&mut HashSet<Ipv4Addr>,available:HashSet<Ipv4Addr>,
+    mut update:impl FnMut(Ipv4Addr,bool)->bool){
+    joined.retain(|ip|available.contains(ip)||!update(*ip,false));
+    for ip in available{
+        if !joined.contains(&ip)&&update(ip,true){joined.insert(ip);}
+    }
+}
+pub struct Responder { online:Arc<AtomicBool>, reply:Arc<Mutex<Vec<u8>>>, stop: Arc<AtomicBool>, worker: Option<thread::JoinHandle<()>> }
 impl Responder {
+    pub fn online(&self)->bool{self.online.load(Ordering::Acquire)&&!self.stopped()}
+    pub fn stopped(&self)->bool{self.worker.as_ref().is_none_or(|w|w.is_finished())}
     pub fn update_advertisement(&self,name:&str,port:u16)->io::Result<()>{
         if port==0||name.trim().is_empty()||name.len()>256||name.chars().any(char::is_control){return Err(io::Error::other("invalid discovery name"));}
         let mut reply=self.reply.lock().unwrap();
@@ -131,23 +142,34 @@ pub fn start_responder(key: &SigningKey, name: &str, port: u16) -> io::Result<Re
     socket.set_reuse_address(true)?;
     socket.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED,PORT).into())?;
     let sock:UdpSocket=socket.into();
-    let mut joined = false;
-    for (ip,_) in interfaces()? {
-        joined |= sock.join_multicast_v4(&group(), &ip).is_ok();
+    if let Ok(selected)=std::env::var("SHARECRAFT_INTERFACE"){
+        selected.parse::<Ipv4Addr>().map_err(|_|io::Error::other("SHARECRAFT_INTERFACE must be an IPv4 address"))?;
     }
-    if !joined { eprintln!("Multicast unavailable, listening for broadcast discovery"); }
     sock.set_read_timeout(Some(Duration::from_millis(200)))?;
     let reply = serde_json::to_vec(&packet(key,name,port,true)).map_err(io::Error::other)?;
     let reply=Arc::new(Mutex::new(reply));
     let current=reply.clone();
     let id = public_id(key);
     let stop = Arc::new(AtomicBool::new(false));
+    let online=Arc::new(AtomicBool::new(false));
+    let ready=online.clone();
     let flag = stop.clone();
     let worker = thread::spawn(move || {
         let mut buf = [0; MAX_PACKET + 1];
         let mut window = Instant::now();
         let mut count = 0;
+        let mut joined=HashSet::new();
+        let mut refresh=Instant::now();
         while !flag.load(Ordering::Relaxed) {
+            if Instant::now()>=refresh{
+                let available:HashSet<_>=interfaces().unwrap_or_default().into_iter().map(|(ip,_)|ip).collect();
+                ready.store(!available.is_empty(),Ordering::Release);
+                reconcile_memberships(&mut joined,available,|ip,join|{
+                    if join{sock.join_multicast_v4(&group(),&ip).is_ok()}
+                    else{let _=sock.leave_multicast_v4(&group(),&ip);true}
+                });
+                refresh=Instant::now()+Duration::from_secs(5);
+            }
             match sock.recv_from(&mut buf) {
                 Ok((n,from)) if n <= MAX_PACKET => {
                     if window.elapsed() >= Duration::from_secs(1) { window = Instant::now(); count = 0; }
@@ -157,7 +179,7 @@ pub fn start_responder(key: &SigningKey, name: &str, port: u16) -> io::Result<Re
                         let mut probe = p;
                         let request = probe.request;
                         probe.discoverable = true; probe.port = 1;
-                        if !flag.load(Ordering::Acquire) && request && probe.public_key != id && probe.valid_peer() {
+                        if ready.load(Ordering::Acquire) && !flag.load(Ordering::Acquire) && request && probe.public_key != id && probe.valid_peer() {
                             count += 1;
                             let bytes=current.lock().unwrap().clone();
                             let _ = sock.send_to(&bytes,from);
@@ -170,7 +192,7 @@ pub fn start_responder(key: &SigningKey, name: &str, port: u16) -> io::Result<Re
             }
         }
     });
-    Ok(Responder { reply, stop, worker: Some(worker) })
+    Ok(Responder { online,reply, stop, worker: Some(worker) })
 }
 #[cfg(test)]
 mod tests {
@@ -179,7 +201,7 @@ mod tests {
     fn live_updates_preserve_advertised_identity(){
         let key=crate::identity();
         let bytes=serde_json::to_vec(&packet(&key,"old",1234,true)).unwrap();
-        let responder=Responder{reply:Arc::new(Mutex::new(bytes)),stop:Arc::new(AtomicBool::new(false)),worker:None};
+        let responder=Responder{online:Default::default(),reply:Arc::new(Mutex::new(bytes)),stop:Arc::new(AtomicBool::new(false)),worker:None};
         responder.update_advertisement("new",2345).unwrap();
         assert!(responder.update_advertisement("",1234).is_err());
         let info:Discovery=serde_json::from_slice(&responder.reply.lock().unwrap()).unwrap();
@@ -197,6 +219,16 @@ mod tests {
         let peer: Discovery = serde_json::from_value(legacy).unwrap();
         assert_eq!(peer.device_info.kind, platform());
         assert!(peer.device_info.os.is_none());
+    }
+    #[test] fn network_changes_retry_missing_memberships(){
+        let a=Ipv4Addr::new(192,168,1,2);let b=Ipv4Addr::new(10,0,0,2);
+        let mut joined=HashSet::from([a]);
+        reconcile_memberships(&mut joined,HashSet::from([a,b]),|ip,join|{assert_eq!((ip,join),(b,true));false});
+        assert_eq!(joined,HashSet::from([a]));
+        reconcile_memberships(&mut joined,HashSet::from([b]),|_,_|true);
+        assert_eq!(joined,HashSet::from([b]));
+        reconcile_memberships(&mut joined,HashSet::new(),|_,_|true);
+        assert!(joined.is_empty());
     }
     #[test] fn cache_updates_expiry_and_hidden() {
         let own = crate::identity(); let other = crate::identity();

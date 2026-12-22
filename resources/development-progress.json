@@ -9,12 +9,12 @@
     {
       "feature": "Device discovery",
       "label": "Device discovery",
-      "percent": 96
+      "percent": 100
     },
     {
       "feature": "Identity management",
       "label": "Identity management",
-      "percent": 95
+      "percent": 100
     },
     {
       "feature": "Native credential integration",
@@ -34,12 +34,12 @@
     {
       "feature": "Settings and configuration",
       "label": "Settings & configuration",
-      "percent": 96
+      "percent": 100
     },
     {
       "feature": "Transfer history",
       "label": "Transfer history",
-      "percent": 97
+      "percent": 100
     },
     {
       "feature": "Logging and diagnostics",
@@ -49,17 +49,17 @@
     {
       "feature": "Desktop GUI",
       "label": "Desktop GUI",
-      "percent": 91
+      "percent": 100
     },
     {
       "feature": "Graphical setup wizard",
       "label": "Graphical setup wizard",
-      "percent": 97
+      "percent": 100
     },
     {
       "feature": "CI and release automation",
       "label": "CI & release automation",
-      "percent": 95
+      "percent": 100
     },
     {
       "feature": "System tray integration",
@@ -69,7 +69,7 @@
     {
       "feature": "Native notifications",
       "label": "Native notifications",
-      "percent": 98
+      "percent": 100
     },
     {
       "feature": "Drag-and-drop sharing",
@@ -84,7 +84,7 @@
     {
       "feature": "WebRTC connectivity",
       "label": "WebRTC connectivity",
-      "percent": 89
+      "percent": 100
     },
     {
       "feature": "Native installation packages",
@@ -104,7 +104,7 @@
     {
       "feature": "Graphical text editing",
       "label": "Text editing",
-      "percent": 94
+      "percent": 100
     }
   ]
 }

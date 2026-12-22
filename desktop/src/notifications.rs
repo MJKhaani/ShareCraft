@@ -114,6 +114,8 @@ impl Notifier{
                 // One live action waiter per pending category. A desktop that never closes
                 // its notification cannot starve passive notification delivery.
                 #[cfg(windows)]
+                if delivery.is_err(){delivery=WindowsDelivery::new();}
+                #[cfg(windows)]
                 let outcome=delivery.as_mut().map_err(|e|std::io::Error::new(e.kind(),e.to_string())).and_then(|delivery|delivery.show(request,action_tx.clone(),
                     worker_generation.clone(),worker_review.clone(),worker_invitation.clone(),worker_shutdown.clone()));
                 #[cfg(target_os="macos")]
@@ -195,6 +197,15 @@ impl Notifier{
     }
     pub fn categories(&mut self,requests:bool,results:bool){
         if self.allow_requests==requests&&self.allow_results==results{return;}
+        // Retire in-flight results and their activation callbacks even if
+        // result delivery is switched back on before the worker catches up.
+        if self.allow_results&&!results{
+            self.generation.fetch_add(2,Ordering::AcqRel);
+            self.review|=self.review_live;
+            self.invitation|=self.invitation_live;
+            #[cfg(all(unix,not(target_os="macos"),not(test)))]
+            unix_result::invalidate();
+        }
         self.allow_requests=requests;self.allow_results=results;
         if !requests{
             self.review=false;self.invitation=false;self.review_live=false;self.invitation_live=false;
@@ -634,6 +645,13 @@ mod tests{
         n.categories(true,false);n.observe(Phase::Verify);n.observe(Phase::Failed);
         assert!(n.review&&!n.finished);
         n.categories(false,false);assert!(!n.review&&!n.finished);
+    }
+    #[test]fn result_opt_out_invalidates_outstanding_callbacks(){
+        let mut n=Notifier::new(true);
+        let request=Request{notice:Notice::Finished,generation:1,epoch:0};
+        n.observe(Phase::Verify);n.categories(true,false);n.categories(true,true);
+        assert!(!valid_action(&request,&n.generation,&n.review_epoch,&n.invitation_epoch));
+        assert!(n.review&&n.allow_results);
     }
     #[test]fn opt_out_does_not_queue(){
         let mut n=Notifier::new(false);

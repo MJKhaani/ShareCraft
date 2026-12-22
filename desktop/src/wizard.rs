@@ -285,7 +285,9 @@ impl Launch {
                     .child("Confirm passphrase")
                     .child(self.secret_field(true, c, window, cx))
                     .child(subtitle(
-                        if self.replacement {
+                        if self.restore_source.is_some() {
+                            "Enter and confirm the original backup passphrase. Only the device identity is restored."
+                        } else if self.replacement {
                             "A new key changes how other devices recognize you. Your current encrypted identity will be backed up beside identity.scid. Settings and history stay on this device."
                         } else {
                             "This protects your local identity key. Use at least 12 UTF-8 bytes and keep a backup."
@@ -387,7 +389,10 @@ impl Launch {
             IdentityMode::Create
                 if !self.replacement && std::env::var_os("SHARECRAFT_IDENTITY").is_none() =>
             {
-                id = id.child(div().flex().child(button(
+                let restoring=self.restore_source.is_some();
+                id = id.child(div().flex().flex_wrap().gap_2()
+                    .child(button("restore-identity",if restoring{"Cancel restore"}else{"Restore from backup"},c,false,cx.listener(|this,_,_,cx|this.choose_backup(cx))))
+                    .when(!restoring,|row|row.child(button(
                     "temporary",
                     "Use a temporary identity",
                     c,
@@ -401,7 +406,7 @@ impl Launch {
                             cx.notify();
                         }
                     }),
-                )));
+                ))));
             }
             IdentityMode::Temporary => {
                 id=id.child(subtitle("A temporary identity changes each launch. Other devices won’t recognize you next time.",c))
@@ -503,6 +508,7 @@ impl Launch {
 }
 impl Render for Launch {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.ime.has_stale_owner(self.input_owner_for_render(window)){self.ime.cancel();}
         if self.last_step.is_none() && self.desktop.is_none() {
             file_icons::warm(window, cx);
         }
@@ -570,6 +576,7 @@ impl Render for Launch {
             )));
         }
         let label = match (self.step, self.mode) {
+            (SetupStep::Identity, IdentityMode::Create) if self.restore_source.is_some() => "Restore your identity",
             (SetupStep::Identity, IdentityMode::Create) if self.replacement => {
                 "Create a new identity"
             }

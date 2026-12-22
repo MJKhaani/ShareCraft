@@ -66,6 +66,22 @@ fn desktop_bounds() {
             cx.notify();
         });
         cx.run_until_parked();
+        if step == SetupStep::Profile {
+            cx.update(|window,cx|view.update(cx,|v,cx|{
+                use gpui::EntityInputHandler;
+                window.focus(&v.setup_name_focus);
+                let original=v.setup_name.text().to_owned();
+                v.setup_name.select_all();
+                v.replace_and_mark_text_in_range(None,"東京",Some(2..2),window,cx);
+                assert_eq!(v.marked_text_range(window,cx),Some(0..2));
+                assert_eq!(v.setup_name.text(),original);
+                v.replace_text_in_range(None,"東京🦀",window,cx);
+                assert_eq!(v.setup_name.text(),"東京🦀");
+                v.setup_name.undo();
+                assert_eq!(v.setup_name.text(),original);
+            }));
+            cx.run_until_parked();
+        }
         let frame = cx.debug_bounds("setup-frame").unwrap();
         let action = cx
             .debug_bounds(if step == SetupStep::Identity {
@@ -230,6 +246,11 @@ fn desktop_bounds() {
     });
     cx.simulate_resize(size(px(1060.), px(720.)));
     cx.run_until_parked();
+    for (shortcut,page) in [("ctrl-2",Page::Transfers),("ctrl-3",Page::History),("ctrl-4",Page::Settings),("ctrl-f",Page::Devices)] {
+        cx.simulate_keystrokes(shortcut);
+        cx.run_until_parked();
+        desktop.update(cx,|d,_|assert!(d.page==page,"shortcut {shortcut}"));
+    }
     desktop.update(cx, |d, cx| {
         assert_eq!(d.rt.sidebar_status(), ("Hidden on LAN", false));
         d.rt.simulate_discovery_failure();

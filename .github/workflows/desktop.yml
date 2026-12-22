@@ -28,6 +28,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential clang libclang-dev pkg-config libfontconfig1-dev libfreetype6-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libx11-xcb-dev libvulkan-dev libssl-dev
       - run: cargo test --release --manifest-path desktop/Cargo.toml --bin sharecraft-desktop
+      - name: Test setup, native input and desktop navigation in GPUI
+        if: runner.os == 'Linux'
+        run: cargo test --manifest-path desktop/Cargo.toml --features layout-tests --bin sharecraft-desktop layout_tests::desktop_bounds -- --exact --test-threads=1
       - name: Check experimental remote desktop feature
         if: runner.os == 'Linux'
         run: cargo check --manifest-path desktop/Cargo.toml --features remote-connectivity

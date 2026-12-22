@@ -17,7 +17,7 @@ enum Command{
     Text{peer:String,text:String},
     Files{peer:String,paths:Vec<PathBuf>},
 }
-enum Event{Connected,Presence(Vec<String>,Vec<String>,Instant),Invitations(Vec<Invitation>),Job(u64),Failed(io::ErrorKind),Disconnected}
+enum Event{Connected,Presence(Vec<String>,Vec<String>,Instant),Invitations(Vec<Invitation>),Declined(Vec<Invitation>),Job(u64),Failed(io::ErrorKind),Disconnected}
 #[derive(Default)]
 pub struct Controller{
     worker:Option<Worker>,
@@ -106,21 +106,27 @@ impl Controller{
                         Ok(command)=>{
                             if flag.load(Ordering::Acquire){return Ok(());}
                             match command{
-                                Command::Decline(i)=>{client.decide(&i,false)?;let invitations=client.invitations()?;tx.try_send(Event::Invitations(invitations.clone())).map_err(|_|io::ErrorKind::BrokenPipe)?;previous=invitations;},
+                                Command::Decline(i)=>{client.decide(&i,false)?;let invitations=client.invitations()?;tx.try_send(Event::Declined(invitations.clone())).map_err(|_|io::ErrorKind::BrokenPipe)?;previous=invitations;},
                                 Command::Accept(i)=>{
                                     if config.advertise_presence{client.set_presence_viewers(&[])?;}
+                                    if flag.load(Ordering::Acquire){return Ok(());}
                                     let id=manager.receive_remote(client,i,root,configured_ice(&config,turn.as_deref())?)?;
-                                    let _=tx.send(Event::Job(id));return Ok(());
+                                    if flag.load(Ordering::Acquire)||tx.send(Event::Job(id)).is_err(){let _=manager.cancel(id);}
+                                    return Ok(());
                                 }
                                 Command::Text{peer,text}=>{
                                     if config.advertise_presence{client.set_presence_viewers(&[])?;}
+                                    if flag.load(Ordering::Acquire){return Ok(());}
                                     let id=manager.send_remote_text(client,peer,text,configured_ice(&config,turn.as_deref())?)?;
-                                    let _=tx.send(Event::Job(id));return Ok(());
+                                    if flag.load(Ordering::Acquire)||tx.send(Event::Job(id)).is_err(){let _=manager.cancel(id);}
+                                    return Ok(());
                                 }
                                 Command::Files{peer,paths}=>{
                                     if config.advertise_presence{client.set_presence_viewers(&[])?;}
+                                    if flag.load(Ordering::Acquire){return Ok(());}
                                     let id=manager.send_remote_files(client,peer,paths,configured_ice(&config,turn.as_deref())?)?;
-                                    let _=tx.send(Event::Job(id));return Ok(());
+                                    if flag.load(Ordering::Acquire)||tx.send(Event::Job(id)).is_err(){let _=manager.cancel(id);}
+                                    return Ok(());
                                 }
                             }
                         }
@@ -177,7 +183,8 @@ impl Controller{
                 match w.events.try_recv(){
                     Ok(Event::Connected)=>{if !w.stop.load(Ordering::Acquire){self.connected=true;self.reconnect.connected();self.status="Connected · listening for invitations".into();}},
                     Ok(Event::Presence(queried,online,at))=>{if !w.stop.load(Ordering::Acquire)&&contact_snapshot(&w.contacts).is_ok_and(|current|current.queries==queried){self.presence=Some((queried,online,at));}},
-                    Ok(Event::Invitations(list))=>{if !w.stop.load(Ordering::Acquire){self.invitations=list;self.busy=false;}},
+                    Ok(Event::Invitations(list))=>{if !w.stop.load(Ordering::Acquire){self.invitations=list;}},
+                    Ok(Event::Declined(list))=>{if !w.stop.load(Ordering::Acquire){self.invitations=list;self.busy=false;}},
                     Ok(Event::Job(id))=>{job=Some(id);self.status=format!("Signaling connection handed to transfer #{id}. Listening resumes after completion if enabled.");self.reconnect.handoff();ended=true;},
                     Ok(Event::Failed(kind))=>{self.status=format!("Signaling disconnected ({kind}).");if !w.stop.load(Ordering::Acquire){self.reconnect.failed(std::time::Instant::now());if !self.reconnect.wanted(){self.status.push_str(" Retry limit reached; connect manually.");}}ended=true;},
                     Ok(Event::Disconnected)=>{if job.is_none(){self.status="Disconnected".into();if !ended&&!w.stop.load(Ordering::Acquire){self.reconnect.failed(std::time::Instant::now());}}ended=true;},
@@ -194,6 +201,14 @@ impl Controller{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn passive_refresh_cannot_acknowledge_an_inflight_command(){
+        let (commands,_)=mpsc::sync_channel(1);
+        let (tx,events)=mpsc::sync_channel(2);
+        let mut c=Controller::default();c.connected=true;c.busy=true;
+        c.worker=Some(Worker{commands,events,stop:Arc::new(AtomicBool::new(false)),contacts:Default::default(),own:String::new(),presence_enabled:false});
+        tx.send(Event::Invitations(vec![])).unwrap();c.poll();assert!(c.busy());
+        tx.send(Event::Declined(vec![])).unwrap();c.poll();assert!(!c.busy());
+    }
     #[test]fn desired_contacts_coalesce_and_invalidate_cached_presence(){
         let own=sharecraft::public_id(&sharecraft::identity());
         let a=sharecraft::public_id(&sharecraft::identity());

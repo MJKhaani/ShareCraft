@@ -86,6 +86,8 @@ pub struct Settings{
     pub lan_contacts:BTreeMap<String,String>,
     #[serde(default)]
     pub auto_refresh_devices:bool,
+    #[serde(default="default_scan_seconds")]
+    pub scan_seconds:u64,
     #[serde(default)]
     pub sidebar_expanded:bool,
     pub trusted_devices:BTreeMap<String,String>,
@@ -96,8 +98,9 @@ pub struct Settings{
     #[serde(default)]
     pub remote:crate::remote_config::RemoteConfig,
 }
+fn default_scan_seconds()->u64{20}
 impl Default for Settings{
-    fn default()->Self{Self{version:1,device_name:"ShareCraft".into(),listen:"0.0.0.0:52638".parse().unwrap(),discoverable:false,download_dir:None,retain_history:false,dark_theme:true,neutral_dark:false,log_level:Default::default(),native_logging:true,background_on_close:false,native_notifications:false,notify_requests:true,notify_results:true,avatar_rgba:None,avatar_style:0,hide_account_photo:false,lan_contacts:BTreeMap::new(),auto_refresh_devices:false,sidebar_expanded:false,trusted_devices:BTreeMap::new(),presence_viewers:Default::default(),saved_endpoints:BTreeMap::new(),remote:Default::default()}}
+    fn default()->Self{Self{version:1,device_name:"ShareCraft".into(),listen:"0.0.0.0:52638".parse().unwrap(),discoverable:false,download_dir:None,retain_history:false,dark_theme:true,neutral_dark:false,log_level:Default::default(),native_logging:true,background_on_close:false,native_notifications:false,notify_requests:true,notify_results:true,avatar_rgba:None,avatar_style:0,hide_account_photo:false,lan_contacts:BTreeMap::new(),auto_refresh_devices:false,scan_seconds:default_scan_seconds(),sidebar_expanded:false,trusted_devices:BTreeMap::new(),presence_viewers:Default::default(),saved_endpoints:BTreeMap::new(),remote:Default::default()}}
 }
 impl Settings{
     pub fn avatar_pixels(&self)->Option<Vec<u8>>{
@@ -118,6 +121,7 @@ impl Settings{
         if self.trusted_devices.len()>MAX_TRUST||self.trusted_devices.iter().any(|(k,v)|!key_ok(k)||!label_ok(v)){return Err(invalid("invalid trusted device list"));}
         if self.saved_endpoints.len()>MAX_TRUST||self.saved_endpoints.iter().any(|(k,a)|!self.trusted_devices.contains_key(k)||!endpoint_ok(*a)){return Err(invalid("invalid saved endpoint list"));}
         if self.presence_viewers.len()>64||self.presence_viewers.iter().any(|k|!self.trusted_devices.contains_key(k)){return Err(invalid("invalid presence viewer list"));}
+        if !matches!(self.scan_seconds,10|20|60){return Err(invalid("unsupported discovery interval"));}
         self.remote.validate()?;
         Ok(())
     }
@@ -202,8 +206,9 @@ mod tests{
     #[test]fn settings_roundtrip_and_invalid_version(){
         let dir=tempfile::tempdir().unwrap();let path=dir.path().join("settings.json");
         let mut s=Settings::load(&path).unwrap();assert!(!s.discoverable);assert!(!s.retain_history);assert!(!s.auto_refresh_devices);assert!(!s.sidebar_expanded);
+        assert_eq!(s.scan_seconds,20);s.scan_seconds=0;assert!(s.save(&path).is_err());s.scan_seconds=60;
         s.device_name="My Desktop".into();s.dark_theme=false;s.background_on_close=true;s.native_notifications=true;s.auto_refresh_devices=true;s.sidebar_expanded=true;s.save(&path).unwrap();
-        assert!(Settings::load(&path).unwrap().auto_refresh_devices);assert!(Settings::load(&path).unwrap().sidebar_expanded);
+        assert_eq!(Settings::load(&path).unwrap().scan_seconds,60);assert!(Settings::load(&path).unwrap().auto_refresh_devices);assert!(Settings::load(&path).unwrap().sidebar_expanded);
         assert!(Settings::load(&path).unwrap().native_notifications);
         assert!(Settings::load(&path).unwrap().background_on_close);
         assert!(!Settings::load(&path).unwrap().dark_theme);

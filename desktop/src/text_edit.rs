@@ -211,6 +211,7 @@ impl Editor{
         self.checkpoint();let next=selection.start+normalized.len();
         self.current.value.replace_range(selection,&normalized);self.collapse_after_edit(next);Ok(())
     }
+    #[cfg(test)]
     pub fn display(&self,focused:bool,hint:&str)->String{
         let text=self.text();
         if !focused{return if text.is_empty(){hint.into()}else{text.into()};}

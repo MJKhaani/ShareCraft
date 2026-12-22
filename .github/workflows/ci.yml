@@ -42,6 +42,7 @@ jobs:
       - name: Experimental WebRTC engine test
         if: runner.os == 'Linux'
         run: |
+          cargo test --features webrtc-engine --lib webrtc_engine::tests::encrypted_session_over_virtual_network
           cargo test --features webrtc-engine --lib webrtc_engine::tests::encrypted_session_over_real_webrtc
           cargo test --features webrtc-engine --bin sharecraft-signaling signaling_to_webrtc_encrypted_session
       - name: Validate transient TURN configuration
@@ -135,19 +136,19 @@ jobs:
   graphical:
     uses: ./.github/workflows/desktop.yml
   fedora_release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && github.event.deleted == false && startsWith(github.ref, 'refs/tags/v')
     uses: ./.github/workflows/rpm-preview.yml
   signed_native:
-    if: startsWith(github.ref, 'refs/tags/v') && vars.SHARECRAFT_SIGNED_RELEASE == 'true'
+    if: github.event_name == 'push' && github.event.deleted == false && startsWith(github.ref, 'refs/tags/v') && vars.SHARECRAFT_SIGNED_RELEASE == 'true'
     needs: [graphical]
     uses: ./.github/workflows/signed-native.yml
   native_repositories:
-    if: startsWith(github.ref, 'refs/tags/v') && vars.SHARECRAFT_SIGNED_REPOSITORIES == 'true'
+    if: github.event_name == 'push' && github.event.deleted == false && startsWith(github.ref, 'refs/tags/v') && vars.SHARECRAFT_SIGNED_REPOSITORIES == 'true'
     needs: [graphical, fedora_release]
     uses: ./.github/workflows/native-repositories.yml
   release:
     if: >-
-      always() && !cancelled() && startsWith(github.ref, 'refs/tags/v') &&
+      always() && !cancelled() && github.event_name == 'push' && github.event.deleted == false && startsWith(github.ref, 'refs/tags/v') &&
       needs.desktop.result == 'success' && needs.freebsd.result == 'success' &&
       needs.openbsd.result == 'success' && needs.netbsd.result == 'success' &&
       needs.graphical.result == 'success' && needs.fedora_release.result == 'success' &&
@@ -200,5 +201,10 @@ jobs:
           set -- dist/sharecraft-desktop-"$rpm_version"-"$rpm_release"*.x86_64.rpm
           test "$#" -eq 1
           test -s "$1"
-          (cd dist && sha256sum sharecraft-* > SHA256SUMS)
+          (cd dist && sha256sum sharecraft-* > SHA256SUMS && sha256sum --strict --check SHA256SUMS)
+          # Reject a deleted or retargeted tag, including annotated tags.
+          source_commit=$(git rev-parse 'HEAD^{commit}')
+          git fetch --no-tags origin "refs/tags/$TAG"
+          remote_commit=$(git rev-parse 'FETCH_HEAD^{commit}')
+          test "$source_commit" = "$remote_commit" || { echo "Tag changed during build"; exit 1; }
           gh release create "$TAG" dist/* --verify-tag --prerelease --generate-notes --title "ShareCraft $TAG"

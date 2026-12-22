@@ -18,6 +18,7 @@ pub struct Runtime {
     pub key:Arc<SigningKey>,
     stop:Arc<AtomicBool>,
     listener:Option<thread::JoinHandle<()>>,
+    discovery_retry:std::time::Instant,
     _responder:Option<discovery::Responder>,
     receive_root:Arc<Mutex<PathBuf>>,receiver_discoverable:bool,
 }
@@ -40,7 +41,7 @@ impl Runtime {
         let receive_root=Arc::new(Mutex::new(root.clone()));
         let (listen,responder,discovery_status,stop,worker,socket)=start_receiver(settings.listen,&key,&settings.device_name,settings.discoverable,&manager,&receive_root)?;
         let receiver_discoverable=settings.discoverable;
-        Ok(Self{manager,socket:Some(socket),settings,settings_path,root,history,listen,discovery_status,persistent_identity,unlock_credential_slot:None,key:Arc::new(key),stop,listener:Some(worker),_responder:responder,receive_root,receiver_discoverable})
+        Ok(Self{discovery_retry:std::time::Instant::now()+Duration::from_secs(10),manager,socket:Some(socket),settings,settings_path,root,history,listen,discovery_status,persistent_identity,unlock_credential_slot:None,key:Arc::new(key),stop,listener:Some(worker),_responder:responder,receive_root,receiver_discoverable})
     }
     pub fn set_visibility(&mut self,enabled:bool)->io::Result<()>{
         let mut next=self.settings.clone();next.discoverable=enabled;
@@ -64,6 +65,7 @@ impl Runtime {
         if !self.receiver_running(){return ("LAN paused",false);}
         if !self.receiver_discoverable{return ("Hidden on LAN",false);}
         if self._responder.is_none(){return ("Direct IP only",false);}
+        if !self._responder.as_ref().is_some_and(discovery::Responder::online){return ("Waiting for LAN",false);}
         ("Visible on LAN",true)
     }
     pub fn receiver_running(&self)->bool{!self.stop.load(Ordering::Acquire)}
@@ -84,6 +86,22 @@ impl Runtime {
         Ok(())
     }
     pub fn reap_failed_receiver(&mut self){
+        if self._responder.as_ref().is_some_and(discovery::Responder::stopped){
+            self._responder.take();
+            self.discovery_status="Discovery stopped. Retrying…".into();
+        }
+        if let Some(r)=&self._responder{
+            let status=if r.online(){"Visible on LAN"}else{"Waiting for a LAN interface"};
+            if self.discovery_status!=status{self.discovery_status=status.into();}
+        }
+        let now=std::time::Instant::now();
+        if self.receiver_running()&&self.receiver_discoverable&&self._responder.is_none()&&now>=self.discovery_retry{
+            self.discovery_retry=now+Duration::from_secs(10);
+            match discovery::start_responder(&self.key,&self.settings.device_name,self.listen.port()){
+                Ok(r)=>{self._responder=Some(r);self.discovery_status="Visible on LAN".into();}
+                Err(e)=>diagnostics::failure(Operation::Discovery,&e),
+            }
+        }
         if !self.receiver_running()&&self.listener.is_some(){self.pause_receiver();self.discovery_status="LAN receiver stopped after failure; resume to retry".into();}
     }
     pub fn save_settings(&mut self,settings:Settings)->io::Result<()>{

@@ -302,3 +302,11 @@ On wider windows the device list and composer appear side by side. Choose Desele
 LAN visibility can be changed in Devices without a restart. Visibility is opt-in independently on each machine. A scan runs on a worker and can find other devices even while this device is hidden. Desktop direct TCP offers have Accept, Accept and remember this device, and Reject. Remembering records the key as a local contact only. Every incoming request still requires consent.
 
 Enable native alerts under Settings → Integration. Windows portable registration uses an owned Start menu shortcut. The macOS ZIP build signs the app ad hoc on native runners. Run the complete app bundle. A successful submission cannot guarantee OS display. Pending requests are also available from the window header. Linux and FreeBSD use a private, revocable token and temporary helper for finished alerts. Only an open action can relaunch the current executable without arguments. Replacement, opt-out or a new primary instance revokes previous alerts. The action wait expires after ten minutes.
+
+## Navigation and setup
+
+Use Ctrl+1 through Ctrl+4 for Devices, Transfers, History and Settings. Ctrl+F selects the device search field. On macOS use Command. An active input composition or incoming review takes priority. The setup name and listener fields support native composition, pointer selection, clipboard editing and undo. The passphrase controls accept committed text without exposing their contents to the input service.
+
+Under Settings → Profile, **Back up identity** writes the encrypted identity to a new file named `ShareCraft-identity.scid`. Store the passphrase separately. This file contains neither your keychain credential nor device settings or history. When setting up a device with no existing identity, choose **Restore from backup**, select the file and confirm the original passphrase. The wizard authenticates the file and creates a newly encrypted copy of the same identity. Avoid running the same identity on two devices at once.
+
+Settings → Network offers 10, 20 and 60 second refresh intervals while Devices is open. Existing configurations default to 20 seconds. History supports newest or oldest first, reset filters and a redacted JSON export in the selected order. Removal and clearing run in the background.

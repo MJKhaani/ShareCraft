@@ -106,6 +106,7 @@ pub fn summary(entries: &[HistoryEntry]) -> String {
 const PAGE_SIZE: usize = 12;
 #[derive(Default)]
 pub struct View {
+    pub oldest_first: bool,
     pub period: Period,
     pub remove: Option<HistoryEntry>,
     pub direction: Direction,
@@ -119,15 +120,16 @@ impl View {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        entries
+        let mut matching: Vec<_> = entries
             .into_iter()
-            .rev()
             .filter(|e| {
                 self.period.includes(e.timestamp, now)
                     && self.direction.matches(e)
                     && self.outcome.matches(e)
             })
-            .collect()
+            .collect();
+        if !self.oldest_first { matching.reverse(); }
+        matching
     }
     pub fn range(&self, count: usize) -> (usize, usize, std::ops::Range<usize>) {
         let pages = count.div_ceil(PAGE_SIZE).max(1);
@@ -191,6 +193,10 @@ mod tests {
             make(true, "completed"),
             make(true, "failed"),
         ];
+        let mut order=View::default();
+        assert!(order.filtered(entries.clone())[0].outgoing);
+        order.oldest_first=true;
+        assert!(!order.filtered(entries.clone())[0].outgoing);
         assert_eq!(v.filtered(entries.clone()).len(), 1);
         assert_eq!(v.range(1), (0, 1, 0..1));
         assert!(

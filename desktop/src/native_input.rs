@@ -108,6 +108,42 @@ impl Desktop{
             geometry.as_ref()?.vertical_target(cursor,preferred,down)
         }){editor.vertical(down,extend);}
     }
+    fn native_limit(&self,which:u8)->usize{self.field_meta(which).3}
+    fn secret_selection(&self,_:&Window)->Option<UTF16Selection>{None}
+    fn insert_secret(&mut self,_:Option<Range<usize>>,_:&str,_:&mut Window,_:&mut Context<Self>){}
+}
+use super::{Launch,SetupStep,IdentityMode,unlock};
+impl Launch{
+    pub(super) fn input_owner_for_render(&self,window:&Window)->Option<u8>{
+        if self.busy()||self.desktop.is_some()||self.step!=SetupStep::Profile{return None;}
+        if self.setup_name_focus.is_focused(window){Some(1)}
+        else if self.advanced&&self.setup_listen_focus.is_focused(window){Some(2)}else{None}
+    }
+    pub(super) fn input_editor(&self,which:u8)->&Editor{if which==1{&self.setup_name}else{&self.setup_listen}}
+    pub(super) fn input_parts(&mut self,which:u8)->(&mut State,&mut Editor){
+        (&mut self.ime,if which==1{&mut self.setup_name}else{&mut self.setup_listen})
+    }
+    fn native_limit(&self,_:u8)->usize{256}
+    fn native_commit(&mut self,_:u8){}
+    fn secret_selection(&self,window:&Window)->Option<UTF16Selection>{
+        if self.step!=SetupStep::Identity||self.desktop.is_some(){return None;}
+        let value=if self.password_focus.is_focused(window){&self.password}else if self.confirm_focus.is_focused(window){&self.confirmation}else{return None};
+        let end=unlock::end(value);
+        Some(gpui::UTF16Selection{range:end..end,reversed:false})
+    }
+    fn insert_secret(&mut self,range:Option<std::ops::Range<usize>>,text:&str,window:&mut Window,cx:&mut Context<Self>){
+        if self.busy()||self.step!=SetupStep::Identity||self.desktop.is_some(){return;}
+        let value=if self.password_focus.is_focused(window){&mut self.password}
+            else if self.confirm_focus.is_focused(window)&&self.mode==IdentityMode::Create{&mut self.confirmation}
+            else{return;};
+        if !unlock::replace(value,range,text){self.notice="Input rejected. Check the passphrase or paste it as one line.".into();}
+        cx.notify();
+    }
+}
+// Only ordinary fields expose text to the OS. Secret fields accept committed input only.
+macro_rules! native_handler {
+    ($view:ty) => {
+    impl $view {
     pub(super) fn input_snapshot(&self,which:u8)->(String,Option<Range<usize>>,Range<usize>,bool){
         let e=self.input_editor(which);
         if self.ime.active(which){
@@ -116,12 +152,13 @@ impl Desktop{
         (e.text().into(),None,e.selection(),e.reversed())
     }
 }
-impl EntityInputHandler for Desktop{
+impl EntityInputHandler for $view{
     fn text_for_range(&mut self,range:Range<usize>,adjusted:&mut Option<Range<usize>>,window:&mut Window,_:&mut Context<Self>)->Option<String>{
         let (text,_,_,_)=self.input_snapshot(self.input_owner_for_render(window)?);
         let (bytes,actual)=adjusted_read_range(&text,range)?;*adjusted=Some(actual);Some(text[bytes].to_owned())
     }
     fn selected_text_range(&mut self,_:bool,window:&mut Window,_:&mut Context<Self>)->Option<UTF16Selection>{
+        if let Some(selection)=self.secret_selection(window){return Some(selection);}
         let (text,_,selection,reversed)=self.input_snapshot(self.input_owner_for_render(window)?);
         Some(UTF16Selection{range:utf16_range(&text,selection)?,reversed})
     }
@@ -132,7 +169,7 @@ impl EntityInputHandler for Desktop{
     fn unmark_text(&mut self,window:&mut Window,cx:&mut Context<Self>){
         // Preserve the last preedit when the platform explicitly unmarks it.
         if let Some(which)=self.input_owner_for_render(window){
-            let limit=self.field_meta(which).3;let multiline=matches!(which,0|11);
+            let limit=self.native_limit(which);let multiline=matches!(which,0|11);
         let (state,e)=self.input_parts(which);
             if state.active(which){
                 if let Some((text,marked,_))=state.composition.preview(e){
@@ -143,8 +180,8 @@ impl EntityInputHandler for Desktop{
         self.ime.cancel();cx.notify();
     }
     fn replace_text_in_range(&mut self,range:Option<Range<usize>>,text:&str,window:&mut Window,cx:&mut Context<Self>){
-        let Some(which)=self.input_owner_for_render(window)else{self.ime.cancel();return;};
-        let limit=self.field_meta(which).3;let multiline=matches!(which,0|11);
+        let Some(which)=self.input_owner_for_render(window)else{self.ime.cancel();self.insert_secret(range,text,window,cx);return;};
+        let limit=self.native_limit(which);let multiline=matches!(which,0|11);
         let (state,e)=self.input_parts(which);
         let result=if state.active(which){
             state.composition.commit_native(e,range,text,limit,multiline)
@@ -156,7 +193,7 @@ impl EntityInputHandler for Desktop{
     }
     fn replace_and_mark_text_in_range(&mut self,range:Option<Range<usize>>,text:&str,selected:Option<Range<usize>>,window:&mut Window,cx:&mut Context<Self>){
         let Some(which)=self.input_owner_for_render(window)else{self.ime.cancel();return;};
-        let limit=self.field_meta(which).3;let multiline=matches!(which,0|11);
+        let limit=self.native_limit(which);let multiline=matches!(which,0|11);
         let (state,e)=self.input_parts(which);
         let result=if state.active(which){
             state.composition.update_native(e,range,text,selected,limit,multiline)
@@ -188,3 +225,8 @@ impl EntityInputHandler for Desktop{
         Some(utf16_range(&text,index..index)?.start)
     }
 }
+
+    };
+}
+native_handler!(Launch);
+native_handler!(Desktop);

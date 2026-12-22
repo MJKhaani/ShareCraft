@@ -20,6 +20,11 @@ impl Reconnect{
         if self.failures>=5{self.disable();return;}
         self.due=Some(now+Duration::from_secs(1u64<<self.failures));
     }
+    pub fn retry_in(&self,now:Instant)->Option<u64>{
+        if self.failures==0{return None;}
+        let delay=self.due?.saturating_duration_since(now);
+        Some(delay.as_secs()+u64::from(delay.subsec_nanos()>0))
+    }
     pub fn take_due(&mut self,now:Instant)->bool{
         if self.wanted&&self.due.is_some_and(|due|now>=due){self.due=None;true}else{false}
     }
@@ -36,7 +41,7 @@ mod tests{
     #[test]fn bounded_backoff_and_reset(){
         let now=Instant::now();let mut r=Reconnect::default();r.enable(now);assert!(r.take_due(now));
         for i in 1..5{
-            r.failed(now);assert!(!r.take_due(now+Duration::from_secs((1<<i)-1)));
+            r.failed(now);assert_eq!(r.retry_in(now),Some(1<<i));assert!(!r.take_due(now+Duration::from_secs((1<<i)-1)));
             assert!(r.take_due(now+Duration::from_secs(1<<i)));
         }
         r.failed(now);assert!(!r.wanted());assert!(!r.take_due(now+Duration::from_secs(100)));

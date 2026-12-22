@@ -507,3 +507,12 @@
 - Added undo for the last desktop drop, including duplicate handling and recipient preservation. Individual waiting jobs can be held, released or moved to the front independently of global queue pause.
 - Directory scans now observe cancellation between filesystem calls. File sends recheck source metadata and report changes after an offer. A two-peer test verifies that editing a file during approval fails without publishing the batch.
 - Implementation estimates for these four desktop categories are 100% within the documented session and protocol limits. Overall implementation is 97.5%, excluding manual testing.
+
+## 2026-12-22 — remaining desktop implementation milestones
+
+- Setup and text editing share native composition, selection and undo. Added desktop navigation and device search shortcuts. Added encrypted identity backup and passphrase-verified first-run restore without overwrite.
+- Discovery tracks changing interfaces and retries a failed responder. Users can set the automatic refresh interval. Added history ordering, filter reset and background deletion.
+- Result opt-out invalidates stale alert actions. Windows retries initialization. Remote signaling keeps passive invitation changes separate from command acknowledgments, checks cancellation during handoff and offers a retry countdown. Empty ICE candidate sets fail promptly.
+- CI runs the GPUI layout and virtual WebRTC tests. Publication checks the tag against the source commit, excludes tag deletion and checks artifact digests.
+- The tracker estimates implementation within the documented desktop preview scope. Public signing, manual acceptance, real LANDrop interoperability and native build results are separate. Remote connectivity remains an optional feature. OpenBSD and NetBSD are CLI targets.
+- Local Linux results include 84 core tests, 105 desktop tests with GPUI and 109 with remote connectivity. Managed file and text tests timed out with loopback only and passed in a temporary build using virtual network interfaces. Real ICE and TURN checks remain in CI.

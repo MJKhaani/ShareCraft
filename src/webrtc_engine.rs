@@ -32,7 +32,11 @@ impl Peer{
         if servers.len()>8||servers.iter().any(|s|s.urls.len()>8||s.urls.iter().any(|u|u.len()>1024)){return Err(invalid());}
         let relay_only=policy==RTCIceTransportPolicy::Relay;
         if relay_only{validate_relay_servers(&servers)?;}
-        let api=APIBuilder::new().build();
+        Self::build(APIBuilder::new(),servers,policy).await
+    }
+    async fn build(builder:APIBuilder,servers:Vec<RTCIceServer>,policy:RTCIceTransportPolicy)->io::Result<Self>{
+        let relay_only=policy==RTCIceTransportPolicy::Relay;
+        let api=builder.build();
         let pc=api.new_peer_connection(RTCConfiguration{ice_servers:servers,ice_transport_policy:policy,..Default::default()}).await.map_err(error)?;
         Ok(Self{pc:Arc::new(pc),relay_only})
     }
@@ -65,9 +69,13 @@ impl Peer{
             self.pc.set_local_description(desc).await.map_err(error)?;
             let _=gather.recv().await;
             let desc=self.pc.local_description().await.ok_or_else(invalid)?;
+            // Signaling carries complete SDP only. No later trickle candidates can rescue an empty offer.
+            let mut candidates=desc.sdp.lines().filter(|line|line.starts_with("a=candidate:")).peekable();
+            if candidates.peek().is_none(){
+                return Err(io::Error::new(io::ErrorKind::AddrNotAvailable,"No WebRTC candidates. Check network interfaces and TURN settings."));
+            }
             if self.relay_only{
-                let mut candidates=desc.sdp.lines().filter(|line|line.starts_with("a=candidate:")).peekable();
-                if candidates.peek().is_none()||candidates.any(|line|{let fields:Vec<_>=line.split_ascii_whitespace().collect();fields.get(6)!=Some(&"typ")||fields.get(7)!=Some(&"relay")}){return Err(invalid());}
+                if candidates.any(|line|{let fields:Vec<_>=line.split_ascii_whitespace().collect();fields.get(6)!=Some(&"typ")||fields.get(7)!=Some(&"relay")}){return Err(invalid());}
             }
             let json=serde_json::to_string(&desc).map_err(error)?;
             if json.len()>SDP_LIMIT{return Err(invalid());}Ok(json)
@@ -171,6 +179,27 @@ mod tests{
     async fn encrypted_session_over_real_webrtc(){
         let a=Peer::new(vec![]).await.unwrap();let b=Peer::new(vec![]).await.unwrap();
         encrypted_roundtrip(a,b,false).await;
+    }
+    // Exercise ICE, DTLS, SCTP and the application session even on loopback-only CI hosts.
+    #[tokio::test(flavor="multi_thread",worker_threads=2)]
+    async fn encrypted_session_over_virtual_network(){
+        use webrtc::{api::setting_engine::SettingEngine,util::vnet::{net::{Net,NetConfig},router::{Router,RouterConfig}}};
+        let router=Arc::new(tokio::sync::Mutex::new(Router::new(RouterConfig{
+            cidr:"192.0.2.0/24".into(),..Default::default()
+        }).unwrap()));
+        let mut peers=Vec::new();
+        for address in ["192.0.2.11","192.0.2.12"]{
+            let net=Arc::new(Net::new(Some(NetConfig{static_ips:vec![address.into()],..Default::default()})));
+            let nic=net.get_nic().unwrap();
+            router.lock().await.add_net(nic.clone()).await.unwrap();
+            nic.lock().await.set_router(router.clone()).await.unwrap();
+            let mut settings=SettingEngine::default();
+            settings.set_vnet(Some(net));
+            peers.push(Peer::build(APIBuilder::new().with_setting_engine(settings),vec![],RTCIceTransportPolicy::All).await.unwrap());
+        }
+        router.lock().await.start().await.unwrap();
+        encrypted_roundtrip(peers.pop().unwrap(),peers.pop().unwrap(),false).await;
+        router.lock().await.stop().await.unwrap();
     }
     // Invoked explicitly by the isolated coturn CI fixture; ordinary cargo test
     // never starts or contacts an external relay.
