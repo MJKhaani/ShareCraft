@@ -133,7 +133,7 @@ On Linux and FreeBSD, Settings manages the launcher, KDE service menu, GNOME Fil
 
 ### Diagnostics
 
-Open **Settings → Diagnostics** to run local connectivity and folder checks, verify single-instance handoff, adjust log verbosity, filter or freeze recent events, and copy a redacted report. ShareCraft supports Windows Event Log, macOS Unified Logging and Unix syslog. See [diagnostics](docs/DIAGNOSTICS.md) for filtering and privacy details.
+Open **Settings → Diagnostics** to run local connectivity and folder checks, verify single-instance handoff, choose a log level, open the log folder, and copy a redacted report. ShareCraft supports Windows Event Log, macOS Unified Logging and Unix syslog. See [diagnostics](docs/DIAGNOSTICS.md) for filtering and privacy details.
 
 ### Desktop LAN sharing
 

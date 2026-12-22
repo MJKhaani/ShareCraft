@@ -530,3 +530,9 @@
 - Added Windows account image streams and a current-user cache fallback. Existing explicit profile choices remain in effect.
 - Visible desktops now announce themselves and process incoming announcements independently of active scans. Verified duplicate handling and hidden probes over loopback.
 - Linux core, layout and remote desktop suites passed. The Windows account reader passed a separate Windows target compile check. Native account access and a Windows-to-Mac LAN were unavailable locally.
+
+## 2026-12-22 — Diagnostics, About and macOS commands
+
+- Removed Recent events from Diagnostics and added a themed icon segment for each log level. About credits Mohamad Javad Khaani and links to the repository and website.
+- Added macOS menu commands for Settings, About, Quit, Hide and Minimize. Quit uses the existing transfer confirmation.
+- Linux desktop suites passed with layout tests and remote connectivity. GPUI exercised both links, level persistence, Command-comma and canceling Command-Q with queued transfers. Native macOS menu dispatch remains unverified.

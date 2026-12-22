@@ -209,6 +209,7 @@ fn desktop_bounds() {
     let mut app = gpui::TestAppContext::single();
     let (view, cx) = app.add_window_view(|w, cx| {
         cx.set_global(TestKeychain(slot, Cell::new(0)));
+        mac_menu::install(gpui::WindowHandle::new(w.window_handle().window_id()),cx);
         let handle = gpui::WindowHandle::<Launch>::new(w.window_handle().window_id());
         Launch::new(
             vec![],
@@ -246,6 +247,20 @@ fn desktop_bounds() {
     });
     cx.simulate_resize(size(px(1060.), px(720.)));
     cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-,");
+    cx.run_until_parked();
+    desktop.update(cx,|d,_|assert!(d.page==Page::Settings));
+    cx.dispatch_action(mac_menu::About);
+    cx.run_until_parked();
+    for (id,url) in [("btn-about-source","https://github.com/MJKhaani/ShareCraft"),("btn-about-site","https://sharecraft.github.io")] {
+        let link=cx.debug_bounds(id).unwrap();
+        cx.simulate_click(link.center(),Default::default());
+        cx.run_until_parked();
+        assert_eq!(cx.opened_url().as_deref(),Some(url));
+    }
+    cx.simulate_keystrokes("cmd-,");
+    cx.run_until_parked();
+    desktop.update(cx,|d,_|assert!(d.settings_section==SettingsSection::Profile));
     for (shortcut,page) in [("ctrl-2",Page::Transfers),("ctrl-3",Page::History),("ctrl-4",Page::Settings),("ctrl-f",Page::Devices)] {
         cx.simulate_keystrokes(shortcut);
         cx.run_until_parked();
@@ -423,9 +438,20 @@ fn desktop_bounds() {
     cx.run_until_parked();
     assert!(cx.debug_bounds("btn-run-checks").is_some());
     assert!(cx.debug_bounds("btn-log-test").is_some());
-    for id in ["btn-freeze-events", "btn-expand-events", "btn-probe-picker"] {
-        assert!(cx.debug_bounds(id).is_some(), "{id}");
+    assert!(cx.debug_bounds("btn-probe-picker").is_some());
+    assert!(cx.debug_bounds("btn-freeze-events").is_none());
+    assert!(cx.debug_bounds("btn-expand-events").is_none());
+    cx.simulate_resize(size(px(1060.),px(1500.)));
+    cx.run_until_parked();
+    for (level,id) in diagnostics::Level::ALL.into_iter().zip(["log-Off","log-Error","log-Warn","log-Info","log-Debug","log-Trace"]) {
+        let control=cx.debug_bounds(id).unwrap();
+        assert!(control.right()<=px(1060.));
+        cx.simulate_click(control.center(),Default::default());
+        cx.run_until_parked();
+        desktop.update(cx,|d,_| assert_eq!(Settings::load(&d.rt.settings_path).unwrap().log_level,level));
     }
+    cx.simulate_resize(size(px(1060.),px(720.)));
+    cx.run_until_parked();
     desktop.update(cx, |d, cx| {
         d.send_queue.set_paused(true);
         for _ in 0..2 {
@@ -441,6 +467,15 @@ fn desktop_bounds() {
         cx.notify();
     });
     cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-q");
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    desktop.update(cx,|d,_|{
+        assert!(!d.quit_prompt);
+        assert_eq!(d.send_queue.len(),2);
+    });
     let hold = cx.debug_bounds("btn-queue-hold-1").unwrap();
     assert!(cx.debug_bounds("btn-queue-first-2").is_some());
     cx.simulate_click(hold.center(), Default::default());

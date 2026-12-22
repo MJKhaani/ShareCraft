@@ -1,5 +1,7 @@
 //! Native GPUI development preview; portable core remains separately buildable.
 mod runtime;
+#[cfg(any(target_os="macos",all(test,feature="layout-tests")))]
+mod mac_menu;
 mod platform_log;
 mod health;
 mod unlock;
@@ -96,7 +98,6 @@ struct Desktop{
     review:incoming::Review,review_focus:FocusHandle,
     review_pages:HashMap<u64,usize>,
     recovery:recovery::Recovery,
-    log_filter:diagnostics::Level,log_snapshot:Option<Vec<String>>,log_limit:usize,
     picker_status:Option<&'static str>,credential_status:Option<&'static str>,
     health_busy:bool,health_results:Vec<String>,
     history_busy:bool,history_view:history_view::View,
@@ -163,7 +164,7 @@ impl Desktop{
             }
             controller
         };
-        Self{pulse_start:Instant::now(),root_focus:cx.focus_handle(),initial_focus:true,quit_prompt:false,network_edit:None,remote_ca_path:rt.settings.remote.ca_certificate.clone(),photo:photo::preview(&rt.settings),remote_enabled,remote_startup,remote_relay_only,remote_advertise,remote_query,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]turn_secret:None,#[cfg(feature="remote-connectivity")]turn_keychain_busy:false,#[cfg(feature="remote-connectivity")]turn_url:Editor::default(),#[cfg(feature="remote-connectivity")]turn_user:Editor::default(),#[cfg(feature="remote-connectivity")]turn_password:Zeroizing::new(Vec::with_capacity(1024)),#[cfg(feature="remote-connectivity")]turn_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_controller,#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_text:Editor::default(),#[cfg(feature="remote-connectivity")]remote_text_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,text_mode:false,search:Editor::default(),search_focus:cx.focus_handle(),show_direct:false,settings_section:SettingsSection::Profile,peers:Vec::new(),selected:None,peer_details:false,file_details:false,refresh_metadata:false,photo_menu:false,scan:None,notice:String::new(),notice_timer:Default::default(),opening_picker:false,auto_scan,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,ime:Default::default(),integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,retry_files:HashMap::new(),send_queue:send_queue::Queue::default(),review:Default::default(),review_focus:cx.focus_handle(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),log_filter:diagnostics::Level::Trace,log_snapshot:None,log_limit:8,picker_status:None,credential_status:None,health_busy:false,health_results:Vec::new(),history_busy:false,history_view:Default::default(),unlock_credential_busy:false,unlock_credential_confirm:false,unlock_enroll:false,unlock_password:Zeroizing::new(Vec::with_capacity(1024)),unlock_focus:cx.focus_handle(),#[cfg(target_os="macos")]show_inbox:false,#[cfg(target_os="macos")]share_inbox:Default::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
+        Self{pulse_start:Instant::now(),root_focus:cx.focus_handle(),initial_focus:true,quit_prompt:false,network_edit:None,remote_ca_path:rt.settings.remote.ca_certificate.clone(),photo:photo::preview(&rt.settings),remote_enabled,remote_startup,remote_relay_only,remote_advertise,remote_query,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]turn_secret:None,#[cfg(feature="remote-connectivity")]turn_keychain_busy:false,#[cfg(feature="remote-connectivity")]turn_url:Editor::default(),#[cfg(feature="remote-connectivity")]turn_user:Editor::default(),#[cfg(feature="remote-connectivity")]turn_password:Zeroizing::new(Vec::with_capacity(1024)),#[cfg(feature="remote-connectivity")]turn_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_controller,#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_text:Editor::default(),#[cfg(feature="remote-connectivity")]remote_text_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,text_mode:false,search:Editor::default(),search_focus:cx.focus_handle(),show_direct:false,settings_section:SettingsSection::Profile,peers:Vec::new(),selected:None,peer_details:false,file_details:false,refresh_metadata:false,photo_menu:false,scan:None,notice:String::new(),notice_timer:Default::default(),opening_picker:false,auto_scan,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,ime:Default::default(),integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,retry_files:HashMap::new(),send_queue:send_queue::Queue::default(),review:Default::default(),review_focus:cx.focus_handle(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),picker_status:None,credential_status:None,health_busy:false,health_results:Vec::new(),history_busy:false,history_view:Default::default(),unlock_credential_busy:false,unlock_credential_confirm:false,unlock_enroll:false,unlock_password:Zeroizing::new(Vec::with_capacity(1024)),unlock_focus:cx.focus_handle(),#[cfg(target_os="macos")]show_inbox:false,#[cfg(target_os="macos")]share_inbox:Default::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
     }
     fn tick(&mut self){
         self.notice_timer.update(&mut self.notice,Instant::now());
@@ -1679,8 +1680,12 @@ impl Desktop{
         if self.settings_section==SettingsSection::Diagnostics{return body.child(self.diagnostics(c,cx));}
         if self.settings_section==SettingsSection::About{
             return body.child(panel(c).child(div().flex().gap_2().items_center().child(widgets::logo()).child(title("ShareCraft")))
-                .child(subtitle(if cfg!(target_os="macos"){"⌘1 Devices   ⌘2 Transfers   ⌘3 History   ⌘4 Settings   ⌘F Find a device"}else{"Ctrl+1 Devices   Ctrl+2 Transfers   Ctrl+3 History   Ctrl+4 Settings   Ctrl+F Find a device"},c))
-                .child(subtitle(format!("Desktop {} · Build {}",env!("CARGO_PKG_VERSION"),env!("SHARECRAFT_REVISION")),c)));
+                .child(subtitle(format!("Desktop {} · Build {}",env!("CARGO_PKG_VERSION"),env!("SHARECRAFT_REVISION")),c))
+                .child("Developed by Mohamad Javad Khaani")
+                .child(div().flex().flex_wrap().gap_2()
+                    .child(button("about-source","GitHub repository",c,false,cx.listener(|_,_,_,cx|cx.open_url("https://github.com/MJKhaani/ShareCraft"))))
+                    .child(button("about-site","sharecraft.github.io",c,false,cx.listener(|_,_,_,cx|cx.open_url("https://sharecraft.github.io")))))
+                .child(subtitle(if cfg!(target_os="macos"){"⌘1 Devices   ⌘2 Transfers   ⌘3 History   ⌘, Settings   ⌘F Find a device   ⌘Q Quit"}else{"Ctrl+1 Devices   Ctrl+2 Transfers   Ctrl+3 History   Ctrl+4 Settings   Ctrl+F Find a device"},c)));
         }
         if self.settings_section==SettingsSection::Profile{
             let profile=panel(c).p_3().debug_selector(||"profile-card".into()).flex_row().flex_wrap().items_center().gap_4()
@@ -1987,9 +1992,18 @@ impl Desktop{
     }
     fn diagnostics(&self,c:Colors,cx:&mut Context<Self>)->Div{
         let settings=&self.rt.settings;
-        let mut levels=div().flex().flex_wrap().gap_2();
+        let mut levels=widgets::segments(c).flex_wrap();
         for level in diagnostics::Level::ALL{
-            levels=levels.child(tab(format!("log-{level:?}"),level.label(),c,settings.log_level==level,cx.listener(move|this,_,_,cx|{
+            use diagnostics::Level;
+            let (id,icon)=match level{
+                Level::Off=>("log-Off",Icon::Power),
+                Level::Error=>("log-Error",Icon::Error),
+                Level::Warn=>("log-Warn",Icon::Warning),
+                Level::Info=>("log-Info",Icon::Info),
+                Level::Debug=>("log-Debug",Icon::Bug),
+                Level::Trace=>("log-Trace",Icon::Pulse),
+            };
+            levels=levels.child(widgets::segment(id,icon,level.label(),c,settings.log_level==level,cx.listener(move|this,_,_,cx|{
                 let mut next=this.rt.settings.clone();next.log_level=level;this.save(next);cx.notify();
             })));
         }
@@ -2009,29 +2023,9 @@ impl Desktop{
                 .child(button("show-logs","Show logs",c,false,cx.listener(move|_,_,_,cx|{cx.reveal_path(&dir.join("desktop.log"));})))
                 .child(button("log-test","Write test event",c,false,cx.listener(|this,_,_,cx|{
                     this.notice=if this.rt.settings.log_level>=diagnostics::Level::Info{
-                        diagnostics::record(Event::LogTest);"Info event queued. Check the recent events and OS log."
+                        diagnostics::record(Event::LogTest);"Info event queued. Use Show logs to check desktop.log."
                     }else{"Choose Info or higher for a test event."}.into();cx.notify();
                 }))));
-        }
-        let mut filters=div().flex().flex_wrap().gap_2();
-        for (level,label) in [(diagnostics::Level::Trace,"All"),(diagnostics::Level::Warn,"Warnings & errors"),(diagnostics::Level::Error,"Errors")]{
-            filters=filters.child(tab(format!("events-{level:?}"),label,c,self.log_filter==level,cx.listener(move|this,_,_,cx|{
-                this.log_filter=level;this.log_snapshot=None;this.log_limit=8;cx.notify();
-            })));
-        }
-        let lines=self.log_snapshot.clone().unwrap_or_else(||diagnostics::recent_filtered(self.log_filter,128));
-        logging=logging.child("Recent events").child(filters)
-            .child(div().flex().flex_wrap().gap_2()
-                .child(button("freeze-events",if self.log_snapshot.is_some(){"Resume live view"}else{"Freeze view"},c,false,cx.listener(|this,_,_,cx|{
-                    this.log_snapshot=if this.log_snapshot.is_some(){None}else{Some(diagnostics::recent_filtered(this.log_filter,128))};cx.notify();
-                })))
-                .child(button("expand-events",if self.log_limit==8{"Show up to 128"}else{"Show latest 8"},c,false,cx.listener(|this,_,_,cx|{
-                    this.log_limit=if this.log_limit==8{128}else{8};cx.notify();
-                }))));
-        if lines.is_empty(){logging=logging.child(subtitle("No matching events this session.",c));}
-        for line in lines.into_iter().take(self.log_limit){
-            let display=line.split_once(' ').and_then(|(ts,msg)|ts.parse().ok().map(|t|format!("{}  {msg}",history_view::timestamp(t)))).unwrap_or(line);
-            logging=logging.child(subtitle(display,c));
         }
         div().flex().flex_col().gap_3().child(title("Diagnostics"))
             .child(panel(c).child(format!("ShareCraft Desktop {} · {} {}",env!("CARGO_PKG_VERSION"),std::env::consts::OS,std::env::consts::ARCH))
@@ -2787,7 +2781,7 @@ fn main(){
         // its minimum in logical pixels so DPI changes preserve the layout.
         let minimum=size(px(768.),px(530.));
         let bounds=Bounds::centered(None,minimum,cx);
-        cx.open_window(WindowOptions{window_min_size:Some(minimum),window_bounds:Some(WindowBounds::Windowed(bounds)),..Default::default()},move|window,cx|{
+        let _main_window=cx.open_window(WindowOptions{window_min_size:Some(minimum),window_bounds:Some(WindowBounds::Windowed(bounds)),..Default::default()},move|window,cx|{
             let policy=Rc::new(Cell::new(false));
             let close_policy=policy.clone();
             window.on_window_should_close(cx,move|window,cx|{
@@ -2797,6 +2791,8 @@ fn main(){
             window.set_window_title("ShareCraft");
             cx.new(|cx|Launch::new(paths,primary,native_rx,handle,policy,cx))
         }).expect("open ShareCraft window");
+        #[cfg(target_os="macos")]
+        mac_menu::install(_main_window,cx);
         cx.activate(true);
     });
     diagnostics::flush();

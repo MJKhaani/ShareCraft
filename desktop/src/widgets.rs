@@ -40,6 +40,12 @@ pub fn logo() -> impl IntoElement {
 
 #[derive(Clone, Copy)]
 pub enum Icon {
+    Power,
+    Error,
+    Warning,
+    Bug,
+    Pulse,
+
     ExpandSidebar,
     CollapseSidebar,
     Sliders,
@@ -90,6 +96,11 @@ pub enum Icon {
 impl Icon {
     fn path(self) -> &'static str {
         match self {
+            Self::Power => "M12 2V11M6 5A9 9 0 1 0 18 5",
+            Self::Error => "M22 12A10 10 0 1 1 2 12A10 10 0 1 1 22 12M9 9L15 15M9 15L15 9",
+            Self::Warning => "M10.3 4Q12 1 13.7 4L22 18Q23 21 20 21H4Q1 21 2 18ZM12 9V13M12 17V17.2",
+            Self::Bug => "M7 11Q7 6 12 6Q17 6 17 11V16A5 5 0 0 1 7 16ZM9 6L7 3M15 6L17 3M7 11H17M12 11V21M7 10L3 7M17 10L21 7M7 14H3M17 14H21M7 17L3 20M17 17L21 20",
+            Self::Pulse => "M2 12H7L10 4L14 20L17 12H22",
             Self::ExpandSidebar => {
                 "M4 4H20Q22 4 22 6V18Q22 20 20 20H4Q2 20 2 18V6Q2 4 4 4ZM9 4V20M14 9L17 12L14 15"
             }
@@ -169,6 +180,11 @@ impl Icon {
     }
     fn name(self) -> &'static str {
         match self {
+            Self::Power => "power.svg",
+            Self::Error => "error.svg",
+            Self::Warning => "warning.svg",
+            Self::Bug => "bug.svg",
+            Self::Pulse => "pulse.svg",
             Self::ExpandSidebar => "expand-sidebar.svg",
             Self::CollapseSidebar => "collapse-sidebar.svg",
             Self::Sliders => "sliders.svg",
@@ -219,7 +235,13 @@ impl Icon {
 
 // GPUI caches the monochrome mask at the requested pixel size. Tint is applied at paint.
 pub struct Icons;
-const ICONS: [Icon; 44] = [
+const ICONS: [Icon; 49] = [
+    Icon::Power,
+    Icon::Error,
+    Icon::Warning,
+    Icon::Bug,
+    Icon::Pulse,
+
     Icon::ExpandSidebar,
     Icon::CollapseSidebar,
     Icon::Sliders,
@@ -291,6 +313,8 @@ fn action_icon(id: &str) -> Option<Icon> {
         "setting-section-Network" | "remote-connect" => Network,
         "setting-section-Diagnostics" => Sliders,
         "setting-section-About" => Info,
+        "about-source" => Document,
+        "about-site" => Network,
         "avatar-photo" => Camera,
         "avatar-reset" | "transfer-filter-All" => Grid,
         "transfer-filter-Needs review" | "toggle-inbox" | "review-incoming" => Inbox,

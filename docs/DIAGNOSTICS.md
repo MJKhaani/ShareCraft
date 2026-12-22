@@ -13,7 +13,7 @@ Open **Settings → Diagnostics**. The default is Info with OS logging enabled. 
 | Debug | Transfer phases, drop counts, queue changes and job IDs, discovery counts and notification submissions |
 | Trace | Scan boundaries and settings writes |
 
-The OS switch is independent of the rotating file output. **Write test event** requires Info or higher. **Show logs** opens the location of `desktop.log`. A background worker writes events through a bounded queue, rotates at about 1 MiB and keeps `desktop.log.1`. Recent events shows the newest eight records by default. Expand to 128, filter by severity or freeze the display while reproducing a problem. Changing the filter returns to live updates. These controls leave the recording level and the copied report unchanged. The OS decides which events it retains. A submission can succeed even if the OS discards it.
+The OS switch is independent of the rotating file output. **Write test event** requires Info or higher. **Show logs** opens the location of `desktop.log`. A background worker writes events through a bounded queue, rotates at about 1 MiB and keeps `desktop.log.1`. Select a level from the icon strip to change the logging threshold immediately. The OS decides which events it retains. A submission can succeed even if the OS discards it.
 
 | Platform | Where to look |
 | --- | --- |

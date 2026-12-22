@@ -305,7 +305,7 @@ Enable native alerts under Settings → Integration. Windows portable registrati
 
 ## Navigation and setup
 
-Use Ctrl+1 through Ctrl+4 for Devices, Transfers, History and Settings. Ctrl+F selects the device search field. On macOS use Command. An active input composition or incoming review takes priority. The setup name and listener fields support native composition, pointer selection, clipboard editing and undo. The passphrase controls accept committed text without exposing their contents to the input service.
+Use Ctrl+1 through Ctrl+4 for Devices, Transfers, History and Settings. Ctrl+F selects the device search field. On macOS use Command. The ShareCraft menu offers Settings (⌘,), About ShareCraft and Quit (⌘Q). Quitting with pending work asks for confirmation. Use ⌘H to hide ShareCraft and ⌘M to minimize the window. An active input composition or incoming review takes priority. The setup name and listener fields support native composition, pointer selection, clipboard editing and undo. The passphrase controls accept committed text without exposing their contents to the input service.
 
 Under Settings → Profile, **Back up identity** writes the encrypted identity to a new file named `ShareCraft-identity.scid`. Store the passphrase separately. This file contains neither your keychain credential nor device settings or history. When setting up a device with no existing identity, choose **Restore from backup**, select the file and confirm the original passphrase. The wizard authenticates the file and creates a newly encrypted copy of the same identity. Avoid running the same identity on two devices at once.
 
