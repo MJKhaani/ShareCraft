@@ -310,3 +310,11 @@ Use Ctrl+1 through Ctrl+4 for Devices, Transfers, History and Settings. Ctrl+F s
 Under Settings → Profile, **Back up identity** writes the encrypted identity to a new file named `ShareCraft-identity.scid`. Store the passphrase separately. This file contains neither your keychain credential nor device settings or history. When setting up a device with no existing identity, choose **Restore from backup**, select the file and confirm the original passphrase. The wizard authenticates the file and creates a newly encrypted copy of the same identity. Avoid running the same identity on two devices at once.
 
 Settings → Network offers 10, 20 and 60 second refresh intervals while Devices is open. Existing configurations default to 20 seconds. History supports newest or oldest first, reset filters and a redacted JSON export in the selected order. Removal and clearing run in the background.
+
+## Window size and listener status
+
+Setup and the main workspace share a minimum content size of 768 × 530 logical pixels. The workspace switches to a stacked layout below 950 pixels wide.
+
+Click the rounded sidebar picture in either sidebar mode to open Settings → Network. A pulsing green border means the listener is running and LAN discovery has an interface. Blue means the listener is running with discovery hidden. Amber means the listener is running but discovery is unavailable or waiting for a network. Red means the LAN receiver is paused or stopped. The indicator describes this device only.
+
+Windows reads the current account picture in a background task. It tries Windows account picture streams and the current user's registered and cached images. A manually selected photo, initials or pattern takes precedence. Use Settings → Profile → Change photo → Account photo to refresh the local thumbnail. Account pictures are never sent in discovery packets.

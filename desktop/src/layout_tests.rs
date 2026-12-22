@@ -265,6 +265,7 @@ fn desktop_bounds() {
                 address: "127.0.0.1:52638".parse().unwrap(),
                 kind: kind.to_string(),
                 manual: false,
+                expires: None,
             })
             .collect();
         cx.notify();
@@ -272,6 +273,9 @@ fn desktop_bounds() {
     cx.run_until_parked();
     let rail = cx.debug_bounds("sidebar").unwrap();
     assert_eq!(rail.size.width, px(69.));
+    let avatar=cx.debug_bounds("listener-avatar").unwrap();
+    assert_eq!(avatar.size, size(px(44.),px(44.)));
+    assert!(avatar.right()<=rail.right() && avatar.bottom()<=rail.bottom());
     assert!(cx.debug_bounds("profile-status").is_none());
     for page in [
         Page::Devices,
@@ -282,6 +286,20 @@ fn desktop_bounds() {
         let icon = cx.debug_bounds(page.label()).unwrap();
         assert!(icon.right() <= rail.right() && icon.size.width >= px(43.));
     }
+    cx.simulate_resize(size(px(768.),px(530.)));
+    cx.run_until_parked();
+    let avatar=cx.debug_bounds("listener-avatar").unwrap();
+    assert!(avatar.bottom()<=px(530.) && avatar.origin.y>=px(0.));
+    cx.simulate_click(avatar.center(),Default::default());
+    cx.run_until_parked();
+    desktop.update(cx,|d,cx|{
+        assert!(d.page==Page::Settings && d.settings_section==SettingsSection::Network);
+        d.settings_section=SettingsSection::Profile;
+        d.navigate(Page::Devices);
+        cx.notify();
+    });
+    cx.simulate_resize(size(px(1060.), px(720.)));
+    cx.run_until_parked();
     let toggle = cx.debug_bounds("toggle-sidebar").unwrap();
     cx.simulate_click(toggle.center(), Default::default());
     cx.run_until_parked();

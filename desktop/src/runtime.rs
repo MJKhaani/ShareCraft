@@ -46,7 +46,7 @@ impl Runtime {
     pub fn set_visibility(&mut self,enabled:bool)->io::Result<()>{
         let mut next=self.settings.clone();next.discoverable=enabled;
         let responder=if enabled&&self.receiver_running()&&self._responder.is_none(){
-            Some(discovery::start_responder(&self.key,&self.settings.device_name,self.listen.port())?)
+            Some(discovery::start_desktop_responder(&self.key,&self.settings.device_name,self.listen.port())?)
         }else{None};
         self.save_settings(next)?;
         if let Some(r)=responder{self._responder=Some(r);}
@@ -60,6 +60,9 @@ impl Runtime {
         assert!(self._responder.is_none());
         self.receiver_discoverable=true;
         self.discovery_status="Discovery unavailable; direct IP works".into();
+    }
+    pub fn take_observed(&self)->Vec<discovery::Peer>{
+        self._responder.as_ref().map(discovery::Responder::take_observed).unwrap_or_default()
     }
     pub fn sidebar_status(&self)->(&'static str,bool){
         if !self.receiver_running(){return ("LAN paused",false);}
@@ -97,7 +100,7 @@ impl Runtime {
         let now=std::time::Instant::now();
         if self.receiver_running()&&self.receiver_discoverable&&self._responder.is_none()&&now>=self.discovery_retry{
             self.discovery_retry=now+Duration::from_secs(10);
-            match discovery::start_responder(&self.key,&self.settings.device_name,self.listen.port()){
+            match discovery::start_desktop_responder(&self.key,&self.settings.device_name,self.listen.port()){
                 Ok(r)=>{self._responder=Some(r);self.discovery_status="Visible on LAN".into();}
                 Err(e)=>diagnostics::failure(Operation::Discovery,&e),
             }
@@ -154,7 +157,7 @@ fn start_receiver(address:SocketAddr,key:&SigningKey,name:&str,discoverable:bool
         listener.set_nonblocking(true)?;
         let listen=listener.local_addr()?;
         let (responder,discovery_status)=if discoverable{
-            match discovery::start_responder(key,name,listen.port()){
+            match discovery::start_desktop_responder(key,name,listen.port()){
                 Ok(r)=>(Some(r),"Visible on LAN".into()),
                 Err(e)=>{diagnostics::failure(Operation::Discovery,&e);eprintln!("Discovery startup failed: {}",e.kind());(None,"Discovery unavailable; direct IP works".into())}
             }

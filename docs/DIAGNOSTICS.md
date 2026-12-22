@@ -118,3 +118,9 @@ If discovery fails, use Direct connection with the peer's actual numeric IP:PORT
 - **Remote devices** shows a countdown after a signaling failure. Retry now reconnects signaling only. After five consecutive failures, use Connect. If ICE gathers no candidates, check for a non-loopback interface or an authenticated TURN relay. A virtual network test verifies the encrypted channel independently of host network access.
 - If backup fails, choose a writable private folder without an existing ShareCraft-identity.scid. If the source changed after unlock, restart and verify the active identity. A failed backup restore leaves existing identity files intact. Deleting a keychain item cannot recover the original passphrase.
 - Disabling result notifications invalidates pending result actions. Windows retries notification initialization on the next request. Use the test alert and check the OS notification settings if no banner appears.
+
+## One-way LAN discovery
+
+If Windows sees the Mac but the Mac cannot see Windows, first check the border around the Windows sidebar picture. A hidden machine can scan for others. Click its picture, then enable **Visible to nearby devices** on a trusted LAN. For discovery in both directions enable visibility on both machines. Visible desktops send an announcement every five seconds and can receive announcements even when automatic scanning is off.
+
+If both indicators pulse green, check that both machines are on the same LAN, with local network access enabled for ShareCraft. Client isolation or filters on UDP 52637 can prevent discovery. Successful discovery does not establish that the configured TCP listening port is reachable.

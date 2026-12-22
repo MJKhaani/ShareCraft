@@ -523,3 +523,10 @@
 - Keep native preview logs outside disposable profiles and close them after both desktop processes exit. Retain failure output.
 - Align the X11 journey with the current wizard, focused passphrase editor, collapsed navigation and consent dialogs. Keep the two-code comparison, rejection, file contents, clipboard, reconnection and disconnect checks.
 - Local package tests and subprocess fixtures passed. Windows lifecycle and full X11 results require the new CI run.
+
+## 2026-12-22 — desktop sizing, listener status and two-way discovery
+
+- Set a native 768 × 530 minimum for the shared setup and desktop window. Added a rounded sidebar avatar with a listener indicator and a shortcut to network settings.
+- Added Windows account image streams and a current-user cache fallback. Existing explicit profile choices remain in effect.
+- Visible desktops now announce themselves and process incoming announcements independently of active scans. Verified duplicate handling and hidden probes over loopback.
+- Linux core, layout and remote desktop suites passed. The Windows account reader passed a separate Windows target compile check. Native account access and a Windows-to-Mac LAN were unavailable locally.

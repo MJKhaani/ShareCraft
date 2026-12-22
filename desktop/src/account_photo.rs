@@ -106,13 +106,76 @@ fn jpeg_photo(data: &[u8]) -> Option<Vec<u8>> {
 }
 
 #[cfg(windows)]
+fn native_picture() -> Option<Vec<u8>> {
+    use windows::{
+        Storage::{FileAccessMode, Streams::{DataReader, IRandomAccessStream}},
+        System::{User, UserPictureSize},
+        core::Interface,
+        System::UserProfile::{AccountPictureKind, UserInformation},
+        Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize},
+    };
+
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            // Balance only our successful initialization on this worker thread.
+            unsafe { RoUninitialize() };
+        }
+    }
+    let _apartment = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.ok().map(|_| Apartment);
+    // Some accounts return brokered files without an accessible filesystem path.
+    let decode_stream = |stream: IRandomAccessStream| -> Option<Vec<u8>> {
+        let count = u32::try_from(stream.Size().ok()?).ok()?;
+        if !(1..=12 * 1024 * 1024).contains(&count) {
+            return None;
+        }
+        let input = stream.GetInputStreamAt(0).ok()?;
+        let reader = DataReader::CreateDataReader(&input).ok()?;
+        if reader.LoadAsync(count).ok()?.join().ok()? != count {
+            return None;
+        }
+        let mut bytes = vec![0; count as usize];
+        reader.ReadBytes(&mut bytes).ok()?;
+        super::photo::decode(bytes).ok()
+    };
+    let current_user = || -> Option<Vec<u8>> {
+        let user = User::GetDefault().ok()?;
+        let source = user.GetPictureAsync(UserPictureSize::Size208x208).ok()?.join().ok()?;
+        let picture = source.OpenReadAsync().ok()?.join().ok()?;
+        decode_stream(picture.cast().ok()?)
+    };
+    if let Some(pixels) = current_user() {
+        return Some(pixels);
+    }
+    for kind in [AccountPictureKind::LargeImage, AccountPictureKind::SmallImage] {
+        let read = || -> Option<Vec<u8>> {
+            let file = UserInformation::GetAccountPicture(kind).ok()?;
+            decode_stream(file.OpenAsync(FileAccessMode::Read).ok()?.join().ok()?)
+        };
+        if let Some(pixels) = read() {
+            return Some(pixels);
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
 pub fn load() -> io::Result<Vec<u8>> {
     use std::os::windows::process::CommandExt;
+    if let Some(pixels) = native_picture() {
+        return Ok(pixels);
+    }
     // The command is constant. Registry values are returned as data only.
     let script = r#"[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
 $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-$account=Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AccountPicture\Users\$sid" -ErrorAction Stop
-foreach($size in 192,240,448,96,64,48,40,32){$p=$account."Image$size";if($p){Write-Output $p}}"#;
+$account=Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AccountPicture\Users\$sid" -ErrorAction SilentlyContinue
+foreach($size in 192,240,448,96,64,48,40,32){$p=$account."Image$size";if($p){Write-Output ([Environment]::ExpandEnvironmentVariables($p))}}
+# A missing registry key need not mean the account has no cached image.
+$folder=Join-Path $env:PUBLIC "AccountPictures\$sid"
+Get-ChildItem -LiteralPath $folder -File -Force -ErrorAction SilentlyContinue |
+    Where-Object { $_.Extension -in '.png','.jpg','.jpeg' } |
+    Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 12 -ExpandProperty FullName
+exit 0"#;
     let shell = PathBuf::from(std::env::var_os("SystemRoot").ok_or_else(missing)?)
         .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
     let out = std::process::Command::new(shell)

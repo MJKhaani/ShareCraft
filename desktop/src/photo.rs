@@ -55,10 +55,8 @@ pub(super) fn preview(settings: &Settings) -> Option<Arc<gpui::RenderImage>> {
     render(settings.avatar_pixels()?)
 }
 fn render(mut rgba: Vec<u8>) -> Option<Arc<gpui::RenderImage>> {
-    // Apply the circular mask before GPU scaling on every backend.
-    for (i, px) in rgba.chunks_exact_mut(4).enumerate() {
-        let radius = ((i % 96) as f32 - 47.5).hypot((i / 96) as f32 - 47.5);
-        px[3] = (px[3] as f32 * (48.5 - radius).clamp(0., 1.)).round() as u8;
+    // Share one square texture. Each view clips it to its own corner radius.
+    for px in rgba.chunks_exact_mut(4) {
         px.swap(0, 2);
     }
     let frame = image::Frame::new(image::RgbaImage::from_raw(96, 96, rgba)?);
@@ -79,6 +77,7 @@ struct Avatar {
     photo: Option<Arc<gpui::RenderImage>>,
     auto: bool,
     side: f32,
+    radius: f32,
     fallback: Div,
 }
 impl gpui::RenderOnce for Avatar {
@@ -95,9 +94,9 @@ impl gpui::RenderOnce for Avatar {
                 .debug_selector(|| "picture-avatar".into())
                 .size(px(self.side))
                 .flex_none()
-                .rounded_full()
+                .rounded(px(self.radius))
                 .overflow_hidden()
-                .child(gpui::img(image).rounded_full().size_full()),
+                .child(gpui::img(image).rounded(px(self.radius)).size_full()),
             None => self.fallback,
         }
     }
@@ -118,8 +117,12 @@ pub(super) fn avatar(
             photo: photo.clone(),
             auto: !s.hide_account_photo,
             side,
+            radius: side / 2.,
             fallback,
         })
+}
+pub(super) fn sidebar(photo:&Option<Arc<gpui::RenderImage>>,s:&Settings,fallback:Div)->impl IntoElement {
+    Avatar { photo:photo.clone(),auto:!s.hide_account_photo,side:38.,radius:9.,fallback }
 }
 fn pick<V: 'static>(
     account: bool,

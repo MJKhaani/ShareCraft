@@ -66,7 +66,7 @@ impl TransferFilter{
     }
 }
 #[derive(Clone)]
-struct Peer{key:String,name:String,address:SocketAddr,kind:String,manual:bool}
+struct Peer{expires:Option<Instant>,key:String,name:String,address:SocketAddr,kind:String,manual:bool}
 mod theme;
 mod widgets;
 mod artwork;
@@ -78,7 +78,7 @@ use sharecraft::display_path;
 use widgets::{Input,Icon,button,tab,switch,panel,progress,device_avatar,heading,title,subtitle};
 
 struct Desktop{
-    root_focus:FocusHandle,initial_focus:bool,rt:Runtime,page:Page,text_mode:bool,search:Editor,search_focus:FocusHandle,show_direct:bool,settings_section:SettingsSection,
+    pulse_start:Instant,root_focus:FocusHandle,initial_focus:bool,rt:Runtime,page:Page,text_mode:bool,search:Editor,search_focus:FocusHandle,show_direct:bool,settings_section:SettingsSection,
     peers:Vec<Peer>,selected:Option<String>,peer_details:bool,file_details:bool,refresh_metadata:bool,photo_menu:bool,
     scan:Option<mpsc::Receiver<std::io::Result<Vec<discovery::Peer>>>>,
     notice:String,notice_timer:notice_timer::NoticeTimer,opening_picker:bool,
@@ -163,7 +163,7 @@ impl Desktop{
             }
             controller
         };
-        Self{root_focus:cx.focus_handle(),initial_focus:true,quit_prompt:false,network_edit:None,remote_ca_path:rt.settings.remote.ca_certificate.clone(),photo:photo::preview(&rt.settings),remote_enabled,remote_startup,remote_relay_only,remote_advertise,remote_query,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]turn_secret:None,#[cfg(feature="remote-connectivity")]turn_keychain_busy:false,#[cfg(feature="remote-connectivity")]turn_url:Editor::default(),#[cfg(feature="remote-connectivity")]turn_user:Editor::default(),#[cfg(feature="remote-connectivity")]turn_password:Zeroizing::new(Vec::with_capacity(1024)),#[cfg(feature="remote-connectivity")]turn_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_controller,#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_text:Editor::default(),#[cfg(feature="remote-connectivity")]remote_text_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,text_mode:false,search:Editor::default(),search_focus:cx.focus_handle(),show_direct:false,settings_section:SettingsSection::Profile,peers:Vec::new(),selected:None,peer_details:false,file_details:false,refresh_metadata:false,photo_menu:false,scan:None,notice:String::new(),notice_timer:Default::default(),opening_picker:false,auto_scan,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,ime:Default::default(),integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,retry_files:HashMap::new(),send_queue:send_queue::Queue::default(),review:Default::default(),review_focus:cx.focus_handle(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),log_filter:diagnostics::Level::Trace,log_snapshot:None,log_limit:8,picker_status:None,credential_status:None,health_busy:false,health_results:Vec::new(),history_busy:false,history_view:Default::default(),unlock_credential_busy:false,unlock_credential_confirm:false,unlock_enroll:false,unlock_password:Zeroizing::new(Vec::with_capacity(1024)),unlock_focus:cx.focus_handle(),#[cfg(target_os="macos")]show_inbox:false,#[cfg(target_os="macos")]share_inbox:Default::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
+        Self{pulse_start:Instant::now(),root_focus:cx.focus_handle(),initial_focus:true,quit_prompt:false,network_edit:None,remote_ca_path:rt.settings.remote.ca_certificate.clone(),photo:photo::preview(&rt.settings),remote_enabled,remote_startup,remote_relay_only,remote_advertise,remote_query,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]turn_secret:None,#[cfg(feature="remote-connectivity")]turn_keychain_busy:false,#[cfg(feature="remote-connectivity")]turn_url:Editor::default(),#[cfg(feature="remote-connectivity")]turn_user:Editor::default(),#[cfg(feature="remote-connectivity")]turn_password:Zeroizing::new(Vec::with_capacity(1024)),#[cfg(feature="remote-connectivity")]turn_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_controller,#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_text:Editor::default(),#[cfg(feature="remote-connectivity")]remote_text_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,text_mode:false,search:Editor::default(),search_focus:cx.focus_handle(),show_direct:false,settings_section:SettingsSection::Profile,peers:Vec::new(),selected:None,peer_details:false,file_details:false,refresh_metadata:false,photo_menu:false,scan:None,notice:String::new(),notice_timer:Default::default(),opening_picker:false,auto_scan,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,ime:Default::default(),integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,retry_files:HashMap::new(),send_queue:send_queue::Queue::default(),review:Default::default(),review_focus:cx.focus_handle(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),log_filter:diagnostics::Level::Trace,log_snapshot:None,log_limit:8,picker_status:None,credential_status:None,health_busy:false,health_results:Vec::new(),history_busy:false,history_view:Default::default(),unlock_credential_busy:false,unlock_credential_confirm:false,unlock_enroll:false,unlock_password:Zeroizing::new(Vec::with_capacity(1024)),unlock_focus:cx.focus_handle(),#[cfg(target_os="macos")]show_inbox:false,#[cfg(target_os="macos")]share_inbox:Default::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
     }
     fn tick(&mut self){
         self.notice_timer.update(&mut self.notice,Instant::now());
@@ -234,20 +234,27 @@ impl Desktop{
             Err(e)=>self.notice=format!("Discovery worker failed: {}",e.kind()),
         }
     }
+    fn merge_discovered(&mut self,p:discovery::Peer,expires:Option<Instant>){
+        let peer=Peer{expires,key:p.packet.public_key,name:p.packet.device_info.name,
+            kind:p.packet.device_info.os.filter(|os|Art::device(os)!=Art::Laptop).unwrap_or(p.packet.device_info.kind),
+            address:p.address,manual:false};
+        if let Some(old)=self.peers.iter_mut().find(|old|old.key==peer.key){
+            if !old.manual{*old=peer;}
+        }else if self.peers.len()<256{self.peers.push(peer);}
+    }
     fn poll_scan(&mut self){
+        let now=Instant::now();
+        self.peers.retain(|p|p.expires.is_none_or(|until|until>now));
+        for p in self.rt.take_observed(){self.merge_discovered(p,Some(now+Duration::from_secs(20)));}
         let Some(receiver)=self.scan.as_ref()else{return;};
         match receiver.try_recv(){
             Ok(Ok(found))=>{
-                self.peers.retain(|p|p.manual);
+                self.peers.retain(|p|p.manual||p.expires.is_some());
                 diagnostics::record(Event::PeersFound(found.len()));
-                for p in found{
-                    if !self.peers.iter().any(|old|old.key==p.packet.public_key){
-                        self.peers.push(Peer{key:p.packet.public_key,name:p.packet.device_info.name,kind:p.packet.device_info.os.filter(|os|Art::device(os)!=Art::Laptop).unwrap_or(p.packet.device_info.kind),address:p.address,manual:false});
-                    }
-                }
+                for p in found{self.merge_discovered(p,None);}
                 self.scan=None;diagnostics::record(Event::DiscoveryFinished);
             }
-            Ok(Err(e))=>{self.peers.retain(|p|p.manual);self.notice=format!("Discovery failed: {e}");self.scan=None;diagnostics::failure(diagnostics::Operation::Discovery,&e);}
+            Ok(Err(e))=>{self.peers.retain(|p|p.manual||p.expires.is_some());self.notice=format!("Discovery failed: {e}");self.scan=None;diagnostics::failure(diagnostics::Operation::Discovery,&e);}
             Err(mpsc::TryRecvError::Disconnected)=>{self.notice="Discovery worker exited".into();self.scan=None;}
             Err(mpsc::TryRecvError::Empty)=>{},
         }
@@ -265,7 +272,7 @@ impl Desktop{
             self.notice="Manual peer limit reached (256). Remove a manual peer first.".into();return;
         }
         self.peers.retain(|p|p.key!=key);
-        self.peers.push(Peer{key:key.clone(),name:"Manual peer".into(),address,kind:"Direct IP".into(),manual:true});
+        self.peers.push(Peer{expires:None,key:key.clone(),name:"Manual peer".into(),address,kind:"Direct IP".into(),manual:true});
         self.select_peer_key(key);
         self.notice="Manual endpoint selected; no connection made. Verification is still required.".into();
     }
@@ -1010,6 +1017,26 @@ impl Desktop{
         }
         card
     }
+    fn listener_avatar(&self,c:Colors,online:bool,cx:&mut Context<Self>)->impl IntoElement{
+        // Reuse the desktop tick. Only a live, advertised receiver pulses.
+        let s=&self.rt.settings;
+        let color=if !self.rt.receiver_running(){c.error}
+            else if online{c.online}
+            else if !s.discoverable{c.focus}
+            else{0xe89c32};
+        let alpha=if online{match (self.pulse_start.elapsed().as_millis()/200)%10{
+            0|2=>255,1|3=>210,_=>162
+        }}else{255};
+        let fallback=if s.avatar_style==0{device_avatar(&self.rt.manager.public_id(),c)}
+            else{widgets::initials(&s.device_name,s.avatar_style,38.,c).rounded(px(9.))};
+        div().id("listener-avatar").debug_selector(||"listener-avatar".into())
+            .size(px(44.)).flex_none().rounded(px(12.)).border_2()
+            .border_color(gpui::rgba((color<<8)|alpha)).p(px(1.)).cursor_pointer()
+            .child(photo::sidebar(&self.photo,s,fallback))
+            .on_click(cx.listener(|this,_,_,cx|{
+                this.navigate(Page::Settings);this.settings_section=SettingsSection::Network;cx.notify();
+            }))
+    }
     fn profile_avatar(&self,c:Colors,side:f32)->Div{
         let s=&self.rt.settings;
         let fallback=if s.avatar_style==0{device_avatar(&self.rt.manager.public_id(),c)}
@@ -1021,6 +1048,9 @@ impl Desktop{
     }
     fn devices(&self,c:Colors,window:&mut Window,cx:&mut Context<Self>)->Div{
         let header=div().flex().flex_wrap().items_center().gap_2().child(widgets::page_heading("Nearby devices")).child(div().flex_1())
+            .when(!self.rt.settings.discoverable||!self.rt.receiver_running(),|row|row.child(button("lan-state",self.rt.sidebar_status().0,c,false,cx.listener(|this,_,_,cx|{
+                this.navigate(Page::Settings);this.settings_section=SettingsSection::Network;cx.notify();
+            }))))
             .when(self.scan.is_some(),|row|row.child(subtitle("Scanning…",c))).child(widgets::icon_button("scan",Icon::Refresh,c,true,cx.listener(|this,_,_,cx|{this.refresh();cx.notify();})))
             .child(button(if self.show_direct{"close-direct"}else{"toggle-direct"},if self.show_direct{"Close"}else{"Add device"},c,false,cx.listener(|this,_,_,cx|{this.show_direct=!this.show_direct;cx.notify();})));
         #[cfg(target_os="macos")]
@@ -2069,7 +2099,7 @@ impl Render for Desktop{
         }
         let (status,online)=self.rt.sidebar_status();
         nav=nav.child(div().debug_selector(||"profile-footer".into()).flex_none().flex().items_center().gap_2().pt_3().border_t_1().border_color(rgb(c.border))
-            .child(self.profile_avatar(c,44.))
+            .child(self.listener_avatar(c,online,cx))
             .when(expanded,|footer|footer.child(div().flex_1().min_w_0().flex().flex_col()
                 .child(div().w_full().font_weight(gpui::FontWeight::SEMIBOLD).truncate().child(self.rt.settings.device_name.clone()))
                 .child(div().flex().w_full().min_w_0().items_center().gap_1()
@@ -2753,8 +2783,11 @@ fn main(){
     app.run(move|cx:&mut App|{
 
         cx.on_window_closed(|cx|{if cx.windows().is_empty(){cx.quit();}}).detach();
-        let bounds=Bounds::centered(None,size(px(768.),px(530.)),cx);
-        cx.open_window(WindowOptions{window_bounds:Some(WindowBounds::Windowed(bounds)),..Default::default()},move|window,cx|{
+        // Setup and the responsive desktop share one native window. Keep
+        // its minimum in logical pixels so DPI changes preserve the layout.
+        let minimum=size(px(768.),px(530.));
+        let bounds=Bounds::centered(None,minimum,cx);
+        cx.open_window(WindowOptions{window_min_size:Some(minimum),window_bounds:Some(WindowBounds::Windowed(bounds)),..Default::default()},move|window,cx|{
             let policy=Rc::new(Cell::new(false));
             let close_policy=policy.clone();
             window.on_window_should_close(cx,move|window,cx|{

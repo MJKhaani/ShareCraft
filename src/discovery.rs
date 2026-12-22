@@ -111,8 +111,46 @@ fn reconcile_memberships(joined:&mut HashSet<Ipv4Addr>,available:HashSet<Ipv4Add
         if !joined.contains(&ip)&&update(ip,true){joined.insert(ip);}
     }
 }
-pub struct Responder { online:Arc<AtomicBool>, reply:Arc<Mutex<Vec<u8>>>, stop: Arc<AtomicBool>, worker: Option<thread::JoinHandle<()>> }
+// A visible desktop also advertises from each local address. An outbound
+// announcement works when a firewall filters unsolicited inbound probes.
+// Never repeat or forward another peer's packet.
+fn announce(ip:Ipv4Addr,broadcast:Ipv4Addr,bytes:&[u8])->io::Result<()>{
+    send_announcement(ip,group(),broadcast,PORT,bytes)
+}
+fn send_announcement(ip:Ipv4Addr,multicast:Ipv4Addr,broadcast:Ipv4Addr,port:u16,bytes:&[u8])->io::Result<()>{
+    let socket=Socket::new(Domain::IPV4,Type::DGRAM,Some(Protocol::UDP))?;
+    socket.bind(&SocketAddrV4::new(ip,0).into())?;
+    socket.set_multicast_if_v4(&ip)?;
+    socket.set_multicast_ttl_v4(1)?;
+    socket.set_broadcast(true)?;
+    let sender:UdpSocket=socket.into();
+    let first=sender.send_to(bytes,(multicast,port));
+    sender.send_to(bytes,(broadcast,port)).or(first).map(|_|())
+}
+
+// Report whether a unicast response is needed. Never answer an announcement.
+fn observe_datagram(mut p:Discovery,from:SocketAddr,id:&str,cache:Option<&Mutex<PeerCache>>)->bool{
+    if p.public_key==id{return false;}
+    let request=p.request;
+    if p.discoverable{
+        if !p.valid_peer(){return false;}
+        if let Some(cache)=cache{
+            cache.lock().unwrap().observe(p,from,id,Instant::now());
+        }
+        return request;
+    }
+    // A hidden probe has port zero and must never add a peer.
+    p.discoverable=true;
+    p.port=1;
+    request&&p.valid_peer()
+}
+pub struct Responder { observed:Arc<Mutex<PeerCache>>, online:Arc<AtomicBool>, reply:Arc<Mutex<Vec<u8>>>, stop: Arc<AtomicBool>, worker: Option<thread::JoinHandle<()>> }
 impl Responder {
+    pub fn take_observed(&self)->Vec<Peer>{
+        let Ok(mut cache)=self.observed.try_lock()else{return Vec::new()};
+        cache.expire(Instant::now());
+        std::mem::take(&mut *cache).into_peers()
+    }
     pub fn online(&self)->bool{self.online.load(Ordering::Acquire)&&!self.stopped()}
     pub fn stopped(&self)->bool{self.worker.as_ref().is_none_or(|w|w.is_finished())}
     pub fn update_advertisement(&self,name:&str,port:u16)->io::Result<()>{
@@ -135,6 +173,12 @@ impl Drop for Responder {
     }
 }
 pub fn start_responder(key: &SigningKey, name: &str, port: u16) -> io::Result<Responder> {
+    start_listener(key,name,port,false)
+}
+pub fn start_desktop_responder(key:&SigningKey,name:&str,port:u16)->io::Result<Responder>{
+    start_listener(key,name,port,true)
+}
+fn start_listener(key:&SigningKey,name:&str,port:u16,advertise:bool)->io::Result<Responder>{
     if name.is_empty() || name.len() > 256 || name.chars().any(char::is_control) || port == 0 {
         return Err(io::Error::other("invalid discovery name or port"));
     }
@@ -148,6 +192,8 @@ pub fn start_responder(key: &SigningKey, name: &str, port: u16) -> io::Result<Re
     sock.set_read_timeout(Some(Duration::from_millis(200)))?;
     let reply = serde_json::to_vec(&packet(key,name,port,true)).map_err(io::Error::other)?;
     let reply=Arc::new(Mutex::new(reply));
+    let observed=Arc::new(Mutex::new(PeerCache::default()));
+    let incoming=observed.clone();
     let current=reply.clone();
     let id = public_id(key);
     let stop = Arc::new(AtomicBool::new(false));
@@ -162,27 +208,33 @@ pub fn start_responder(key: &SigningKey, name: &str, port: u16) -> io::Result<Re
         let mut refresh=Instant::now();
         while !flag.load(Ordering::Relaxed) {
             if Instant::now()>=refresh{
-                let available:HashSet<_>=interfaces().unwrap_or_default().into_iter().map(|(ip,_)|ip).collect();
+                let networks=interfaces().unwrap_or_default();
+                let available:HashSet<_>=networks.iter().map(|&(ip,_)|ip).collect();
                 ready.store(!available.is_empty(),Ordering::Release);
                 reconcile_memberships(&mut joined,available,|ip,join|{
                     if join{sock.join_multicast_v4(&group(),&ip).is_ok()}
                     else{let _=sock.leave_multicast_v4(&group(),&ip);true}
                 });
+                if advertise{
+                    let bytes=current.lock().unwrap().clone();
+                    for (ip,broadcast) in networks{
+                        if flag.load(Ordering::Acquire){return;}
+                        let _=announce(ip,broadcast,&bytes);
+                    }
+                }
                 refresh=Instant::now()+Duration::from_secs(5);
             }
             match sock.recv_from(&mut buf) {
                 Ok((n,from)) if n <= MAX_PACKET => {
                     if window.elapsed() >= Duration::from_secs(1) { window = Instant::now(); count = 0; }
                     if count >= 20 { continue; }
-                    if let Ok(p) = serde_json::from_slice::<Discovery>(&buf[..n]) {
-                        // A hidden probe has port 0; validate identity independently of visibility.
-                        let mut probe = p;
-                        let request = probe.request;
-                        probe.discoverable = true; probe.port = 1;
-                        if ready.load(Ordering::Acquire) && !flag.load(Ordering::Acquire) && request && probe.public_key != id && probe.valid_peer() {
-                            count += 1;
+                    if !ready.load(Ordering::Acquire)||flag.load(Ordering::Acquire){continue;}
+                    if let Ok(p)=serde_json::from_slice::<Discovery>(&buf[..n]){
+                        if p.public_key==id{continue;}
+                        count+=1;
+                        if observe_datagram(p,from,&id,advertise.then_some(incoming.as_ref()))&&!flag.load(Ordering::Acquire){
                             let bytes=current.lock().unwrap().clone();
-                            let _ = sock.send_to(&bytes,from);
+                            let _=sock.send_to(&bytes,from);
                         }
                     }
                 }
@@ -192,7 +244,7 @@ pub fn start_responder(key: &SigningKey, name: &str, port: u16) -> io::Result<Re
             }
         }
     });
-    Ok(Responder { online,reply, stop, worker: Some(worker) })
+    Ok(Responder { observed,online,reply, stop, worker: Some(worker) })
 }
 #[cfg(test)]
 mod tests {
@@ -201,7 +253,7 @@ mod tests {
     fn live_updates_preserve_advertised_identity(){
         let key=crate::identity();
         let bytes=serde_json::to_vec(&packet(&key,"old",1234,true)).unwrap();
-        let responder=Responder{online:Default::default(),reply:Arc::new(Mutex::new(bytes)),stop:Arc::new(AtomicBool::new(false)),worker:None};
+        let responder=Responder{observed:Default::default(),online:Default::default(),reply:Arc::new(Mutex::new(bytes)),stop:Arc::new(AtomicBool::new(false)),worker:None};
         responder.update_advertisement("new",2345).unwrap();
         assert!(responder.update_advertisement("",1234).is_err());
         let info:Discovery=serde_json::from_slice(&responder.reply.lock().unwrap()).unwrap();
@@ -219,6 +271,34 @@ mod tests {
         let peer: Discovery = serde_json::from_value(legacy).unwrap();
         assert_eq!(peer.device_info.kind, platform());
         assert!(peer.device_info.os.is_none());
+    }
+    #[test]
+    fn announcement_uses_advertised_tcp_port_and_never_claims_a_request(){
+        let sender=crate::identity();
+        let receiver=crate::identity();
+        let bytes=serde_json::to_vec(&packet(&sender,"Office PC",52638,true)).unwrap();
+        // Use two local datagrams to exercise both send paths without broadcasting in CI.
+        let host=Ipv4Addr::LOCALHOST;
+        let listener=UdpSocket::bind((host,0)).unwrap();
+        listener.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let port=listener.local_addr().unwrap().port();
+        send_announcement(host,host,host,port,&bytes).unwrap();
+        let cache=Mutex::new(PeerCache::default());
+        let id=public_id(&receiver);
+        let mut buf=[0;MAX_PACKET];
+        for _ in 0..2{
+            let (len,from)=listener.recv_from(&mut buf).unwrap();
+            let message:Discovery=serde_json::from_slice(&buf[..len]).unwrap();
+            assert!(!observe_datagram(message,from,&id,Some(&cache)));
+        }
+        let peers=cache.into_inner().unwrap().into_peers();
+        assert_eq!(peers.len(),1);
+        assert_eq!(peers[0].address,"127.0.0.1:52638".parse().unwrap());
+        let cache=Mutex::new(PeerCache::default());
+        let from=listener.local_addr().unwrap();
+        assert!(observe_datagram(Discovery::probe(&sender),from,&id,Some(&cache)));
+        assert!(!observe_datagram(packet(&receiver,"self",42,true),from,&id,Some(&cache)));
+        assert!(cache.into_inner().unwrap().peers.is_empty());
     }
     #[test] fn network_changes_retry_missing_memberships(){
         let a=Ipv4Addr::new(192,168,1,2);let b=Ipv4Addr::new(10,0,0,2);
