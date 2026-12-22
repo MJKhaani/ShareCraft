@@ -213,7 +213,7 @@ mod tests {
             let two = src.path().join("two");
             fs::write(&one, b"abc").unwrap();
             fs::write(&two, b"defghi").unwrap();
-            let plan = SendPlan::build(&[one, two.clone()]).unwrap();
+            let mut plan = SendPlan::build(&[one.clone(), two.clone()]).unwrap();
             let sender = crate::identity();
             let receiver = crate::identity();
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -252,7 +252,12 @@ mod tests {
                         .take(dest.path(), "another peer", &plan.request)
                         .is_none());
                     if changed {
+                        // Retry builds a fresh plan. Keep the wire metadata identical
+                        // to exercise the prefix comparison even on slow machines.
+                        let time = fs::metadata(&two).unwrap().modified().unwrap();
                         fs::write(&two, b"xyfghi").unwrap();
+                        File::options().write(true).open(&two).unwrap().set_modified(time).unwrap();
+                        plan = SendPlan::build(&[one.clone(), two.clone()]).unwrap();
                     }
                 } else {
                     assert_eq!(checkpoint, 5);

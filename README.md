@@ -99,7 +99,7 @@ Run `cargo run -- manage 0.0.0.0:52638 received` for up to four concurrent incom
 
 Use `serve-hidden` to disable discovery, or `receive` / `receive-text` for one-shot direct connections. Set `SHARECRAFT_DEVICE_NAME`, `SHARECRAFT_INTERFACE` or `SHARECRAFT_IDENTITY` to override the corresponding defaults.
 
-Completed batches are published in a unique `files` subdirectory; `.partial` means incomplete or active. Use `recover-list DIR` for read-only recovery inventory. Use a private receive root. Current v2 limits: 1024 files, 10 GiB, no empty-directory representation or final delivery receipt. See [diagnostics](docs/DIAGNOSTICS.md) for platform-specific logs and network checks.
+Completed batches are published in a unique `files` subdirectory; `.partial` means incomplete or active. Use `recover-list DIR` for read-only recovery inventory. Use a private receive root. The v2 format supports up to 1024 files and 10 GiB. Empty directories are omitted. Compatible ShareCraft desktops negotiate LAN resume and publication receipts separately. See [diagnostics](docs/DIAGNOSTICS.md) for platform-specific logs and network checks.
 
 </details>
 
@@ -133,7 +133,7 @@ On Linux and FreeBSD, Settings manages the launcher, KDE service menu, GNOME Fil
 
 ### Diagnostics
 
-Open **Settings → Diagnostics** to run local connectivity and folder checks, adjust log verbosity, send a test event or copy a redacted report. ShareCraft supports Windows Event Log, macOS Unified Logging and Unix syslog. See [diagnostics](docs/DIAGNOSTICS.md) for filtering and privacy details.
+Open **Settings → Diagnostics** to run local connectivity and folder checks, verify single-instance handoff, adjust log verbosity, filter or freeze recent events, and copy a redacted report. ShareCraft supports Windows Event Log, macOS Unified Logging and Unix syslog. See [diagnostics](docs/DIAGNOSTICS.md) for filtering and privacy details.
 
 ### Desktop LAN sharing
 
@@ -143,7 +143,7 @@ Enable visibility on each device that should appear in discovery. Choose a recip
 Optional generic native transfer alerts are disabled by default, with a test action in Settings. Packaged Windows and bundled macOS applications use their own app identity; portable Windows uses its explicitly enabled or repaired Start-menu launcher identity. Linux/FreeBSD use the desktop notification service. macOS alternate document-open events stage local paths for review without changing default file associations. Native runtime verification remains pending; the signed macOS distribution can embed the Share Extension. Optional login launch is managed in Settings on portable Windows and Linux/BSD, with native MSIX StartupTask and macOS 13+ Login Items previews for signed applications. Normal identity unlock is still required; OS consent and policy apply. Portable Windows can opt in to a separately managed open-window notification URI for completed-transfer alerts; pending review and invitations remain live-only. macOS notification waits are cancellable. On Linux and FreeBSD, a temporary helper can reopen ShareCraft from a result alert for up to ten minutes.
 
 ### Outgoing queue
-Explicitly queue file selections or text messages for the selected recipient. Up to eight waiting jobs and four shared active slots, pause/resume dispatch, individual removal and cancel all. Waiting jobs are session-only; each incoming LAN transfer requires recipient consent.
+Explicitly queue file selections or text messages for the selected recipient. Up to eight jobs can wait for four shared active slots. Hold, release, prioritize or remove individual jobs, pause dispatch or cancel all. Waiting jobs are session-only; each incoming LAN transfer requires recipient consent.
 
 ### Incoming transfer review
 Inspect the complete offered file list, individual file sizes, destination and remaining decision time before accepting. The graphical review is paginated. Managed CLI users can use `review ID` during the live approval prompt. No files are staged before acceptance.

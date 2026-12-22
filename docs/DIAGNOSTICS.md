@@ -8,12 +8,12 @@ Open **Settings → Diagnostics**. The default is Info with OS logging enabled. 
 | --- | --- |
 | Off | No new events go to either output. Existing records remain. |
 | Error | Failures, operation or transfer stage, error category, OS code when available |
-| Warn | Declined transfers |
+| Warn | Declined transfers and rejected drops |
 | Info | Startup, shutdown, receiver and queue changes, completed transfers and test events |
-| Debug | Transfer phases, discovery counts and notification submissions |
+| Debug | Transfer phases, drop counts, queue changes and job IDs, discovery counts and notification submissions |
 | Trace | Scan boundaries and settings writes |
 
-The OS switch is independent of the rotating file output. **Write test event** requires Info or higher. **Show logs** opens the location of `desktop.log`. A background worker writes events through a bounded queue, rotates at about 1 MiB and keeps `desktop.log.1`. The screen shows eight recent events and counts of dropped records and reported write errors. The OS decides which events it retains. A submission can succeed even if the OS discards it.
+The OS switch is independent of the rotating file output. **Write test event** requires Info or higher. **Show logs** opens the location of `desktop.log`. A background worker writes events through a bounded queue, rotates at about 1 MiB and keeps `desktop.log.1`. Recent events shows the newest eight records by default. Expand to 128, filter by severity or freeze the display while reproducing a problem. Changing the filter returns to live updates. These controls leave the recording level and the copied report unchanged. The OS decides which events it retains. A submission can succeed even if the OS discards it.
 
 | Platform | Where to look |
 | --- | --- |
@@ -22,7 +22,9 @@ The OS switch is independent of the rotating file output. **Write test event** r
 | Linux | System journal or local syslog. On systemd try `journalctl --since "10 min ago" --grep ShareCraft`. |
 | FreeBSD | Inspect the local syslog destinations configured in `/etc/syslog.conf`. |
 
-**Run checks** tests TCP loopback, local UDP broadcast configuration and multicast membership. It creates and removes temporary probe files in the receive, configuration and log directories. A passing result cannot establish that another machine can reach the listener through its firewall.
+**Run checks** validates the saved configuration, tests the authenticated single-instance handoff without staging files, refreshes login registration and checks TCP loopback, local UDP broadcast configuration and multicast membership. It creates and removes temporary probe files in the receive, configuration and log directories. A passing result cannot establish that another machine can reach the listener through its firewall.
+
+**Test file picker** discards the dialog result. **Check saved credential** is available for persistent identities and may trigger OS authorization. These two tests run only on request. The report includes their latest status and the number of held jobs and free slots. Debug events link a waiting queue ID to the transfer ID assigned at dispatch. They omit paths and recipient names.
 
 The copied report includes the build, platform, status counters, local check results and up to 100 recognized records from the current file. Job numbers are local to this process. Logs exclude file paths, names, messages, device keys, verification codes and credentials. Additional metadata retained by OS logging services follows the local system policy.
 

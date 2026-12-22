@@ -500,3 +500,10 @@
 - The Windows archive builder checks both Explorer verbs, the COM payload and executable consistency. The self-signed development workflow exercises shortcut changes and cleanup.
 - Tray activation restores the app on Windows and compatible StatusNotifierItem hosts. Quit confirms pending work. Linux and FreeBSD check for a tray host off the UI thread and retry registration.
 - Implementation estimates for the supported desktop targets are 100% for tray, native packages, native share menus and the integration manager. Overall implementation is 96.6%. Runtime acceptance and public certificate trust remain separate.
+
+## 2026-12-22 — diagnostics, drops and transfer controls
+
+- Added a filterable, freezable session log and redacted queue-to-transfer events. Local checks validate saved settings and authenticated instance handoff. File picker and keychain checks are explicit.
+- Added undo for the last desktop drop, including duplicate handling and recipient preservation. Individual waiting jobs can be held, released or moved to the front independently of global queue pause.
+- Directory scans now observe cancellation between filesystem calls. File sends recheck source metadata and report changes after an offer. A two-peer test verifies that editing a file during approval fails without publishing the batch.
+- Implementation estimates for these four desktop categories are 100% within the documented session and protocol limits. Overall implementation is 97.5%, excluding manual testing.

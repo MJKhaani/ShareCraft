@@ -178,8 +178,9 @@ fn receive(socket:TcpStream,key:&Key,queue:&SyncSender<Vec<PathBuf>>)->io::Resul
     let mut body=vec![0;len];wire.read_exact(&mut body)?;
     let mut tag=[0;32];wire.read_exact(&mut tag)?;
     mac(&key[..],b"client",&[&client,&server[..],&size,&body]).verify_slice(&tag).map_err(|_|invalid("instance authentication failed"))?;
-    let paths=decode(&body)?;
-    let status=[if queue.try_send(paths).is_ok(){1}else{0}];
+    // A probe is authenticated like a launch but never raises a window or
+    // takes a queue slot. Its first four bytes exceed any valid path count.
+    let status=[if body==b"PING" || queue.try_send(decode(&body)?).is_ok(){1}else{0}];
     let ack=mac(&key[..],b"ack",&[&client,&server[..],&tag,&status]).finalize().into_bytes();
     wire.write_all(&status)?;wire.write_all(&ack)?;Ok(())
 }
@@ -196,6 +197,10 @@ fn send(address:SocketAddr,key:&Key,body:&[u8])->io::Result<bool>{
     let mut status=[0];let mut ack=[0;32];wire.read_exact(&mut status)?;wire.read_exact(&mut ack)?;
     mac(&key[..],b"ack",&[&client[..],&server,&tag,&status]).verify_slice(&ack).map_err(|_|invalid("instance acknowledgement invalid"))?;
     Ok(status==[1])
+}
+pub fn probe(root:&Path)->io::Result<()>{
+    let (address,key)=endpoint_read(&root.join("desktop-instance").join("endpoint"))?;
+    if send(address,&key,b"PING")?{Ok(())}else{Err(invalid("instance probe rejected"))}
 }
 pub enum Start{Primary(Primary),Forwarded}
 pub struct Primary{
@@ -276,6 +281,8 @@ mod tests{
     #[test]fn one_owner_and_forwarding(){
         let dir=tempfile::tempdir().unwrap();
         let Start::Primary(primary)=start(dir.path(),&[]).unwrap()else{panic!("expected primary")};
+        probe(dir.path()).unwrap();
+        assert!(primary.try_recv().is_none());
         let path=std::env::current_dir().unwrap().join("staged item");
         assert!(matches!(start(dir.path(),&[path.clone()]).unwrap(),Start::Forwarded));
         assert_eq!(primary.try_recv().unwrap(),vec![path]);

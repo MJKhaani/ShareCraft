@@ -96,6 +96,8 @@ struct Desktop{
     review:incoming::Review,review_focus:FocusHandle,
     review_pages:HashMap<u64,usize>,
     recovery:recovery::Recovery,
+    log_filter:diagnostics::Level,log_snapshot:Option<Vec<String>>,log_limit:usize,
+    picker_status:Option<&'static str>,credential_status:Option<&'static str>,
     health_busy:bool,health_results:Vec<String>,
     history_view:history_view::View,
     unlock_credential_busy:bool,unlock_credential_confirm:bool,unlock_enroll:bool,
@@ -161,7 +163,7 @@ impl Desktop{
             }
             controller
         };
-        Self{quit_prompt:false,network_edit:None,remote_ca_path:rt.settings.remote.ca_certificate.clone(),photo:photo::preview(&rt.settings),remote_enabled,remote_startup,remote_relay_only,remote_advertise,remote_query,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]turn_secret:None,#[cfg(feature="remote-connectivity")]turn_keychain_busy:false,#[cfg(feature="remote-connectivity")]turn_url:Editor::default(),#[cfg(feature="remote-connectivity")]turn_user:Editor::default(),#[cfg(feature="remote-connectivity")]turn_password:Zeroizing::new(Vec::with_capacity(1024)),#[cfg(feature="remote-connectivity")]turn_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_controller,#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_text:Editor::default(),#[cfg(feature="remote-connectivity")]remote_text_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,text_mode:false,search:Editor::default(),search_focus:cx.focus_handle(),show_direct:false,settings_section:SettingsSection::Profile,peers:Vec::new(),selected:None,peer_details:false,file_details:false,refresh_metadata:false,photo_menu:false,scan:None,notice:String::new(),notice_timer:Default::default(),opening_picker:false,auto_scan,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,ime:Default::default(),integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,retry_files:HashMap::new(),send_queue:send_queue::Queue::default(),review:Default::default(),review_focus:cx.focus_handle(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),health_busy:false,health_results:Vec::new(),history_view:Default::default(),unlock_credential_busy:false,unlock_credential_confirm:false,unlock_enroll:false,unlock_password:Zeroizing::new(Vec::with_capacity(1024)),unlock_focus:cx.focus_handle(),#[cfg(target_os="macos")]show_inbox:false,#[cfg(target_os="macos")]share_inbox:Default::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
+        Self{quit_prompt:false,network_edit:None,remote_ca_path:rt.settings.remote.ca_certificate.clone(),photo:photo::preview(&rt.settings),remote_enabled,remote_startup,remote_relay_only,remote_advertise,remote_query,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]turn_secret:None,#[cfg(feature="remote-connectivity")]turn_keychain_busy:false,#[cfg(feature="remote-connectivity")]turn_url:Editor::default(),#[cfg(feature="remote-connectivity")]turn_user:Editor::default(),#[cfg(feature="remote-connectivity")]turn_password:Zeroizing::new(Vec::with_capacity(1024)),#[cfg(feature="remote-connectivity")]turn_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_controller,#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_text:Editor::default(),#[cfg(feature="remote-connectivity")]remote_text_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,text_mode:false,search:Editor::default(),search_focus:cx.focus_handle(),show_direct:false,settings_section:SettingsSection::Profile,peers:Vec::new(),selected:None,peer_details:false,file_details:false,refresh_metadata:false,photo_menu:false,scan:None,notice:String::new(),notice_timer:Default::default(),opening_picker:false,auto_scan,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,ime:Default::default(),integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,retry_files:HashMap::new(),send_queue:send_queue::Queue::default(),review:Default::default(),review_focus:cx.focus_handle(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),log_filter:diagnostics::Level::Trace,log_snapshot:None,log_limit:8,picker_status:None,credential_status:None,health_busy:false,health_results:Vec::new(),history_view:Default::default(),unlock_credential_busy:false,unlock_credential_confirm:false,unlock_enroll:false,unlock_password:Zeroizing::new(Vec::with_capacity(1024)),unlock_focus:cx.focus_handle(),#[cfg(target_os="macos")]show_inbox:false,#[cfg(target_os="macos")]share_inbox:Default::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
     }
     fn tick(&mut self){
         self.notice_timer.update(&mut self.notice,Instant::now());
@@ -185,7 +187,11 @@ impl Desktop{
         self.integration.poll();
         self.preflight.poll();
         if self.page==Page::Devices&&!self.text_mode&&!self.pending_files.is_empty()&&!self.preflight.busy()&&self.preflight.result().is_none(){
-            let _=self.preflight.start(self.pending_files.paths().to_vec());
+            if let Err(e)=self.preflight.start(self.pending_files.paths().to_vec()){
+                diagnostics::failure(diagnostics::Operation::FileCheck,&e);
+                self.preflight.stop();
+                self.notice="Could not start file check. Retry from file options.".into();
+            }
         }
         self.recovery.poll();
         #[cfg(target_os="macos")]
@@ -300,7 +306,27 @@ impl Desktop{
         self.unlock_credential_confirm=false;
     }
     fn stage_window_drop(&mut self,paths:Vec<PathBuf>){
-        if self.stage_files(paths){self.navigate(Page::Devices);}
+        self.handle_drop(None,paths);
+    }
+    fn handle_drop(&mut self,target:Option<&str>,paths:Vec<PathBuf>){
+        let before=self.pending_files.len();
+        let page=self.pending_files.page_index();
+        if paths.is_empty(){return;}
+        if let Some(key)=target{
+            if !self.stage_for_peer(key,paths){diagnostics::record(Event::DropRejected);return;}
+        }else if !self.stage_files(paths){diagnostics::record(Event::DropRejected);return;}
+        self.navigate(Page::Devices);
+        self.pending_files.remember_drop(before,page);
+        let added=self.pending_files.len()-before;
+        diagnostics::record(Event::DropStaged(added));
+        if added==0{self.notice="These items are already in the selection.".into();}
+    }
+    fn undo_drop(&mut self){
+        if self.pending_files.drop_count()==0{return;}
+        self.pending_files.undo_drop();
+        self.preflight.invalidate();
+        self.refresh_metadata=true;
+        self.notice="Last drop removed from selection.".into();
     }
     fn stage_files(&mut self,paths:Vec<PathBuf>)->bool{
         if paths.is_empty(){return false;}
@@ -316,9 +342,9 @@ impl Desktop{
             Err(message)=>{self.notice=message.into();false}
         }
     }
-    fn stage_for_peer(&mut self,key:&str,paths:Vec<PathBuf>){
-        if !self.peers.iter().any(|p|p.key==key){self.notice="Device no longer available.".into();return;}
-        if paths.is_empty(){return;}
+    fn stage_for_peer(&mut self,key:&str,paths:Vec<PathBuf>)->bool{
+        if !self.peers.iter().any(|p|p.key==key){self.notice="Device no longer available.".into();return false;}
+        if paths.is_empty(){return false;}
         let before=self.pending_files.len();
         match self.pending_files.add_for(key,paths){
             Ok(())=>{
@@ -326,9 +352,9 @@ impl Desktop{
                 let added=self.pending_files.len()-before;
                 if added>0{self.refresh_metadata=true;if before==0{self.file_details=false;}self.preflight.invalidate();}
                 self.select_peer_key(key.to_owned());
-                self.notice.clear();
+                self.notice.clear();true
             }
-            Err(message)=>self.notice=message.into(),
+            Err(message)=>{self.notice=message.into();false},
         }
     }
     fn set_auto_refresh(&mut self){
@@ -354,15 +380,19 @@ impl Desktop{
         match self.send_queue.dispatch(manager.available_slots()>0,|entry|{
             let address=entry.recipient.address;
             let key=entry.recipient.key.clone();
-            match &entry.payload{
+            let result=match &entry.payload{
                 send_queue::Payload::Files(paths)=>manager.send_files(address,key.clone(),paths.clone()).inspect(|id|{
                     self.retry_files.insert(*id,(key,paths.clone()));
                 }),
                 send_queue::Payload::Text(text)=>manager.send_text(address,key,text.clone()),
-            }
+            };
+            result.inspect(|job|diagnostics::record(Event::QueueDispatched(entry.id,*job)))
         }){
             send_queue::Dispatch::Started(id)=>self.notice=format!("Queued transfer #{id} started."),
-            send_queue::Dispatch::Paused(kind)=>self.notice=format!("Queue paused: could not start job ({kind}). Review, remove or resume."),
+            send_queue::Dispatch::Paused(kind)=>{
+                diagnostics::failure(diagnostics::Operation::Send,&kind.into());
+                self.notice=format!("Queue paused: could not start job ({kind}). Review, remove or resume.");
+            },
             _=>{}
         }
     }
@@ -375,6 +405,7 @@ impl Desktop{
             else{send_queue::Payload::Text(self.draft.text().to_owned())};
         match self.send_queue.enqueue(recipient,payload){
             Ok(id)=>{
+                diagnostics::record(Event::QueueAdded(id));
                 if files{self.pending_files.clear();self.preflight.invalidate();}else{self.draft.clear();}
                 self.transfer_filter=TransferFilter::All;self.page=Page::Transfers;
                 self.notice=if self.send_queue.paused(){format!("Queued job #{id}; resume the queue when ready.")}
@@ -1077,7 +1108,7 @@ impl Desktop{
                 .child(div().flex_1().min_w_0().flex().flex_col().gap_1().child(div().flex().items_center().gap_2().font_weight(gpui::FontWeight::SEMIBOLD).when(!p.manual,|d|d.child(widgets::status_dot(c))).child(label)).child(subtitle(format!("{} · {}",Art::platform_label(&p.kind),p.address.ip()),c)))
                 .when(selected,|row|row.child(div().size(px(23.)).rounded_full().flex().items_center().justify_center().bg(rgb(c.accent)).child(Icon::Check.draw(c.on_accent,15.)))).cursor_pointer().hover(move|style|style.border_color(rgb(c.focus)))
                 .on_click(cx.listener(move|this,_,_,cx|{if this.selected.as_ref()==Some(&key){this.clear_recipient();}else{this.select_peer_key(key.clone());}cx.notify();}))
-                .on_drop(cx.listener(move|this,paths:&ExternalPaths,_,cx|{this.stage_for_peer(&drop_key,paths.paths().to_vec());cx.notify();})));
+                .on_drop(cx.listener(move|this,paths:&ExternalPaths,_,cx|{this.handle_drop(Some(&drop_key),paths.paths().to_vec());cx.notify();})));
         }
         if !found&&!self.peers.is_empty(){list=list.child(subtitle("No matching devices.",c));}
         if self.selected.is_some()&&self.selected_peer().is_none(){
@@ -1125,10 +1156,15 @@ impl Desktop{
                 .child(widgets::link("files","Browse files",c,cx.listener(|this,_,_,cx|{this.choose_files(false,cx);cx.notify();})))
                 .child(subtitle("·",c))
                 .child(widgets::link("folders","Choose folders",c,cx.listener(|this,_,_,cx|{this.choose_files(true,cx);cx.notify();}))))
-            .on_drop(cx.listener(|this,paths:&ExternalPaths,_,cx|{this.stage_files(paths.paths().to_vec());cx.notify();})));
+            .on_drop(cx.listener(|this,paths:&ExternalPaths,_,cx|{this.stage_window_drop(paths.paths().to_vec());cx.notify();})));
         if staged{
             let mismatch=self.pending_files.recipient().is_some_and(|key|self.selected.as_deref()!=Some(key));
             let mut review=div().flex().flex_col().gap_2();
+            if self.pending_files.drop_count()>0{
+                review=review.child(div().flex().items_center().justify_between()
+                    .child(subtitle(format!("{} added by last drop",self.pending_files.drop_count()),c))
+                    .child(widgets::link("undo-drop","Undo drop",c,cx.listener(|this,_,_,cx|{this.undo_drop();cx.notify();}))));
+            }
             if self.file_details||mismatch{
             if let Some(key)=self.pending_files.recipient(){
                 let name=self.peers.iter().find(|p|p.key==key).map(|p|p.name.chars().filter(|ch|!ch.is_control()).take(80).collect::<String>()).unwrap_or_else(||"Unavailable device".into());
@@ -1169,13 +1205,15 @@ impl Desktop{
             let mut summary=format!("{count} {}",if count==1{"item"}else{"items"});
             match self.preflight.result(){
                 Some(Ok(info))=>summary=format!("{} {} · {}",info.files,if info.files==1{"file"}else{"files"},rates::bytes(info.bytes)),
+                Some(Err(std::io::ErrorKind::Interrupted))=>summary.push_str(" · Check stopped"),
                 Some(Err(kind))=>review=review.child(subtitle(format!("Selection check failed ({kind}). Review file names, access and sizes."),c)),
                 None if self.preflight.busy()=>summary.push_str(" · Checking…"),
                 None=>{}
             }
             if self.file_details{
                 review=review.child(div().flex().flex_wrap().gap_2()
-                    .child(button("check-staged","Check size",c,false,cx.listener(|this,_,_,cx|{
+                    .child(button("check-staged",if self.preflight.busy(){"Stop check"}else{"Check size"},c,false,cx.listener(|this,_,_,cx|{
+                        if this.preflight.busy(){this.preflight.stop();cx.notify();return;}
                         let result=this.preflight.start(this.pending_files.paths().to_vec());this.report(result,"Checking selection locally.");cx.notify();
                     })))
                     .child(button("queue-staged","Queue files",c,false,cx.listener(|this,_,_,cx|{this.enqueue_selected(true);cx.notify();})))
@@ -1320,8 +1358,8 @@ impl Desktop{
         card
     }
     fn queue_panel(&self,c:Colors,cx:&mut Context<Self>)->Div{
-        let mut section=panel(c).child(format!("Outgoing queue · {} / 8",self.send_queue.len()))
-            .child(subtitle(if self.send_queue.paused(){"Paused. No queued jobs will start."}else{"Starts when a transfer slot becomes available."},c))
+        let mut section=panel(c).child(format!("Outgoing queue · {} / 8 · {} held",self.send_queue.len(),self.send_queue.held_count()))
+            .child(subtitle(if self.send_queue.paused(){"Paused. No queued jobs will start."}else if !self.send_queue.is_empty()&&self.send_queue.held_count()==self.send_queue.len(){"All jobs are held. Release one to start it."}else{"Unheld jobs start when a transfer slot becomes available."},c))
             .child(button("queue-pause",if self.send_queue.paused(){"Resume queue"}else{"Pause queue"},c,false,cx.listener(|this,_,_,cx|{
                 this.toggle_queue();cx.notify();
             })));
@@ -1330,8 +1368,18 @@ impl Desktop{
                 this.send_queue.cancel_all();this.notice="Queued jobs removed.".into();cx.notify();
             })));
         }
-        for entry in self.send_queue.entries(){
+        for (position,entry) in self.send_queue.entries().enumerate(){
             let id=entry.id;
+            let held=entry.held;
+            let mut actions=div().flex().flex_wrap().gap_2()
+                .child(button(format!("queue-hold-{id}"),if held{"Release"}else{"Hold"},c,false,cx.listener(move|this,_,_,cx|{
+                    this.send_queue.hold(id,!held);diagnostics::record(Event::QueueHeld(id,!held));cx.notify();
+                })));
+            if position>0{
+                actions=actions.child(button(format!("queue-first-{id}"),"Move to front",c,false,cx.listener(move|this,_,_,cx|{
+                    this.send_queue.prioritize(id);diagnostics::record(Event::QueuePrioritized(id));cx.notify();
+                })));
+            }
             let label=if entry.recipient.label.is_empty(){"Selected peer"}else{entry.recipient.label.as_str()};
             let art=match &entry.payload{
                 send_queue::Payload::Files(paths) if paths.len()==1=>file_icons::local(&paths[0],40.).into_any_element(),
@@ -1341,10 +1389,10 @@ impl Desktop{
             section=section.child(div().flex().items_center().justify_between().gap_2()
                 .child(art)
                 .child(div().flex_1().min_w_0().flex().flex_col().gap_1()
-                    .child(format!("#{id} · {}",entry.payload.summary()))
-                    .child(subtitle(format!("To {label} · {}",entry.recipient.address),c)))
+                    .child(format!("#{id} · {}{}",entry.payload.summary(),if held{" · Held"}else{""}))
+                    .child(subtitle(format!("To {label} · {}",entry.recipient.address),c)).child(actions))
                 .child(button(format!("queue-remove-{id}"),"Remove",c,false,cx.listener(move|this,_,_,cx|{
-                    if this.send_queue.cancel(id){this.notice="Queued job removed.".into();}
+                    if this.send_queue.cancel(id){diagnostics::record(Event::QueueRemoved(id));this.notice="Queued job removed.".into();}
                     cx.notify();
                 }))));
         }
@@ -1532,7 +1580,7 @@ impl Desktop{
                         cx.spawn(async move|view,cx|{
                             let result=task.await;drop(secret);
                             let _=view.update(cx,|this,cx|{
-                                this.unlock_credential_busy=false;
+                                this.unlock_credential_busy=false;this.credential_status=None;
                                 this.notice=if result.is_ok(){"Verified unlock credential saved to OS keychain.".into()}else{"OS keychain rejected the credential; encrypted identity unchanged.".into()};
                                 cx.notify();
                             });
@@ -1563,7 +1611,7 @@ impl Desktop{
                 Ok(None)=>"No saved unlock credential.",
                 Err(_)=>"OS keychain unavailable or locked.",
             };
-            let _=view.update(cx,|this,cx|{this.unlock_credential_busy=false;this.notice=message.into();cx.notify();});
+            let _=view.update(cx,|this,cx|{this.unlock_credential_busy=false;this.credential_status=Some(message);this.notice=message.into();cx.notify();});
         }).detach();
     }
     fn unlock_enroll_field(&self,c:Colors,window:&Window,cx:&mut Context<Self>)->impl IntoElement{
@@ -1584,7 +1632,7 @@ impl Desktop{
         cx.spawn(async move|view,cx|{
             let result=task.await;
             let _=view.update(cx,|this,cx|{
-                this.unlock_credential_busy=false;
+                this.unlock_credential_busy=false;this.credential_status=None;
                 this.notice=if result.is_ok(){"Saved unlock credential removed; encrypted identity preserved.".into()}else{"Could not remove saved unlock credential.".into()};
                 cx.notify();
             });
@@ -1845,11 +1893,37 @@ impl Desktop{
         }
         section
     }
+    fn platform_checks(&self)->Vec<String>{
+        let login=self.integration.rows.iter().find(|r|r.kind==integration::Kind::Login)
+            .map_or("Not checked",|r|r.state.label());
+        let keychain=if !self.rt.persistent_identity||self.rt.unlock_credential_slot.is_none(){
+            "Unavailable for this identity"
+        }else{self.credential_status.unwrap_or("Not checked")};
+        vec![format!("Launch at login · {login}"),
+             format!("File picker · {}",self.picker_status.unwrap_or("Not checked")),
+             format!("Keychain · {keychain}"),
+             format!("Firewall · Not tested. Check incoming TCP port {} and LAN discovery permissions.",self.rt.listen.port())]
+    }
+    fn test_picker(&mut self,cx:&mut Context<Self>){
+        if self.opening_picker{return;}
+        self.opening_picker=true;
+        let picker=cx.prompt_for_paths(PathPromptOptions{files:true,directories:false,multiple:false,prompt:Some("Test picker only. No files will be staged.".into())});
+        cx.spawn(async move|view,cx|{
+            let status=match picker.await{
+                Ok(Ok(_))=>"Dialog returned successfully",
+                _=>"Unavailable. Check desktop file-dialog support.",
+            };
+            let _=view.update(cx,|this,cx|{
+                this.opening_picker=false;this.picker_status=Some(status);cx.notify();
+            });
+        }).detach();
+    }
     fn copy_diagnostics(&mut self,cx:&mut Context<Self>){
-        let report=format!("ShareCraft {} ({}) · {} {}\nLevel {:?} · native {}\n{}\nReceiver {} · {} · tray {}\n{}",
+        let status=self.tray_status();
+        let report=format!("ShareCraft {} ({}) · {} {}\nLevel {:?} · native {}\n{}\nReceiver {} · {} · tray {}\n{} · {} held · {} free slots\n{}",
             env!("CARGO_PKG_VERSION"),env!("SHARECRAFT_REVISION"),std::env::consts::OS,std::env::consts::ARCH,
             self.rt.settings.log_level,self.rt.settings.native_logging,diagnostics::status(),
-            self.rt.receiver_running(),self.rt.sidebar_status().0,self.tray_ready,self.health_results.join("\n"));
+            self.rt.receiver_running(),self.rt.sidebar_status().0,self.tray_ready,status.label(),self.send_queue.held_count(),self.rt.manager.available_slots(),self.health_results.iter().chain(self.platform_checks().iter()).cloned().collect::<Vec<_>>().join("\n"));
         let worker=cx.background_executor().spawn(async move{diagnostics::flush();diagnostics::tail()});
         cx.spawn(async move|view,cx|{
             let tail=worker.await;
@@ -1863,7 +1937,8 @@ impl Desktop{
     fn check_health(&mut self,cx:&mut Context<Self>){
         if self.health_busy{return;}
         let root=self.rt.root.clone();
-        let Some(dir)=self.rt.settings_path.parent().map(PathBuf::from)else{return;};
+        let dir=self.rt.settings_path.clone();
+        if !self.integration.busy(){self.integration.request(None);}
         self.health_busy=true;
         self.health_results.clear();
         let worker=cx.background_executor().spawn(async move{health::run(&root,&dir)});
@@ -1880,6 +1955,11 @@ impl Desktop{
                 let mut next=this.rt.settings.clone();next.log_level=level;this.save(next);cx.notify();
             })));
         }
+        let mut checks=div().flex().flex_wrap().gap_2()
+            .child(button("probe-picker","Test file picker",c,false,cx.listener(|this,_,_,cx|this.test_picker(cx))));
+        if self.rt.persistent_identity&&self.rt.unlock_credential_slot.is_some(){
+            checks=checks.child(button("probe-keychain","Check saved credential",c,false,cx.listener(|this,_,_,cx|this.check_unlock_credential(cx))));
+        }
         let mut logging=panel(c).child(heading(Icon::Sliders,"Logging",c)).child(levels)
             .child(switch("native-logging",platform_log::NAME,c,settings.native_logging,cx.listener(|this,_,_,cx|{
                 let mut next=this.rt.settings.clone();next.native_logging=!next.native_logging;this.save(next);cx.notify();
@@ -1895,7 +1975,23 @@ impl Desktop{
                     }else{"Choose Info or higher for a test event."}.into();cx.notify();
                 }))));
         }
-        for line in diagnostics::recent(){
+        let mut filters=div().flex().flex_wrap().gap_2();
+        for (level,label) in [(diagnostics::Level::Trace,"All"),(diagnostics::Level::Warn,"Warnings & errors"),(diagnostics::Level::Error,"Errors")]{
+            filters=filters.child(tab(format!("events-{level:?}"),label,c,self.log_filter==level,cx.listener(move|this,_,_,cx|{
+                this.log_filter=level;this.log_snapshot=None;this.log_limit=8;cx.notify();
+            })));
+        }
+        let lines=self.log_snapshot.clone().unwrap_or_else(||diagnostics::recent_filtered(self.log_filter,128));
+        logging=logging.child("Recent events").child(filters)
+            .child(div().flex().flex_wrap().gap_2()
+                .child(button("freeze-events",if self.log_snapshot.is_some(){"Resume live view"}else{"Freeze view"},c,false,cx.listener(|this,_,_,cx|{
+                    this.log_snapshot=if this.log_snapshot.is_some(){None}else{Some(diagnostics::recent_filtered(this.log_filter,128))};cx.notify();
+                })))
+                .child(button("expand-events",if self.log_limit==8{"Show up to 128"}else{"Show latest 8"},c,false,cx.listener(|this,_,_,cx|{
+                    this.log_limit=if this.log_limit==8{128}else{8};cx.notify();
+                }))));
+        if lines.is_empty(){logging=logging.child(subtitle("No matching events this session.",c));}
+        for line in lines.into_iter().take(self.log_limit){
             let display=line.split_once(' ').and_then(|(ts,msg)|ts.parse().ok().map(|t|format!("{}  {msg}",history_view::timestamp(t)))).unwrap_or(line);
             logging=logging.child(subtitle(display,c));
         }
@@ -1915,7 +2011,9 @@ impl Desktop{
             .child(panel(c).child(div().flex().items_center().justify_between().child(heading(Icon::Network,"Local checks",c))
                 .child(button("run-checks",if self.health_busy{"Checking…"}else{"Run checks"},c,false,cx.listener(|this,_,_,cx|{this.check_health(cx);}))))
                 .child(subtitle("Tests local networking and temporary file writes. Other devices and firewall rules are not tested.",c))
-                .children(self.health_results.iter().map(|line|subtitle(line.clone(),c))))
+                .children(self.health_results.iter().map(|line|subtitle(line.clone(),c)))
+                .children(self.platform_checks().into_iter().map(|line|subtitle(line,c)))
+                .child(checks))
             .child(logging)
             .child(panel(c).child("Local data")
                 .child(subtitle(format!("Current receive root: {}",display_path(&self.rt.root)),c))

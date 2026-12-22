@@ -69,7 +69,38 @@ impl Request {
         request.validate()?; Ok(request)
     }
 }
-pub struct SendPlan { pub request: Request, paths: Vec<PathBuf> }
+pub struct SendPlan { pub request: Request, paths: Vec<PathBuf>, stamps: Vec<SourceStamp> }
+#[derive(Debug)]
+pub(crate) struct SourceChanged;
+impl std::fmt::Display for SourceChanged {
+    fn fmt(&self, f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {
+        f.write_str("source changed after selection")
+    }
+}
+impl std::error::Error for SourceChanged {}
+#[derive(PartialEq, Eq)]
+struct SourceStamp {
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    identity: (u64, u64),
+}
+impl SourceStamp {
+    fn read(meta: &fs::Metadata) -> Self {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            modified: meta.modified().ok(),
+            #[cfg(unix)]
+            identity: (meta.dev(), meta.ino()),
+        }
+    }
+    fn verify(&self, meta: &fs::Metadata, size: u64) -> io::Result<()> {
+        if !safe_local(meta) || !meta.is_file() || meta.len()!=size || *self!=Self::read(meta) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData,SourceChanged));
+        }
+        Ok(())
+    }
+}
 fn safe_local(meta: &fs::Metadata) -> bool {
     if meta.file_type().is_symlink() { return false; }
     #[cfg(windows)] {
@@ -80,17 +111,23 @@ fn safe_local(meta: &fs::Metadata) -> bool {
 }
 impl SendPlan {
     pub fn build(paths: &[PathBuf]) -> io::Result<Self> {
-        let mut plan = Self { request: Request { files: Vec::new(), supported_compressions: vec!["none".into()], ios_live_photos: Vec::new() }, paths: Vec::new() };
+        Self::build_checked(paths, || Ok(()))
+    }
+    /// Cooperative cancellation between filesystem calls, before any connection.
+    pub fn build_checked(paths: &[PathBuf], check: impl Fn() -> io::Result<()>) -> io::Result<Self> {
+        let mut plan = Self { request: Request { files: Vec::new(), supported_compressions: vec!["none".into()], ios_live_photos: Vec::new() }, paths: Vec::new(), stamps: Vec::new() };
         let mut nodes = 0;
         for path in paths {
             let name = path.file_name().and_then(|p| p.to_str()).ok_or_else(||invalid("provide a named UTF-8 file or directory"))?;
             validate_component(name)?;
-            plan.walk(path,name.to_owned(),1,&mut nodes)?;
+            plan.walk(path,name.to_owned(),1,&mut nodes,&check)?;
         }
+        check()?;
         plan.request.validate()?;
         Ok(plan)
     }
-    fn walk(&mut self,path: &Path,name: String,depth: usize,nodes: &mut usize) -> io::Result<()> {
+    fn walk(&mut self,path: &Path,name: String,depth: usize,nodes: &mut usize,check:&dyn Fn()->io::Result<()>) -> io::Result<()> {
+        check()?;
         *nodes += 1;
         if depth > MAX_DEPTH || *nodes > MAX_NODES { return Err(invalid("source tree exceeds traversal limit")); }
         validate_path(&name)?;
@@ -99,6 +136,7 @@ impl SendPlan {
         if meta.is_dir() {
             let mut entries = Vec::new();
             for entry in fs::read_dir(path)? {
+                check()?;
                 if entries.len() >= MAX_NODES { return Err(invalid("directory entry limit")); }
                 entries.push(entry?);
             }
@@ -106,12 +144,13 @@ impl SendPlan {
             for entry in entries {
                 let child = entry.file_name().into_string().map_err(|_|invalid("non-UTF-8 filename"))?;
                 validate_component(&child)?;
-                self.walk(&entry.path(),format!("{name}/{child}"),depth+1,nodes)?;
+                self.walk(&entry.path(),format!("{name}/{child}"),depth+1,nodes,check)?;
             }
         } else {
             if self.paths.len() >= MAX_FILES { return Err(invalid("source file count exceeds limit")); }
             let modified = meta.modified().ok().and_then(|t|t.duration_since(UNIX_EPOCH).ok()).map_or(0,|d|d.as_secs());
             self.request.files.push(FileInfo { filename:name,size:meta.len(),last_modified:modified,permissions:"644".into() });
+            self.stamps.push(SourceStamp::read(&meta));
             self.paths.push(path.to_owned());
         }
         Ok(())
@@ -123,20 +162,22 @@ impl SendPlan {
     pub(crate) fn stream_from<S:Read+Write>(&self,session:&mut Session<S>,offset:u64,mut progress:impl FnMut(u64,u64))->io::Result<()>{
         use std::io::{Seek,SeekFrom};
         let total = self.request.validate()?;
+        if offset>total || self.paths.len()!=self.request.files.len(){return Err(invalid("invalid stream plan"));}
         let mut done=offset;let mut skip=offset;
         let mut buffer = vec![0;CHUNK];
         progress(done,total);
-        for (info,path) in self.request.files.iter().zip(&self.paths) {
-            let meta = fs::symlink_metadata(path)?;
-            if !safe_local(&meta) || !meta.is_file() || meta.len() != info.size { return Err(invalid("source changed after request")); }
+        for ((info,path),stamp) in self.request.files.iter().zip(&self.paths).zip(&self.stamps) {
+            stamp.verify(&fs::symlink_metadata(path)?,info.size)?;
             let mut file = File::open(path)?;
-            if !file.metadata()?.is_file() || file.metadata()?.len()!=info.size { return Err(invalid("source changed during open")); }
+            stamp.verify(&file.metadata()?,info.size)?;
             let prefix=skip.min(info.size);skip-=prefix;
             if prefix>0{file.seek(SeekFrom::Start(prefix))?;}
             let mut remaining = info.size-prefix;
             while remaining > 0 {
                 let n = remaining.min(CHUNK as u64) as usize;
                 file.read_exact(&mut buffer[..n])?;
+                // Withhold the final chunk if the open file changed while reading.
+                if remaining==n as u64 { stamp.verify(&file.metadata()?,info.size)?; }
                 session.send(&buffer[..n])?;
                 remaining -= n as u64; done += n as u64; progress(done,total);
             }
@@ -261,6 +302,22 @@ mod tests {
         drop(staged);
         assert!(!path.exists());
         assert_eq!(fs::read(root.path().join("same")).unwrap(),b"original");
+    }
+    #[test] fn planner_stops_enumeration_and_detects_same_size_edits() {
+        let dir=tempfile::tempdir().unwrap();
+        let path=dir.path().join("item");
+        fs::write(&path,b"one").unwrap();
+        let calls=std::cell::Cell::new(0);
+        let result=SendPlan::build_checked(&[dir.path().to_owned()],||{
+            calls.set(calls.get()+1);
+            if calls.get()==2 {return Err(io::ErrorKind::Interrupted.into());}
+            Ok(())
+        });
+        assert_eq!(result.err().unwrap().kind(),io::ErrorKind::Interrupted);
+        let plan=SendPlan::build(std::slice::from_ref(&path)).unwrap();
+        fs::write(&path,b"two").unwrap();
+        File::options().write(true).open(&path).unwrap().set_modified(UNIX_EPOCH+std::time::Duration::from_secs(1000000000)).unwrap();
+        assert!(plan.stamps[0].verify(&fs::metadata(path).unwrap(),3).is_err());
     }
     #[test] fn encrypted_directory_roundtrip() {
         let source = tempfile::tempdir().unwrap();

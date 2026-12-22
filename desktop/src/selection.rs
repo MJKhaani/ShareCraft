@@ -4,7 +4,7 @@ const MAX_PATHS:usize=1024;
 const MAX_PATH_BYTES:usize=1024*1024;
 const PAGE_SIZE:usize=12;
 #[derive(Default)]
-pub struct Selection{paths:Vec<PathBuf>,page:usize,recipient:Option<String>}
+pub struct Selection{last_drop:Option<(usize,usize)>,paths:Vec<PathBuf>,page:usize,recipient:Option<String>}
 impl Selection{
     pub fn len(&self)->usize{self.paths.len()}
     pub fn is_empty(&self)->bool{self.paths.is_empty()}
@@ -20,8 +20,23 @@ impl Selection{
     pub fn recipient(&self)->Option<&str>{self.recipient.as_deref()}
     pub fn assign(&mut self,key:String){if !self.is_empty(){self.recipient=Some(key);}}
     pub fn unassign(&mut self){self.recipient=None;}
-    pub fn clear(&mut self){self.paths.clear();self.page=0;self.recipient=None;}
+    pub fn remember_drop(&mut self,before:usize,old_page:usize){
+        if before<self.len(){
+            self.last_drop=Some((before,old_page));
+            self.page=before/PAGE_SIZE;
+        }
+    }
+    pub fn drop_count(&self)->usize{self.last_drop.map_or(0,|(start,_)|self.len()-start)}
+    pub fn undo_drop(&mut self){
+        if let Some((start,page))=self.last_drop.take(){
+            self.paths.truncate(start);
+            self.page=page.min(self.page_count()-1);
+            if self.paths.is_empty(){self.recipient=None;}
+        }
+    }
+    pub fn clear(&mut self){self.last_drop=None;self.paths.clear();self.page=0;self.recipient=None;}
     pub fn remove(&mut self,path:&Path){
+        self.last_drop=None;
         self.paths.retain(|p|p.as_path()!=path);self.page=self.page.min(self.page_count()-1);if self.is_empty(){self.recipient=None;}
     }
     pub fn add_for(&mut self,key:&str,paths:Vec<PathBuf>)->Result<(),&'static str>{
@@ -43,6 +58,7 @@ impl Selection{
         }
         let bytes=next.iter().try_fold(0usize,|n,p|n.checked_add(p.as_os_str().len()).and_then(|n|n.checked_add(4)));
         if bytes.is_none_or(|n|n>MAX_PATH_BYTES){return Err("Selected path data exceeds 1 MiB; selection unchanged.");}
+        if next.len()!=self.paths.len(){self.last_drop=None;}
         self.paths=next;Ok(())
     }
 }
@@ -61,6 +77,21 @@ mod tests{
         s.clear();assert!(s.recipient().is_none());
         s.add(vec![one.clone()]).unwrap();assert!(s.add_for("peer-a",vec![one.clone()]).is_err());
         s.assign("peer-a".into());s.remove(&one);assert!(s.recipient().is_none());
+    }
+    #[test]fn undo_only_removes_new_paths_from_last_drop(){
+        let root=std::env::current_dir().unwrap();let mut s=Selection::default();
+        let first=root.join("first");let last=root.join("last");
+        s.add_for("peer",vec![first.clone()]).unwrap();
+        s.add_for("peer",vec![first.clone(),last.clone()]).unwrap();
+        s.remember_drop(1,0);
+        assert_eq!(s.drop_count(),1);
+        assert!(s.add_for("other",vec![last.clone()]).is_err());
+        s.undo_drop();assert_eq!(s.paths(),std::slice::from_ref(&first));
+        assert_eq!(s.recipient(),Some("peer"));
+        s.clear();s.add_for("peer",vec![first]).unwrap();s.remember_drop(0,0);
+        s.undo_drop();assert!(s.is_empty());assert_eq!(s.recipient(),None);
+        s.add(vec![last.clone()]).unwrap();s.remember_drop(0,0);s.remove(&last);
+        assert_eq!(s.drop_count(),0);
     }
     #[test]fn page_remove_and_clamp(){
         let root=std::env::current_dir().unwrap();let mut s=Selection::default();

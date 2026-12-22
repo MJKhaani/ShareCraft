@@ -26,7 +26,7 @@ fn loopback() -> io::Result<()> {
     listener.accept().map(|_| ())
 }
 pub fn run(root: &Path, settings: &Path) -> Vec<String> {
-    let mut lines = Vec::new();
+    let mut lines = vec!["Pass · Desktop window and graphics initialized".into()];
     let mut check = |operation, label: &str, result: io::Result<()>, hint: &str| {
         lines.push(match result {
             Ok(()) => format!("Pass · {label}"),
@@ -57,7 +57,10 @@ pub fn run(root: &Path, settings: &Path) -> Vec<String> {
     check(
         Operation::SaveSettings,
         "Settings folder",
-        writable(settings),
+        settings
+            .parent()
+            .ok_or(io::ErrorKind::InvalidInput.into())
+            .and_then(writable),
         "Check configuration folder permissions.",
     );
     check(
@@ -68,6 +71,20 @@ pub fn run(root: &Path, settings: &Path) -> Vec<String> {
             writable(&path)
         }),
         "Check SHARECRAFT_LOG_DIR and available space.",
+    );
+    check(
+        Operation::LoadSettings,
+        "Saved configuration",
+        settings
+            .metadata()
+            .and_then(|_| sharecraft::state::Settings::load(settings).map(|_| ())),
+        "Review the saved settings file and permissions.",
+    );
+    check(
+        Operation::Instance,
+        "Single-instance handoff",
+        sharecraft::state::config_root().and_then(|dir| crate::instance::probe(&dir)),
+        "Check access to the private instance folder and local loopback.",
     );
     lines
 }

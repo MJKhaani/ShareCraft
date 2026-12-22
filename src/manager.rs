@@ -77,7 +77,9 @@ impl Job {
             Err(e) if e.get_ref().is_some_and(|e|e.is::<Declined>())=>(Phase::Declined,"Approval declined".into()),
             Err(e)=>{
                 crate::diagnostics::record(crate::diagnostics::Event::TransferError{id:s.snapshot.id,stage:s.snapshot.phase,reason:e.kind().into(),os_code:e.raw_os_error()});
-                let message=if s.snapshot.outgoing&&s.snapshot.total>0&&s.snapshot.done==s.snapshot.total{
+                let message=if e.get_ref().is_some_and(|err|err.is::<transfer::SourceChanged>()){
+                    "Source changed after the offer. Review the files and send again.".into()
+                }else if s.snapshot.outgoing&&s.snapshot.total>0&&s.snapshot.done==s.snapshot.total{
                     "Delivery unconfirmed. Check the receiving device before retrying.".into()
                 }else{format!("Failed during {:?} ({})",s.snapshot.phase,e.kind())};
                 (Phase::Failed,message)
@@ -297,7 +299,7 @@ impl Manager {
     pub fn send_files(&self,address:SocketAddr,peer:String,paths:Vec<PathBuf>)->io::Result<u64>{
         self.spawn(true,move|j,k,name|{
             j.check()?;
-            let plan=transfer::SendPlan::build(&paths)?;
+            let plan=transfer::SendPlan::build_checked(&paths,||j.check())?;
             j.progress(0,plan.request.validate()?);
             let (mut s,resume)=outbound(address,&peer,"file_send_request",j.clone(),&k,&name)?;
             send_files_session(&mut s,plan,&j,false,resume&&j.lan_approval_only)
@@ -322,7 +324,7 @@ impl Manager {
         let relay_only=self.relay_only;
         self.spawn(true,move|j,k,name|{
             j.check()?;
-            let plan=transfer::SendPlan::build(&paths)?;
+            let plan=transfer::SendPlan::build_checked(&paths,||j.check())?;
             j.progress(0,plan.request.validate()?);
             let mut remote=crate::remote_session::initiate(&mut client,&k,&peer,servers,&j.remote_cancel.clone().with_relay_only(relay_only))?;
             let s=remote.session();
@@ -544,6 +546,25 @@ mod tests {
                 assert_eq!(std::fs::read(b.received_directory(bid).unwrap().join("example")).unwrap(),b"hello");
             }else{wait_for(&a,aid,Phase::Declined);wait_for(&b,bid,Phase::Declined);}
         }
+    }
+    #[test] fn edit_between_offer_and_approval_is_not_published(){
+        let a=Manager::new(crate::identity(),"sender".into()).unwrap().with_lan_approval_only();
+        let b=Manager::new(crate::identity(),"receiver".into()).unwrap().with_lan_approval_only();
+        let src=tempfile::tempdir().unwrap();let dest=tempfile::tempdir().unwrap();
+        let file=src.path().join("example");std::fs::write(&file,b"first").unwrap();
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+        let aid=a.send_files(listener.local_addr().unwrap(),b.public_id(),vec![file.clone()]).unwrap();
+        let bid=b.receive(listener.accept().unwrap().0,dest.path().into()).unwrap();
+        wait_for(&b,bid,Phase::AwaitingApproval);
+        std::fs::write(&file,b"other").unwrap();
+        std::fs::File::options().write(true).open(&file).unwrap()
+            .set_modified(std::time::UNIX_EPOCH+Duration::from_secs(1000000000)).unwrap();
+        b.approve(bid,true).unwrap();
+        let result=wait_for(&a,aid,Phase::Failed);
+        assert!(result.result.unwrap().contains("Source changed"));
+        wait_for(&b,bid,Phase::Failed);
+        assert!(b.received_directory(bid).is_none());
+        assert!(std::fs::read_dir(dest.path()).unwrap().all(|entry|!entry.unwrap().path().join("files").exists()));
     }
     #[test] fn managed_text_approval_and_completion(){
         let a=Manager::new(crate::identity(),"a".into()).unwrap();

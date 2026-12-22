@@ -54,6 +54,8 @@ pub enum Operation {
     Listener,
     Discovery,
     SaveSettings,
+    LoadSettings,
+    Instance,
     History,
     Tray,
     Receive,
@@ -133,6 +135,13 @@ pub enum Event {
     TrayReady,
     ReceiverPaused,
     ReceiverResumed,
+    DropStaged(usize),
+    DropRejected,
+    QueueAdded(u64),
+    QueueHeld(u64, bool),
+    QueuePrioritized(u64),
+    QueueRemoved(u64),
+    QueueDispatched(u64, u64),
     QueuePaused,
     QueueResumed,
     RetryStaged,
@@ -155,13 +164,21 @@ impl Event {
                 phase: Phase::Failed,
                 ..
             } => Level::Error,
-            JobPhase(Phase::Declined)
+            DropRejected
+            | JobPhase(Phase::Declined)
             | Transfer {
                 phase: Phase::Declined,
                 ..
             } => Level::Warn,
             DiscoveryStarted | DiscoveryFinished | SettingsSaved => Level::Trace,
-            NotificationSubmitted | PeersFound(_) => Level::Debug,
+            DropStaged(_)
+            | QueueAdded(_)
+            | QueueRemoved(_)
+            | QueueDispatched(_, _)
+            | QueueHeld(_, _)
+            | QueuePrioritized(_)
+            | NotificationSubmitted
+            | PeersFound(_) => Level::Debug,
             Transfer { phase, .. } | JobPhase(phase) if !phase.terminal() => Level::Debug,
             _ => Level::Info,
         }
@@ -181,7 +198,7 @@ static NATIVE: AtomicBool = AtomicBool::new(false);
 static DROPPED: AtomicUsize = AtomicUsize::new(0);
 static FILE_ERRORS: AtomicUsize = AtomicUsize::new(0);
 static OS_ERRORS: AtomicUsize = AtomicUsize::new(0);
-static RECENT: Mutex<std::collections::VecDeque<String>> =
+static RECENT: Mutex<std::collections::VecDeque<(Level, String)>> =
     Mutex::new(std::collections::VecDeque::new());
 pub fn configure(level: Level, native: bool, sink: Sink) {
     let _ = SINK.set(sink);
@@ -197,13 +214,23 @@ pub fn status() -> String {
     )
 }
 pub fn recent() -> Vec<String> {
-    RECENT
-        .lock()
-        .unwrap()
+    recent_filtered(Level::Trace, 8)
+}
+/// Filter the in-memory view independently of the configured recording level.
+pub fn recent_filtered(level: Level, limit: usize) -> Vec<String> {
+    select_recent(&RECENT.lock().unwrap(), level, limit)
+}
+fn select_recent(
+    lines: &std::collections::VecDeque<(Level, String)>,
+    level: Level,
+    limit: usize,
+) -> Vec<String> {
+    lines
         .iter()
         .rev()
-        .take(8)
-        .cloned()
+        .filter(|(severity, _)| *severity <= level)
+        .take(limit.min(128))
+        .map(|(_, line)| line.clone())
         .collect()
 }
 fn timestamp() -> u64 {
@@ -237,6 +264,15 @@ fn describe(ts: u64, event: Event) -> String {
             reason,
             os_code,
         } => format!("{operation:?} · {reason:?}{}", code_label(os_code)),
+        Event::DropStaged(n) => format!("Drop · {n} new items"),
+        Event::DropRejected => "Drop rejected · check recipient, path or selection limits".into(),
+        Event::QueueAdded(id) => format!("Queued #{id}"),
+        Event::QueueRemoved(id) => format!("Removed queued #{id}"),
+        Event::QueueHeld(id, held) => {
+            format!("Queue #{id} · {}", if held { "held" } else { "released" })
+        }
+        Event::QueuePrioritized(id) => format!("Moved queued #{id} to front"),
+        Event::QueueDispatched(id, job) => format!("Queue #{id} started job #{job}"),
         Event::PeersFound(n) => format!("Discovery · {n} devices"),
         _ => format!("{event:?}"),
     };
@@ -262,10 +298,10 @@ fn queue() -> &'static mpsc::SyncSender<Message> {
                             let line = describe(ts, event);
                             {
                                 let mut recent = RECENT.lock().unwrap();
-                                if recent.len() == 8 {
+                                if recent.len() == 128 {
                                     recent.pop_front();
                                 }
-                                recent.push_back(line.clone());
+                                recent.push_back((event.level(), line.clone()));
                             }
                             if directory().and_then(|p| record_at(&p, ts, event)).is_err() {
                                 FILE_ERRORS.fetch_add(1, Relaxed);
@@ -430,6 +466,23 @@ pub fn tail() -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn viewer_filters_before_limiting_and_keeps_newest_first() {
+        let lines = [
+            (Level::Error, "failed".into()),
+            (Level::Warn, "declined".into()),
+            (Level::Info, "ready".into()),
+        ]
+        .into();
+        assert_eq!(
+            select_recent(&lines, Level::Warn, 2),
+            ["declined", "failed"]
+        );
+        assert_eq!(select_recent(&lines, Level::Error, 1), ["failed"]);
+        assert!(select_recent(&lines, Level::Off, 10).is_empty());
+        assert_eq!(Event::DropRejected.level(), Level::Warn);
+        assert!(describe(1, Event::QueueDispatched(3, 42)).contains("Queue #3 started job #42"));
+    }
     #[test]
     fn thresholds_and_safe_error_details() {
         let event = Event::Failure {

@@ -307,6 +307,9 @@ fn desktop_bounds() {
             d.stage_window_drop(vec![path]);
             assert!(d.page == Page::Devices && !d.text_mode);
             assert_eq!(d.pending_files.len(), before + 1);
+            assert_eq!(d.pending_files.drop_count(),1);
+            d.undo_drop();
+            assert_eq!(d.pending_files.len(),before);
             assert_eq!(d.pending_files.recipient(), Some("peer-0"));
             assert!(d.rt.manager.snapshots().is_empty());
             cx.notify();
@@ -381,6 +384,36 @@ fn desktop_bounds() {
     cx.run_until_parked();
     assert!(cx.debug_bounds("btn-run-checks").is_some());
     assert!(cx.debug_bounds("btn-log-test").is_some());
+    for id in ["btn-freeze-events", "btn-expand-events", "btn-probe-picker"] {
+        assert!(cx.debug_bounds(id).is_some(), "{id}");
+    }
+    desktop.update(cx, |d, cx| {
+        d.send_queue.set_paused(true);
+        for _ in 0..2 {
+            let target = send_queue::Recipient {
+                address: "127.0.0.1:52638".parse().unwrap(),
+                key: "A".repeat(44),
+                label: "Test peer".into(),
+            };
+            d.send_queue.enqueue(target, send_queue::Payload::Text("fixture".into())).unwrap();
+        }
+        d.navigate(Page::Transfers);
+        d.transfer_filter = TransferFilter::Queued;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let hold = cx.debug_bounds("btn-queue-hold-1").unwrap();
+    assert!(cx.debug_bounds("btn-queue-first-2").is_some());
+    cx.simulate_click(hold.center(), Default::default());
+    cx.run_until_parked();
+    desktop.update(cx, |d, cx| {
+        assert_eq!(d.send_queue.held_count(), 1);
+        assert!(d.rt.manager.snapshots().is_empty());
+        d.send_queue.cancel_all();
+        d.send_queue.set_paused(false);
+        d.navigate(Page::Settings);
+        cx.notify();
+    });
     desktop.update(cx, |d, cx| {
         d.settings_section = SettingsSection::System;
         d.integration.poll();

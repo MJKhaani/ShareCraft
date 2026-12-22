@@ -21,7 +21,7 @@ impl Payload{
         }
     }
 }
-pub struct Entry{pub id:u64,pub recipient:Recipient,pub payload:Payload}
+pub struct Entry{pub id:u64,pub held:bool,pub recipient:Recipient,pub payload:Payload}
 #[derive(Debug,PartialEq,Eq)]
 pub enum Dispatch{Idle,Started(u64),Waiting,Paused(io::ErrorKind)}
 pub struct Queue{entries:VecDeque<Entry>,paused:bool,next:u64}
@@ -34,6 +34,15 @@ impl Queue{
     pub fn entries(&self)->impl Iterator<Item=&Entry>{self.entries.iter()}
     pub fn paused(&self)->bool{self.paused}
     pub fn set_paused(&mut self,value:bool){self.paused=value;}
+    pub fn held_count(&self)->usize{self.entries.iter().filter(|e|e.held).count()}
+    pub fn hold(&mut self,id:u64,value:bool){
+        if let Some(entry)=self.entries.iter_mut().find(|e|e.id==id){entry.held=value;}
+    }
+    pub fn prioritize(&mut self,id:u64){
+        if let Some(at)=self.entries.iter().position(|e|e.id==id){
+            if let Some(entry)=self.entries.remove(at){self.entries.push_front(entry);}
+        }
+    }
     pub fn cancel(&mut self,id:u64)->bool{
         let before=self.len();self.entries.retain(|e|e.id!=id);self.len()!=before
     }
@@ -47,15 +56,16 @@ impl Queue{
         recipient.label=recipient.label.chars().filter(|c|!c.is_control()).take(80).collect();
         let id=self.next;
         self.next=self.next.checked_add(1).ok_or_else(||io::Error::other("Queue identifier exhausted."))?;
-        self.entries.push_back(Entry{id,recipient,payload});Ok(id)
+        self.entries.push_back(Entry{id,held:false,recipient,payload});Ok(id)
     }
     // Only a successfully spawned job leaves the queue. A capacity race with
     // an incoming transfer is harmless. Other launch failures require resume.
     pub fn dispatch(&mut self,slot_available:bool,mut start:impl FnMut(&Entry)->io::Result<u64>)->Dispatch{
         if self.paused||self.entries.is_empty()||!slot_available{return Dispatch::Idle;}
-        let result=start(self.entries.front().expect("nonempty queue"));
+        let Some(index)=self.entries.iter().position(|entry|!entry.held)else{return Dispatch::Idle;};
+        let result=start(&self.entries[index]);
         match result{
-            Ok(id)=>{self.entries.pop_front();Dispatch::Started(id)}
+            Ok(id)=>{self.entries.remove(index);Dispatch::Started(id)}
             Err(e) if e.kind()==io::ErrorKind::WouldBlock=>Dispatch::Waiting,
             Err(e)=>{self.paused=true;Dispatch::Paused(e.kind())}
         }
@@ -84,6 +94,22 @@ mod tests{
         assert_eq!(q.dispatch(true,|_|Err(io::ErrorKind::Other.into())),Dispatch::Paused(io::ErrorKind::Other));
         assert_eq!(q.dispatch(true,|_|panic!("paused")),Dispatch::Idle);
         q.set_paused(false);assert!(q.cancel(id));assert!(q.is_empty());
+    }
+    #[test]fn individual_holds_and_priority_survive_global_pause_and_contention(){
+        let mut q=Queue::default();
+        let first=q.enqueue(recipient(),text()).unwrap();
+        let second=q.enqueue(recipient(),text()).unwrap();
+        let third=q.enqueue(recipient(),text()).unwrap();
+        q.hold(first,true);q.prioritize(third);q.set_paused(true);
+        assert_eq!(q.dispatch(true,|_|panic!()),Dispatch::Idle);
+        q.set_paused(false);
+        assert_eq!(q.dispatch(true,|e|Ok(e.id)),Dispatch::Started(third));
+        assert_eq!(q.dispatch(true,|_|Err(io::ErrorKind::WouldBlock.into())),Dispatch::Waiting);
+        assert_eq!(q.dispatch(true,|e|Ok(e.id)),Dispatch::Started(second));
+        assert_eq!(q.held_count(),1);
+        assert_eq!(q.dispatch(true,|_|panic!()),Dispatch::Idle);
+        q.hold(first,false);
+        assert_eq!(q.dispatch(true,|e|Ok(e.id)),Dispatch::Started(first));
     }
     #[test]fn invalid_payload_and_cancel_all(){
         let mut q=Queue::default();
