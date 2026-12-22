@@ -318,3 +318,11 @@ Setup and the main workspace share a minimum content size of 768 × 530 logical 
 Click the rounded sidebar picture in either sidebar mode to open Settings → Network. A pulsing green border means the listener is running and LAN discovery has an interface. Blue means the listener is running with discovery hidden. Amber means the listener is running but discovery is unavailable or waiting for a network. Red means the LAN receiver is paused or stopped. The indicator describes this device only.
 
 Windows reads the current account picture in a background task. It tries Windows account picture streams and the current user's registered and cached images. A manually selected photo, initials or pattern takes precedence. Use Settings → Profile → Change photo → Account photo to refresh the local thumbnail. Account pictures are never sent in discovery packets.
+
+## Desktop updates
+
+Open **Settings → About → Check for updates**. Enable **Check GitHub at startup and daily** for background checks after unlock. This option defaults to off. Checking contacts GitHub over HTTPS without sending your ShareCraft identity or transfer history. Preview builds include prereleases. Stable builds skip prereleases. Tagged CI builds use the release tag as their installed version.
+
+Choose **Download update** to stage a matching desktop archive. ShareCraft verifies its size and SHA-256 against GitHub release metadata before extraction. This relies on GitHub and the release publisher. It does not independently authenticate a publisher signature. Choose **Install and restart** after finishing transfers and clearing any staged files or text. Closing normally discards the staged download.
+
+Use a writable portable installation or a writable ShareCraft.app outside the disk image. The updater replaces the desktop executable on Windows, Linux and FreeBSD, or the whole app bundle on macOS. Use the original package manager for managed installations and separate shell extensions. The updater uses system curl, tar or macOS ditto, and Windows PowerShell or /bin/sh.

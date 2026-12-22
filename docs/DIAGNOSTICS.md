@@ -124,3 +124,9 @@ If discovery fails, use Direct connection with the peer's actual numeric IP:PORT
 If Windows sees the Mac but the Mac cannot see Windows, first check the border around the Windows sidebar picture. A hidden machine can scan for others. Click its picture, then enable **Visible to nearby devices** on a trusted LAN. For discovery in both directions enable visibility on both machines. Visible desktops send an announcement every five seconds and can receive announcements even when automatic scanning is off.
 
 If both indicators pulse green, check that both machines are on the same LAN, with local network access enabled for ShareCraft. Client isolation or filters on UDP 52637 can prevent discovery. Successful discovery does not establish that the configured TCP listening port is reachable.
+
+### Windows discovery error 10013
+
+If Windows denies the UDP 52637 bind or another process holds the port, a visible desktop keeps advertising its TCP endpoint every five seconds from temporary UDP ports. Settings → Network shows the fallback status. Click Refresh on Windows to include the endpoint in an outgoing scan that a listening Mac can observe. Pause or hide the receiver to stop advertising. ShareCraft retries the normal listener after about 30 seconds.
+
+Check that both devices have LAN visibility enabled and the Mac has local network access. On Windows, inspect UDP reservations with `netsh interface ipv4 show excludedportrange protocol=udp` and current listeners with `Get-NetUDPEndpoint -LocalPort 52637`. Check the private network firewall policy for ShareCraft. The fallback cannot override blocked outbound traffic or allow incoming TCP connections through a firewall.

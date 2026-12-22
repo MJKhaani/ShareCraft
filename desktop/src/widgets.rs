@@ -314,6 +314,8 @@ fn action_icon(id: &str) -> Option<Icon> {
         "setting-section-Diagnostics" => Sliders,
         "setting-section-About" => Info,
         "about-source" => Document,
+        "check-update" | "install-update" => Refresh,
+        "download-update" => Download,
         "about-site" => Network,
         "avatar-photo" => Camera,
         "avatar-reset" | "transfer-filter-All" => Grid,

@@ -252,6 +252,7 @@ fn desktop_bounds() {
     desktop.update(cx,|d,_|assert!(d.page==Page::Settings));
     cx.dispatch_action(mac_menu::About);
     cx.run_until_parked();
+    assert!(cx.debug_bounds("btn-check-update").is_some());
     for (id,url) in [("btn-about-source","https://github.com/MJKhaani/ShareCraft"),("btn-about-site","https://sharecraft.github.io")] {
         let link=cx.debug_bounds(id).unwrap();
         cx.simulate_click(link.center(),Default::default());

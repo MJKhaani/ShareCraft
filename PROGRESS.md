@@ -536,3 +536,9 @@
 - Removed Recent events from Diagnostics and added a themed icon segment for each log level. About credits Mohamad Javad Khaani and links to the repository and website.
 - Added macOS menu commands for Settings, About, Quit, Hide and Minimize. Quit uses the existing transfer confirmation.
 - Linux desktop suites passed with layout tests and remote connectivity. GPUI exercised both links, level persistence, Command-comma and canceling Command-Q with queued transfers. Native macOS menu dispatch remains unverified.
+
+## 2026-12-22 — GitHub updates and restricted Windows discovery
+
+- Added opt-in startup and daily checks, manual checks, platform archive selection, SHA-256 verification and an explicit install and restart action for writable desktop installations.
+- Kept announcements and visible probes working when the fixed discovery port is denied or occupied. The desktop retries the normal listener and shows the fallback in Network settings.
+- Linux core, layout and remote suites passed. Tested archive extraction, restart and replacement failure recovery with temporary Linux executables. Cross-compiled the Windows updater backend. Live release installation and Windows-to-Mac discovery still need native verification.

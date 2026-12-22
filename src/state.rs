@@ -65,6 +65,8 @@ pub struct Settings{
     pub neutral_dark:bool,
     #[serde(default)]
     pub log_level:crate::diagnostics::Level,
+    #[serde(default)]
+    pub check_updates:bool,
     #[serde(default="default_alert_category")]
     pub native_logging:bool,
     #[serde(default)]
@@ -100,7 +102,7 @@ pub struct Settings{
 }
 fn default_scan_seconds()->u64{20}
 impl Default for Settings{
-    fn default()->Self{Self{version:1,device_name:"ShareCraft".into(),listen:"0.0.0.0:52638".parse().unwrap(),discoverable:false,download_dir:None,retain_history:false,dark_theme:true,neutral_dark:false,log_level:Default::default(),native_logging:true,background_on_close:false,native_notifications:false,notify_requests:true,notify_results:true,avatar_rgba:None,avatar_style:0,hide_account_photo:false,lan_contacts:BTreeMap::new(),auto_refresh_devices:false,scan_seconds:default_scan_seconds(),sidebar_expanded:false,trusted_devices:BTreeMap::new(),presence_viewers:Default::default(),saved_endpoints:BTreeMap::new(),remote:Default::default()}}
+    fn default()->Self{Self{version:1,device_name:"ShareCraft".into(),listen:"0.0.0.0:52638".parse().unwrap(),discoverable:false,download_dir:None,retain_history:false,dark_theme:true,neutral_dark:false,check_updates:false,log_level:Default::default(),native_logging:true,background_on_close:false,native_notifications:false,notify_requests:true,notify_results:true,avatar_rgba:None,avatar_style:0,hide_account_photo:false,lan_contacts:BTreeMap::new(),auto_refresh_devices:false,scan_seconds:default_scan_seconds(),sidebar_expanded:false,trusted_devices:BTreeMap::new(),presence_viewers:Default::default(),saved_endpoints:BTreeMap::new(),remote:Default::default()}}
 }
 impl Settings{
     pub fn avatar_pixels(&self)->Option<Vec<u8>>{
@@ -213,14 +215,14 @@ mod tests{
         assert!(Settings::load(&path).unwrap().background_on_close);
         assert!(!Settings::load(&path).unwrap().dark_theme);
         assert_eq!(Settings::load(&path).unwrap().device_name,"My Desktop");
-        s.log_level=crate::diagnostics::Level::Trace;s.native_logging=false;s.save(&path).unwrap();
+        s.check_updates=true;s.log_level=crate::diagnostics::Level::Trace;s.native_logging=false;s.save(&path).unwrap();
         let restored=Settings::load(&path).unwrap();
-        assert_eq!(restored.log_level,crate::diagnostics::Level::Trace);assert!(!restored.native_logging);
+        assert!(restored.check_updates);assert_eq!(restored.log_level,crate::diagnostics::Level::Trace);assert!(!restored.native_logging);
         let mut raw:serde_json::Value=serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        raw.as_object_mut().unwrap().remove("log_level");raw.as_object_mut().unwrap().remove("native_logging");
+        raw.as_object_mut().unwrap().remove("check_updates");raw.as_object_mut().unwrap().remove("log_level");raw.as_object_mut().unwrap().remove("native_logging");
         raw.as_object_mut().unwrap().remove("dark_theme");raw.as_object_mut().unwrap().remove("background_on_close");raw.as_object_mut().unwrap().remove("native_notifications");raw.as_object_mut().unwrap().remove("auto_refresh_devices");raw.as_object_mut().unwrap().remove("sidebar_expanded");raw["drop_on_other_pages"]=false.into();
         fs::write(&path,serde_json::to_vec(&raw).unwrap()).unwrap();assert!(!Settings::load(&path).unwrap().auto_refresh_devices);assert!(!Settings::load(&path).unwrap().sidebar_expanded);assert!(Settings::load(&path).unwrap().dark_theme);assert!(!Settings::load(&path).unwrap().background_on_close);assert!(!Settings::load(&path).unwrap().native_notifications);
-        let legacy=Settings::load(&path).unwrap();assert_eq!(legacy.log_level,crate::diagnostics::Level::Info);assert!(legacy.native_logging);
+        let legacy=Settings::load(&path).unwrap();assert!(!legacy.check_updates);assert_eq!(legacy.log_level,crate::diagnostics::Level::Info);assert!(legacy.native_logging);
         raw["version"]=9.into();
         fs::write(&path,serde_json::to_vec(&raw).unwrap()).unwrap();assert!(Settings::load(&path).is_err());
     }

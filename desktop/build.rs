@@ -22,6 +22,17 @@ fn main() {
             .expect("embed the ShareCraft window icon");
     }
     println!("cargo:rerun-if-env-changed=GITHUB_SHA");
+    println!("cargo:rerun-if-env-changed=GITHUB_REF");
+    let tag = std::env::var("GITHUB_REF").unwrap_or_default();
+    let version = tag
+        .strip_prefix("refs/tags/v")
+        .filter(|v| {
+            !v.is_empty()
+                && v.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b".+-".contains(&b))
+        })
+        .unwrap_or(env!("CARGO_PKG_VERSION"));
+    println!("cargo:rustc-env=SHARECRAFT_VERSION={version}");
     let mut refs = vec!["HEAD".to_string(), "packed-refs".to_string()];
     if let Some(branch) = git(&["symbolic-ref", "-q", "HEAD"]) {
         refs.push(branch)

@@ -53,6 +53,25 @@ fn packet(key: &SigningKey, name: &str, port: u16, visible: bool) -> Discovery {
     p
 }
 pub fn scan(key: &SigningKey, duration: Duration) -> io::Result<Vec<Peer>> {
+    scan_desktop(key,duration,None)
+}
+
+// If the fixed UDP port is reserved, let the same outbound probe that
+// reaches another desktop carry our visible TCP endpoint. Recheck consent
+// on every transmission so pausing or hiding revokes in-flight scans.
+pub struct ScanAdvertisement {
+    reply:Arc<Mutex<Vec<u8>>>,
+    stop:Arc<AtomicBool>,
+}
+impl ScanAdvertisement{
+    fn probe(&self,id:&str)->Option<Vec<u8>>{
+        let mut p:Discovery=serde_json::from_slice(&self.reply.lock().ok()?).ok()?;
+        if self.stop.load(Ordering::Acquire)||p.public_key!=id||!p.discoverable{return None;}
+        p.request=true;
+        serde_json::to_vec(&p).ok()
+    }
+}
+pub fn scan_desktop(key:&SigningKey,duration:Duration,advertisement:Option<ScanAdvertisement>)->io::Result<Vec<Peer>>{
     let mut sockets = Vec::new();
     for (ip,broadcast) in interfaces()? {
         let attempt = (|| -> io::Result<UdpSocket> {
@@ -76,10 +95,12 @@ pub fn scan(key: &SigningKey, duration: Duration) -> io::Result<Vec<Peer>> {
     while start.elapsed() < duration {
         let now = Instant::now();
         if now >= next {
+            let visible=advertisement.as_ref().and_then(|a|a.probe(&id));
+            let payload=visible.as_deref().unwrap_or(&payload);
             let mut sent = false;
             for (s,b) in &sockets {
-                sent |= s.send_to(&payload,(group(),PORT)).is_ok();
-                sent |= s.send_to(&payload,(*b,PORT)).is_ok();
+                sent |= s.send_to(payload,(group(),PORT)).is_ok();
+                sent |= s.send_to(payload,(*b,PORT)).is_ok();
             }
             if !sent { return Err(io::Error::other("all discovery probe sends failed")); }
             next = now + Duration::from_secs(2);
@@ -144,8 +165,11 @@ fn observe_datagram(mut p:Discovery,from:SocketAddr,id:&str,cache:Option<&Mutex<
     p.port=1;
     request&&p.valid_peer()
 }
-pub struct Responder { observed:Arc<Mutex<PeerCache>>, online:Arc<AtomicBool>, reply:Arc<Mutex<Vec<u8>>>, stop: Arc<AtomicBool>, worker: Option<thread::JoinHandle<()>> }
+pub struct Responder { pub outbound_only:bool, observed:Arc<Mutex<PeerCache>>, online:Arc<AtomicBool>, reply:Arc<Mutex<Vec<u8>>>, stop: Arc<AtomicBool>, worker: Option<thread::JoinHandle<()>> }
 impl Responder {
+    pub fn scan_advertisement(&self)->Option<ScanAdvertisement>{
+        self.outbound_only.then(||ScanAdvertisement{reply:self.reply.clone(),stop:self.stop.clone()})
+    }
     pub fn take_observed(&self)->Vec<Peer>{
         let Ok(mut cache)=self.observed.try_lock()else{return Vec::new()};
         cache.expire(Instant::now());
@@ -178,18 +202,30 @@ pub fn start_responder(key: &SigningKey, name: &str, port: u16) -> io::Result<Re
 pub fn start_desktop_responder(key:&SigningKey,name:&str,port:u16)->io::Result<Responder>{
     start_listener(key,name,port,true)
 }
+// A reserved or exclusively bound UDP port must not disable outbound
+// advertisements. Never substitute an ephemeral port for the TCP endpoint.
+fn listener_socket(advertise:bool, bind:impl FnOnce()->io::Result<UdpSocket>)->io::Result<Option<UdpSocket>>{
+    match bind(){
+        Ok(socket)=>Ok(Some(socket)),
+        Err(e) if advertise && matches!(e.kind(),io::ErrorKind::PermissionDenied|io::ErrorKind::AddrInUse)=>Ok(None),
+        Err(e)=>Err(e),
+    }
+}
 fn start_listener(key:&SigningKey,name:&str,port:u16,advertise:bool)->io::Result<Responder>{
     if name.is_empty() || name.len() > 256 || name.chars().any(char::is_control) || port == 0 {
         return Err(io::Error::other("invalid discovery name or port"));
     }
-    let socket=Socket::new(Domain::IPV4,Type::DGRAM,Some(Protocol::UDP))?;
-    socket.set_reuse_address(true)?;
-    socket.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED,PORT).into())?;
-    let sock:UdpSocket=socket.into();
+    let listener=listener_socket(advertise,||{
+        let socket=Socket::new(Domain::IPV4,Type::DGRAM,Some(Protocol::UDP))?;
+        socket.set_reuse_address(true)?;
+        socket.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED,PORT).into())?;
+        Ok(socket.into())
+    })?;
+    let outbound_only=listener.is_none();
     if let Ok(selected)=std::env::var("SHARECRAFT_INTERFACE"){
         selected.parse::<Ipv4Addr>().map_err(|_|io::Error::other("SHARECRAFT_INTERFACE must be an IPv4 address"))?;
     }
-    sock.set_read_timeout(Some(Duration::from_millis(200)))?;
+    if let Some(sock)=&listener{sock.set_read_timeout(Some(Duration::from_millis(200)))?;}
     let reply = serde_json::to_vec(&packet(key,name,port,true)).map_err(io::Error::other)?;
     let reply=Arc::new(Mutex::new(reply));
     let observed=Arc::new(Mutex::new(PeerCache::default()));
@@ -204,6 +240,23 @@ fn start_listener(key:&SigningKey,name:&str,port:u16,advertise:bool)->io::Result
         let mut buf = [0; MAX_PACKET + 1];
         let mut window = Instant::now();
         let mut count = 0;
+        let Some(sock)=listener else{
+            // Runtime reaps the worker and retries the normal listener.
+            for _ in 0..6{
+                let bytes=current.lock().unwrap().clone();
+                let mut sent=false;
+                for (ip,broadcast) in interfaces().unwrap_or_default(){
+                    if flag.load(Ordering::Acquire){return;}
+                    sent |= announce(ip,broadcast,&bytes).is_ok();
+                }
+                ready.store(sent,Ordering::Release);
+                for _ in 0..25{
+                    if flag.load(Ordering::Acquire){return;}
+                    thread::sleep(Duration::from_millis(200));
+                }
+            }
+            return;
+        };
         let mut joined=HashSet::new();
         let mut refresh=Instant::now();
         while !flag.load(Ordering::Relaxed) {
@@ -244,16 +297,38 @@ fn start_listener(key:&SigningKey,name:&str,port:u16,advertise:bool)->io::Result
             }
         }
     });
-    Ok(Responder { observed,online,reply, stop, worker: Some(worker) })
+    Ok(Responder { outbound_only, observed,online,reply, stop, worker: Some(worker) })
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
+    fn fallback_probe_is_visible_until_paused(){
+        let key=crate::identity();
+        let probe=ScanAdvertisement{
+            reply:Arc::new(Mutex::new(serde_json::to_vec(&packet(&key,"Windows PC",52638,true)).unwrap())),
+            stop:Default::default(),
+        };
+        let cache=Mutex::new(PeerCache::default());
+        let p=serde_json::from_slice(&probe.probe(&public_id(&key)).unwrap()).unwrap();
+        assert!(observe_datagram(p,"192.168.1.2:50123".parse().unwrap(),"other",Some(&cache)));
+        assert_eq!(cache.into_inner().unwrap().into_peers()[0].address.port(),52638);
+        probe.stop.store(true,Ordering::Release);
+        assert!(probe.probe(&public_id(&key)).is_none());
+    }
+    #[test]
+    fn restricted_port_falls_back_only_for_visible_desktops(){
+        for kind in [io::ErrorKind::PermissionDenied,io::ErrorKind::AddrInUse]{
+            assert!(listener_socket(true,||Err(kind.into())).unwrap().is_none());
+            assert_eq!(listener_socket(false,||Err(kind.into())).unwrap_err().kind(),kind);
+        }
+        assert!(listener_socket(true,||Err(io::ErrorKind::OutOfMemory.into())).is_err());
+    }
+    #[test]
     fn live_updates_preserve_advertised_identity(){
         let key=crate::identity();
         let bytes=serde_json::to_vec(&packet(&key,"old",1234,true)).unwrap();
-        let responder=Responder{observed:Default::default(),online:Default::default(),reply:Arc::new(Mutex::new(bytes)),stop:Arc::new(AtomicBool::new(false)),worker:None};
+        let responder=Responder{outbound_only:false,observed:Default::default(),online:Default::default(),reply:Arc::new(Mutex::new(bytes)),stop:Arc::new(AtomicBool::new(false)),worker:None};
         responder.update_advertisement("new",2345).unwrap();
         assert!(responder.update_advertisement("",1234).is_err());
         let info:Discovery=serde_json::from_slice(&responder.reply.lock().unwrap()).unwrap();

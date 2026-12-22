@@ -61,6 +61,9 @@ impl Runtime {
         self.receiver_discoverable=true;
         self.discovery_status="Discovery unavailable; direct IP works".into();
     }
+    pub fn scan_advertisement(&self)->Option<discovery::ScanAdvertisement>{
+        self._responder.as_ref()?.scan_advertisement()
+    }
     pub fn take_observed(&self)->Vec<discovery::Peer>{
         self._responder.as_ref().map(discovery::Responder::take_observed).unwrap_or_default()
     }
@@ -69,6 +72,7 @@ impl Runtime {
         if !self.receiver_discoverable{return ("Hidden on LAN",false);}
         if self._responder.is_none(){return ("Direct IP only",false);}
         if !self._responder.as_ref().is_some_and(discovery::Responder::online){return ("Waiting for LAN",false);}
+        if self._responder.as_ref().is_some_and(|r|r.outbound_only){return ("Announcing only",true);}
         ("Visible on LAN",true)
     }
     pub fn receiver_running(&self)->bool{!self.stop.load(Ordering::Acquire)}
@@ -94,7 +98,9 @@ impl Runtime {
             self.discovery_status="Discovery stopped. Retrying…".into();
         }
         if let Some(r)=&self._responder{
-            let status=if r.online(){"Visible on LAN"}else{"Waiting for a LAN interface"};
+            let status=if r.outbound_only{
+                if r.online(){"Sending announcements · UDP 52637 unavailable"}else{"UDP 52637 unavailable · check LAN permissions"}
+            }else if r.online(){"Visible on LAN"}else{"Waiting for a LAN interface"};
             if self.discovery_status!=status{self.discovery_status=status.into();}
         }
         let now=std::time::Instant::now();
