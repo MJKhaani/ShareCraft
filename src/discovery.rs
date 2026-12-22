@@ -48,7 +48,7 @@ fn packet(key: &SigningKey, name: &str, port: u16, visible: bool) -> Discovery {
     p.request = false;
     if visible {
         p.discoverable = true; p.port = port;
-        p.device_info = DeviceInfo { name: name.into(), kind: platform().into(), os: crate::advertised_os::hint().map(str::to_owned) };
+        p.device_info = DeviceInfo { name: name.into(), kind: platform().into(), sharecraft_avatar_v1:None, os: crate::advertised_os::hint().map(str::to_owned) };
     }
     p
 }
@@ -177,6 +177,13 @@ impl Responder {
     }
     pub fn online(&self)->bool{self.online.load(Ordering::Acquire)&&!self.stopped()}
     pub fn stopped(&self)->bool{self.worker.as_ref().is_none_or(|w|w.is_finished())}
+    pub fn set_avatar(&self,checksum:Option<&str>)->io::Result<()>{
+        let mut reply=self.reply.lock().unwrap();
+        let mut info:Discovery=serde_json::from_slice(&reply)?;
+        info.device_info.sharecraft_avatar_v1=checksum.map(str::to_owned);
+        *reply=serde_json::to_vec(&info)?;
+        Ok(())
+    }
     pub fn update_advertisement(&self,name:&str,port:u16)->io::Result<()>{
         if port==0||name.trim().is_empty()||name.len()>256||name.chars().any(char::is_control){return Err(io::Error::other("invalid discovery name"));}
         let mut reply=self.reply.lock().unwrap();
@@ -329,12 +336,17 @@ mod tests {
         let key=crate::identity();
         let bytes=serde_json::to_vec(&packet(&key,"old",1234,true)).unwrap();
         let responder=Responder{outbound_only:false,observed:Default::default(),online:Default::default(),reply:Arc::new(Mutex::new(bytes)),stop:Arc::new(AtomicBool::new(false)),worker:None};
+        let hash="a".repeat(64);
+        responder.set_avatar(Some(&hash)).unwrap();
         responder.update_advertisement("new",2345).unwrap();
         assert!(responder.update_advertisement("",1234).is_err());
         let info:Discovery=serde_json::from_slice(&responder.reply.lock().unwrap()).unwrap();
         assert_eq!(info.public_key,public_id(&key));
         assert_eq!(info.device_info.name,"new");
         assert_eq!(info.port,2345);
+        assert_eq!(info.device_info.sharecraft_avatar_v1,Some(hash));
+        responder.set_avatar(None).unwrap();
+        assert!(!String::from_utf8(responder.reply.lock().unwrap().clone()).unwrap().contains("sharecraft_avatar"));
     }
     #[test]
     fn os_hint_is_optional_and_omitted_when_hidden() {

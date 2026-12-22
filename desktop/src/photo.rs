@@ -54,7 +54,7 @@ pub(super) fn decode(bytes: Vec<u8>) -> io::Result<Vec<u8>> {
 pub(super) fn preview(settings: &Settings) -> Option<Arc<gpui::RenderImage>> {
     render(settings.avatar_pixels()?)
 }
-fn render(mut rgba: Vec<u8>) -> Option<Arc<gpui::RenderImage>> {
+pub(super) fn render(mut rgba: Vec<u8>) -> Option<Arc<gpui::RenderImage>> {
     // Share one square texture. Each view clips it to its own corner radius.
     for px in rgba.chunks_exact_mut(4) {
         px.swap(0, 2);
@@ -62,14 +62,20 @@ fn render(mut rgba: Vec<u8>) -> Option<Arc<gpui::RenderImage>> {
     let frame = image::Frame::new(image::RgbaImage::from_raw(96, 96, rgba)?);
     Some(Arc::new(gpui::RenderImage::new(vec![frame])))
 }
-// Shared across setup, sidebar and Settings. No OS photo is written to
-// settings or sent to peers merely because the avatar becomes visible.
+// Share the same thumbnail between the OS preview and the LAN publisher.
+static ACCOUNT:std::sync::OnceLock<Option<super::peer_photo::Picture>>=std::sync::OnceLock::new();
+pub(super) fn account()->Option<super::peer_photo::Picture>{
+    ACCOUNT.get().cloned().flatten()
+}
 struct Account;
 impl gpui::Asset for Account {
     type Source = ();
     type Output = Option<Arc<gpui::RenderImage>>;
     fn load(_: (), _: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
-        async { render(account_photo::load().ok()?) }
+        async {
+            let photo=ACCOUNT.get_or_init(||account_photo::load().ok().and_then(super::peer_photo::Picture::new));
+            render(photo.as_ref()?.pixels.to_vec())
+        }
     }
 }
 #[derive(IntoElement)]
@@ -184,7 +190,7 @@ impl Desktop {
                     if result.is_ok() {
                         this.photo = preview(&this.rt.settings);
                     }
-                    this.report(result, "Local photo saved.");
+                    this.report(result, "Profile picture saved.");
                 }
                 Ok(None) => {}
                 Err(e) => this.notice = format!("Cannot use photo: {e}"),
@@ -205,7 +211,7 @@ impl Launch {
                     if let Some(s) = this.settings.as_mut() {
                         if s.set_avatar_pixels(Some(&pixels)).is_ok() {
                             this.setup_photo = preview(s);
-                            this.notice = "Your photo stays on this device.".into();
+                            this.notice = "Profile picture selected.".into();
                         }
                     }
                 }

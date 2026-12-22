@@ -63,6 +63,8 @@ pub struct DeviceInfo {
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub os: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sharecraft_avatar_v1: Option<String>,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Discovery {
@@ -76,7 +78,7 @@ pub struct Discovery {
 impl Discovery {
     pub fn probe(key: &SigningKey) -> Self {
         Self { request: true, supported_versions: vec!["v2".into()], public_key: public_id(key), port: 0,
-            device_info: DeviceInfo { name: String::new(), kind: String::new(), os: None }, discoverable: false }
+            device_info: DeviceInfo { name: String::new(), kind: String::new(), os: None, sharecraft_avatar_v1: None }, discoverable: false }
     }
     pub fn valid_peer(&self) -> bool {
         self.discoverable && self.port != 0 && self.supported_versions.iter().any(|v| v == "v2")

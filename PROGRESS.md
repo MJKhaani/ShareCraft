@@ -542,3 +542,10 @@
 - Added opt-in startup and daily checks, manual checks, platform archive selection, SHA-256 verification and an explicit install and restart action for writable desktop installations.
 - Kept announcements and visible probes working when the fixed discovery port is denied or occupied. The desktop retries the normal listener and shows the fallback in Network settings.
 - Linux core, layout and remote suites passed. Tested archive extraction, restart and replacement failure recovery with temporary Linux executables. Cross-compiled the Windows updater backend. Live release installation and Windows-to-Mac discovery still need native verification.
+
+## 2026-12-22 — Nearby profile photos and Windows desktop launch
+
+- Added profile sharing to setup and Profile settings. New setups default to sharing while visible. Existing profiles stay private until enabled.
+- The sender publishes a thumbnail checksum. The receiver reuses matching pictures across launches and fetches changed photos over an authenticated, encrypted session. Nearby cards keep the OS badge and fall back to hardware icons.
+- Selected the Windows GUI subsystem for the desktop executable and added a release binary header check. The separate CLI retains its console.
+- Linux core, layout and remote suites passed, including loopback photo fetch, cache reuse, key mismatch, wizard and card fallback tests. The packaging check accepted a synthetic GUI header and rejected a console header. Native Windows launch and cross-platform avatar exchange remain unverified.

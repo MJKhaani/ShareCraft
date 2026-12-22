@@ -104,7 +104,7 @@ impl Art {
             _ => Self::Laptop,
         }
     }
-    pub fn hardware(kind: &str) -> impl IntoElement {
+    pub fn hardware(kind: &str, photo: Option<Arc<gpui::RenderImage>>) -> impl IntoElement {
         let badge = Self::device(kind);
         let hardware = match badge {
             Self::Macos => Self::Mac,
@@ -118,8 +118,10 @@ impl Art {
             .relative()
             .size(px(68.))
             .flex_none()
-            .child(hardware.draw(68.))
-            .when(hardware != badge, |row| {
+            .when(photo.is_none(),|row|row.child(hardware.draw(68.)))
+            .when_some(photo.clone(),|row,image|row.flex().items_center().justify_center().child(
+                img(image).size(px(54.)).rounded(px(14.)).debug_selector(||"peer-photo".into())))
+            .when(photo.is_some() || hardware != badge, |row| {
                 row.child(
                     gpui::div()
                         .absolute()

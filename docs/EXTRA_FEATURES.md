@@ -39,4 +39,4 @@ Milestone 21 adds complete paginated incoming file review, per-file size and rec
 
 Milestone 22 adds native reveal of completed receive directories, background-scanned and paginated read-only batch inventory, explicit truncation indication, and CLI `batch-list DIR`. Partial-file resume and automated cleanup are not implemented.
 
-Milestone 23 implements direct numeric address/key entry, local remembered-device label editing, and persistent explicitly selected endpoints for remembered keys. Generated/local avatars and authenticated capability negotiation remain pending; saved endpoints do not change the wire protocol.
+Milestone 23 implements direct numeric address/key entry, local remembered-device label editing, and persistent explicitly selected endpoints for remembered keys. Saved endpoints do not change the wire protocol. See the desktop guide for the optional nearby photo extension.

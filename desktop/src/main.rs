@@ -1,4 +1,6 @@
 //! Native GPUI development preview; portable core remains separately buildable.
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 mod updates;
 mod runtime;
 #[cfg(any(target_os="macos",all(test,feature="layout-tests")))]
@@ -69,18 +71,20 @@ impl TransferFilter{
     }
 }
 #[derive(Clone)]
-struct Peer{expires:Option<Instant>,key:String,name:String,address:SocketAddr,kind:String,manual:bool}
+struct Peer{checksum:Option<String>,expires:Option<Instant>,key:String,name:String,address:SocketAddr,kind:String,manual:bool}
 mod theme;
 mod widgets;
 mod artwork;
 use artwork::Art;
 mod incoming;
 mod photo;
+mod peer_photo;
 use theme::{Colors,Theme};
 use sharecraft::display_path;
 use widgets::{Input,Icon,button,tab,switch,panel,progress,device_avatar,heading,title,subtitle};
 
 struct Desktop{
+    pictures:peer_photo::Cache,
     updates:updates::Updates,
     pulse_start:Instant,root_focus:FocusHandle,initial_focus:bool,rt:Runtime,page:Page,text_mode:bool,search:Editor,search_focus:FocusHandle,show_direct:bool,settings_section:SettingsSection,
     peers:Vec<Peer>,selected:Option<String>,peer_details:bool,file_details:bool,refresh_metadata:bool,photo_menu:bool,
@@ -166,7 +170,7 @@ impl Desktop{
             }
             controller
         };
-        Self{updates:Default::default(),pulse_start:Instant::now(),root_focus:cx.focus_handle(),initial_focus:true,quit_prompt:false,network_edit:None,remote_ca_path:rt.settings.remote.ca_certificate.clone(),photo:photo::preview(&rt.settings),remote_enabled,remote_startup,remote_relay_only,remote_advertise,remote_query,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]turn_secret:None,#[cfg(feature="remote-connectivity")]turn_keychain_busy:false,#[cfg(feature="remote-connectivity")]turn_url:Editor::default(),#[cfg(feature="remote-connectivity")]turn_user:Editor::default(),#[cfg(feature="remote-connectivity")]turn_password:Zeroizing::new(Vec::with_capacity(1024)),#[cfg(feature="remote-connectivity")]turn_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_controller,#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_text:Editor::default(),#[cfg(feature="remote-connectivity")]remote_text_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,text_mode:false,search:Editor::default(),search_focus:cx.focus_handle(),show_direct:false,settings_section:SettingsSection::Profile,peers:Vec::new(),selected:None,peer_details:false,file_details:false,refresh_metadata:false,photo_menu:false,scan:None,notice:String::new(),notice_timer:Default::default(),opening_picker:false,auto_scan,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,ime:Default::default(),integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,retry_files:HashMap::new(),send_queue:send_queue::Queue::default(),review:Default::default(),review_focus:cx.focus_handle(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),picker_status:None,credential_status:None,health_busy:false,health_results:Vec::new(),history_busy:false,history_view:Default::default(),unlock_credential_busy:false,unlock_credential_confirm:false,unlock_enroll:false,unlock_password:Zeroizing::new(Vec::with_capacity(1024)),unlock_focus:cx.focus_handle(),#[cfg(target_os="macos")]show_inbox:false,#[cfg(target_os="macos")]share_inbox:Default::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
+        Self{pictures:Default::default(),updates:Default::default(),pulse_start:Instant::now(),root_focus:cx.focus_handle(),initial_focus:true,quit_prompt:false,network_edit:None,remote_ca_path:rt.settings.remote.ca_certificate.clone(),photo:photo::preview(&rt.settings),remote_enabled,remote_startup,remote_relay_only,remote_advertise,remote_query,remote_fields,remote_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_test:None,#[cfg(feature="remote-connectivity")]turn_secret:None,#[cfg(feature="remote-connectivity")]turn_keychain_busy:false,#[cfg(feature="remote-connectivity")]turn_url:Editor::default(),#[cfg(feature="remote-connectivity")]turn_user:Editor::default(),#[cfg(feature="remote-connectivity")]turn_password:Zeroizing::new(Vec::with_capacity(1024)),#[cfg(feature="remote-connectivity")]turn_focus:std::array::from_fn(|_|cx.focus_handle()),#[cfg(feature="remote-connectivity")]remote_controller,#[cfg(feature="remote-connectivity")]remote_peer:Editor::default(),#[cfg(feature="remote-connectivity")]remote_peer_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_text:Editor::default(),#[cfg(feature="remote-connectivity")]remote_text_focus:cx.focus_handle(),#[cfg(feature="remote-connectivity")]remote_job:None,#[cfg(feature="remote-connectivity")]remote_seen:Default::default(),rt,page:Page::Devices,text_mode:false,search:Editor::default(),search_focus:cx.focus_handle(),show_direct:false,settings_section:SettingsSection::Profile,peers:Vec::new(),selected:None,peer_details:false,file_details:false,refresh_metadata:false,photo_menu:false,scan:None,notice:String::new(),notice_timer:Default::default(),opening_picker:false,auto_scan,next_scan:Instant::now(),seen:HashMap::new(),pending_files:Selection::default(),draft:Editor::default(),draft_focus:cx.focus_handle(),name_draft,listen_draft,name_focus:cx.focus_handle(),listen_focus:cx.focus_handle(),tray_ready:false,close_policy,notifier,ime:Default::default(),integration:integration::Controller::new(),rates:rates::Rates::default(),preflight:preflight::Preflight::default(),transfer_filter:TransferFilter::All,retry_files:HashMap::new(),send_queue:send_queue::Queue::default(),review:Default::default(),review_focus:cx.focus_handle(),review_pages:HashMap::new(),recovery:recovery::Recovery::default(),picker_status:None,credential_status:None,health_busy:false,health_results:Vec::new(),history_busy:false,history_view:Default::default(),unlock_credential_busy:false,unlock_credential_confirm:false,unlock_enroll:false,unlock_password:Zeroizing::new(Vec::with_capacity(1024)),unlock_focus:cx.focus_handle(),#[cfg(target_os="macos")]show_inbox:false,#[cfg(target_os="macos")]share_inbox:Default::default(),direct_draft:Editor::default(),direct_focus:cx.focus_handle(),label_draft:Editor::default(),label_focus:cx.focus_handle()}
     }
     fn tick(&mut self){
         self.notice_timer.update(&mut self.notice,Instant::now());
@@ -206,6 +210,7 @@ impl Desktop{
         }
         self.dispatch_queue();
         self.poll_scan();
+        self.pictures.poll(&self.peers,&self.rt);
         if let Some(message)=self.updates.poll(self.rt.settings.check_updates){self.notice=message;}
         if self.auto_scan&&self.page==Page::Devices&&self.scan.is_none()&&Instant::now()>=self.next_scan{self.refresh();}
         let snapshots=self.rt.manager.snapshots();
@@ -240,7 +245,7 @@ impl Desktop{
         }
     }
     fn merge_discovered(&mut self,p:discovery::Peer,expires:Option<Instant>){
-        let peer=Peer{expires,key:p.packet.public_key,name:p.packet.device_info.name,
+        let peer=Peer{checksum:p.packet.device_info.sharecraft_avatar_v1.filter(|s|peer_photo::valid(s)),expires,key:p.packet.public_key,name:p.packet.device_info.name,
             kind:p.packet.device_info.os.filter(|os|Art::device(os)!=Art::Laptop).unwrap_or(p.packet.device_info.kind),
             address:p.address,manual:false};
         if let Some(old)=self.peers.iter_mut().find(|old|old.key==peer.key){
@@ -277,7 +282,7 @@ impl Desktop{
             self.notice="Manual peer limit reached (256). Remove a manual peer first.".into();return;
         }
         self.peers.retain(|p|p.key!=key);
-        self.peers.push(Peer{expires:None,key:key.clone(),name:"Manual peer".into(),address,kind:"Direct IP".into(),manual:true});
+        self.peers.push(Peer{checksum:None,expires:None,key:key.clone(),name:"Manual peer".into(),address,kind:"Direct IP".into(),manual:true});
         self.select_peer_key(key);
         self.notice="Manual endpoint selected; no connection made. Verification is still required.".into();
     }
@@ -1097,7 +1102,7 @@ impl Desktop{
             found=true;
             let drop_key=key.clone();
             list=list.child(div().id(SharedString::from(format!("peer-drop-{}",p.key))).rounded_lg().border_1().border_color(rgb(if selected{c.focus}else{c.border})).bg(rgb(if selected{c.raised}else{c.panel})).px_3().py_1().drag_over::<ExternalPaths>(move|style,_,_,_|style.bg(rgb(c.raised)).border_color(rgb(c.focus))).flex().items_center().justify_between().gap_2()
-                .child(Art::hardware(&p.kind))
+                .child(Art::hardware(&p.kind,self.pictures.image(p)))
                 .child(div().flex_1().min_w_0().flex().flex_col().gap_1().child(div().flex().items_center().gap_2().font_weight(gpui::FontWeight::SEMIBOLD).when(!p.manual,|d|d.child(widgets::status_dot(c))).child(label)).child(subtitle(format!("{} · {}",Art::platform_label(&p.kind),p.address.ip()),c)))
                 .when(selected,|row|row.child(div().size(px(23.)).rounded_full().flex().items_center().justify_center().bg(rgb(c.accent)).child(Icon::Check.draw(c.on_accent,15.)))).cursor_pointer().hover(move|style|style.border_color(rgb(c.focus)))
                 .on_click(cx.listener(move|this,_,_,cx|{if this.selected.as_ref()==Some(&key){this.clear_recipient();}else{this.select_peer_key(key.clone());}cx.notify();}))
@@ -1711,7 +1716,9 @@ impl Desktop{
                         this.photo_menu=false;let mut next=this.rt.settings.clone();next.avatar_style=0;next.hide_account_photo=true;let _=next.set_avatar_pixels(None);this.save(next);this.photo=photo::preview(&this.rt.settings);cx.notify();
                     })))
                 ));
-            body=body.child(widgets::section(Icon::Person,"Your device",c)).child(profile);
+            body=body.child(widgets::section(Icon::Person,"Your device",c)).child(profile.child(switch("share-avatar","Share my profile picture",c,s.share_avatar,cx.listener(|this,_,_,cx|{
+                let mut next=this.rt.settings.clone();next.share_avatar=!next.share_avatar;this.save(next);cx.notify();
+            }))).child(subtitle("Nearby ShareCraft devices can cache your photo while you’re visible on the LAN.",c)));
         }
         if self.settings_section==SettingsSection::Network{
             let mut interval=div().flex().items_center().gap_2().flex_wrap().child("Refresh interval");

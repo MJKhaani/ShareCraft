@@ -84,6 +84,9 @@ pub struct Settings{
     /// Default to a local account preview unless the user chose initials or a pattern.
     #[serde(default)]
     pub hide_account_photo:bool,
+    // Older installations promised local-only photos. New setup defaults to sharing.
+    #[serde(default)]
+    pub share_avatar:bool,
     #[serde(default)]
     pub lan_contacts:BTreeMap<String,String>,
     #[serde(default)]
@@ -102,9 +105,12 @@ pub struct Settings{
 }
 fn default_scan_seconds()->u64{20}
 impl Default for Settings{
-    fn default()->Self{Self{version:1,device_name:"ShareCraft".into(),listen:"0.0.0.0:52638".parse().unwrap(),discoverable:false,download_dir:None,retain_history:false,dark_theme:true,neutral_dark:false,check_updates:false,log_level:Default::default(),native_logging:true,background_on_close:false,native_notifications:false,notify_requests:true,notify_results:true,avatar_rgba:None,avatar_style:0,hide_account_photo:false,lan_contacts:BTreeMap::new(),auto_refresh_devices:false,scan_seconds:default_scan_seconds(),sidebar_expanded:false,trusted_devices:BTreeMap::new(),presence_viewers:Default::default(),saved_endpoints:BTreeMap::new(),remote:Default::default()}}
+    fn default()->Self{Self{version:1,device_name:"ShareCraft".into(),listen:"0.0.0.0:52638".parse().unwrap(),discoverable:false,download_dir:None,retain_history:false,dark_theme:true,neutral_dark:false,check_updates:false,log_level:Default::default(),native_logging:true,background_on_close:false,native_notifications:false,notify_requests:true,notify_results:true,avatar_rgba:None,avatar_style:0,hide_account_photo:false,share_avatar:true,lan_contacts:BTreeMap::new(),auto_refresh_devices:false,scan_seconds:default_scan_seconds(),sidebar_expanded:false,trusted_devices:BTreeMap::new(),presence_viewers:Default::default(),saved_endpoints:BTreeMap::new(),remote:Default::default()}}
 }
 impl Settings{
+    pub fn same_photo(&self,other:&Self)->bool{
+        self.avatar_rgba==other.avatar_rgba && self.hide_account_photo==other.hide_account_photo
+    }
     pub fn avatar_pixels(&self)->Option<Vec<u8>>{
         let encoded=self.avatar_rgba.as_ref()?;
         if encoded.len()!=96*96*4/3*4{return None;}

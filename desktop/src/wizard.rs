@@ -199,12 +199,18 @@ impl Launch {
     fn preferences(&self, s: &Settings, c: Colors, cx: &mut Context<Self>) -> Div {
         let mut rows = div().flex().flex_col().gap_2();
         type Flag = fn(&mut Settings) -> &mut bool;
-        let flags: [(Icon, &str, bool, Flag); 4] = [
+        let flags: [(Icon, &str, bool, Flag); 5] = [
             (
                 Icon::Network,
                 "Visible on local network",
                 s.discoverable,
                 |s| &mut s.discoverable,
+            ),
+            (
+                Icon::Person,
+                "Share my profile picture",
+                s.share_avatar,
+                |s| &mut s.share_avatar,
             ),
             (
                 Icon::Refresh,
@@ -249,6 +255,9 @@ impl Launch {
                         }),
                     ))),
             );
+        }
+        if s.share_avatar {
+            rows = rows.child(subtitle("Nearby ShareCraft devices can cache your photo when you’re visible on the LAN.",c));
         }
         if s.discoverable && (!s.listen.is_ipv4() || !s.listen.ip().is_unspecified()) {
             rows=rows.child(div().text_color(rgb(c.error)).child("Turn off visibility or change the listening address to 0.0.0.0 in Advanced network settings."));

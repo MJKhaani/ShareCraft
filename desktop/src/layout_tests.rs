@@ -66,6 +66,14 @@ fn desktop_bounds() {
             cx.notify();
         });
         cx.run_until_parked();
+        if step == SetupStep::Privacy {
+            let toggle=cx.debug_bounds("switch-Share my profile picture").unwrap();
+            assert!(toggle.bottom()<px(480.));
+            view.update(cx,|v,_|assert!(v.settings.as_ref().unwrap().share_avatar));
+            cx.simulate_click(toggle.center(),Default::default());
+            cx.run_until_parked();
+            view.update(cx,|v,_|assert!(!v.settings.as_ref().unwrap().share_avatar));
+        }
         if step == SetupStep::Profile {
             cx.update(|window,cx|view.update(cx,|v,cx|{
                 use gpui::EntityInputHandler;
@@ -262,6 +270,12 @@ fn desktop_bounds() {
     cx.simulate_keystrokes("cmd-,");
     cx.run_until_parked();
     desktop.update(cx,|d,_|assert!(d.settings_section==SettingsSection::Profile));
+    for enabled in [false,true]{
+        let toggle=cx.debug_bounds("switch-share-avatar").unwrap();
+        cx.simulate_click(toggle.center(),Default::default());
+        cx.run_until_parked();
+        desktop.update(cx,|d,_|assert_eq!(Settings::load(&d.rt.settings_path).unwrap().share_avatar,enabled));
+    }
     for (shortcut,page) in [("ctrl-2",Page::Transfers),("ctrl-3",Page::History),("ctrl-4",Page::Settings),("ctrl-f",Page::Devices)] {
         cx.simulate_keystrokes(shortcut);
         cx.run_until_parked();
@@ -276,6 +290,7 @@ fn desktop_bounds() {
             .iter()
             .enumerate()
             .map(|(i, kind)| Peer {
+                checksum:None,
                 key: format!("peer-{i}"),
                 name: format!("Device {i}"),
                 address: "127.0.0.1:52638".parse().unwrap(),
@@ -284,9 +299,14 @@ fn desktop_bounds() {
                 expires: None,
             })
             .collect();
+        d.pictures.seed(&mut d.peers[0]);
         cx.notify();
     });
     cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("peer-photo").unwrap().size,size(px(54.),px(54.)));
+    desktop.update(cx,|d,cx|{d.peers[0].checksum=None;cx.notify();});
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("peer-photo").is_none());
     let rail = cx.debug_bounds("sidebar").unwrap();
     assert_eq!(rail.size.width, px(69.));
     let avatar=cx.debug_bounds("listener-avatar").unwrap();

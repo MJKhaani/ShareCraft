@@ -4,7 +4,9 @@ use sharecraft::diagnostics::{self,Event,Operation};
 use sharecraft::{discovery, manager::Manager, state::{self,History,Settings}};
 use std::{fs,io,net::{SocketAddr,TcpListener},path::PathBuf,sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}},thread,time::Duration};
 
+use super::peer_photo::{Publisher,Shared,Router};
 pub struct Runtime {
+    picture:Publisher,
     pub manager:Manager,
     pub settings:Settings,
     pub settings_path:PathBuf,
@@ -39,9 +41,16 @@ impl Runtime {
         let mut manager=Manager::new(key.clone(),settings.device_name.clone())?.with_lan_approval_only();
         if let Some(h)=history.clone(){manager=manager.with_history(h);}
         let receive_root=Arc::new(Mutex::new(root.clone()));
-        let (listen,responder,discovery_status,stop,worker,socket)=start_receiver(settings.listen,&key,&settings.device_name,settings.discoverable,&manager,&receive_root)?;
+        let mut picture=Publisher::default();
+        picture.select(&settings);
+        picture.refresh();
+        let (listen,responder,discovery_status,stop,worker,socket)=start_receiver(settings.listen,&key,&settings.device_name,settings.discoverable,&manager,&receive_root,picture.shared.clone())?;
+        picture.publish(settings.share_avatar,responder.as_ref());
         let receiver_discoverable=settings.discoverable;
-        Ok(Self{discovery_retry:std::time::Instant::now()+Duration::from_secs(10),manager,socket:Some(socket),settings,settings_path,root,history,listen,discovery_status,persistent_identity,unlock_credential_slot:None,key:Arc::new(key),stop,listener:Some(worker),_responder:responder,receive_root,receiver_discoverable})
+        Ok(Self{picture,discovery_retry:std::time::Instant::now()+Duration::from_secs(10),manager,socket:Some(socket),settings,settings_path,root,history,listen,discovery_status,persistent_identity,unlock_credential_slot:None,key:Arc::new(key),stop,listener:Some(worker),_responder:responder,receive_root,receiver_discoverable})
+    }
+    fn publish_picture(&self){
+        self.picture.publish(self.settings.discoverable&&self.settings.share_avatar,self._responder.as_ref());
     }
     pub fn set_visibility(&mut self,enabled:bool)->io::Result<()>{
         let mut next=self.settings.clone();next.discoverable=enabled;
@@ -52,6 +61,7 @@ impl Runtime {
         if let Some(r)=responder{self._responder=Some(r);}
         if !enabled{if let Some(r)=self._responder.take(){r.shutdown_async();}}
         self.receiver_discoverable=enabled;
+        self.publish_picture();
         if self.receiver_running(){self.discovery_status=if enabled{"Visible on LAN"}else{"Hidden; direct IP works"}.into();}
         Ok(())
     }
@@ -81,6 +91,7 @@ impl Runtime {
         if self.receiver_running(){diagnostics::record(Event::ReceiverPaused);}
         self.stop.store(true,Ordering::Release);
         if let Some(responder)=self._responder.take(){responder.shutdown_async();}
+        self.publish_picture();
         drop(self.listener.take());self.socket=None;
         self.discovery_status="LAN receiver paused; discovery stopped".into();
     }
@@ -88,13 +99,15 @@ impl Runtime {
     pub fn resume_receiver(&mut self)->io::Result<()>{
         if self.receiver_running(){return Ok(());}
         self.pause_receiver();
-        let (listen,responder,status,stop,worker,socket)=start_receiver(self.listen,&self.key,&self.settings.device_name,self.receiver_discoverable,&self.manager,&self.receive_root)?;
-        self.listen=listen;self._responder=responder;self.discovery_status=status;self.stop=stop;self.listener=Some(worker);self.socket=Some(socket);diagnostics::record(Event::ReceiverResumed);
+        let (listen,responder,status,stop,worker,socket)=start_receiver(self.listen,&self.key,&self.settings.device_name,self.receiver_discoverable,&self.manager,&self.receive_root,self.picture.shared.clone())?;
+        self.listen=listen;self._responder=responder;self.discovery_status=status;self.stop=stop;self.listener=Some(worker);self.socket=Some(socket);self.publish_picture();diagnostics::record(Event::ReceiverResumed);
         Ok(())
     }
     pub fn reap_failed_receiver(&mut self){
+        if self.picture.refresh(){self.publish_picture();}
         if self._responder.as_ref().is_some_and(discovery::Responder::stopped){
             self._responder.take();
+            self.publish_picture();
             self.discovery_status="Discovery stopped. Retrying…".into();
         }
         if let Some(r)=&self._responder{
@@ -107,7 +120,7 @@ impl Runtime {
         if self.receiver_running()&&self.receiver_discoverable&&self._responder.is_none()&&now>=self.discovery_retry{
             self.discovery_retry=now+Duration::from_secs(10);
             match discovery::start_desktop_responder(&self.key,&self.settings.device_name,self.listen.port()){
-                Ok(r)=>{self._responder=Some(r);self.discovery_status="Visible on LAN".into();}
+                Ok(r)=>{self._responder=Some(r);self.publish_picture();self.discovery_status="Visible on LAN".into();}
                 Err(e)=>diagnostics::failure(Operation::Discovery,&e),
             }
         }
@@ -145,7 +158,12 @@ impl Runtime {
             self.root=root.clone();
             *self.receive_root.lock().unwrap()=root.clone();
         }
-        self.settings=settings;Ok(())
+        let changed=!self.settings.same_photo(&settings);
+        let publish=changed||settings.share_avatar!=self.settings.share_avatar||settings.discoverable!=self.settings.discoverable;
+        if changed{self.picture.select(&settings);}
+        self.settings=settings;
+        if publish{self.publish_picture();}
+        Ok(())
     }
 }
 impl Drop for Runtime {
@@ -158,7 +176,7 @@ impl Drop for Runtime {
 }
 
 type ReceiverParts=(SocketAddr,Option<discovery::Responder>,String,Arc<AtomicBool>,thread::JoinHandle<()>,Arc<Mutex<TcpListener>>);
-fn start_receiver(address:SocketAddr,key:&SigningKey,name:&str,discoverable:bool,manager:&Manager,root:&Arc<Mutex<PathBuf>>)->io::Result<ReceiverParts>{
+fn start_receiver(address:SocketAddr,key:&SigningKey,name:&str,discoverable:bool,manager:&Manager,root:&Arc<Mutex<PathBuf>>,picture:Shared)->io::Result<ReceiverParts>{
         let listener=TcpListener::bind(address)?;
         listener.set_nonblocking(true)?;
         let listen=listener.local_addr()?;
@@ -171,6 +189,8 @@ fn start_receiver(address:SocketAddr,key:&SigningKey,name:&str,discoverable:bool
         let stop=Arc::new(AtomicBool::new(false));
         let flag=stop.clone();
         let worker_manager=manager.clone();
+        let key=key.clone();
+        let mut router=Router::default();
         let worker_root=root.clone();
         let socket=Arc::new(Mutex::new(listener));
         let incoming=socket.clone();
@@ -180,12 +200,15 @@ fn start_receiver(address:SocketAddr,key:&SigningKey,name:&str,discoverable:bool
                     if flag.load(Ordering::Acquire){break;}
                     let accepted=incoming.lock().unwrap().accept();
                     match accepted{
-                        Ok((socket,_))=>{let _=worker_manager.receive(socket,worker_root.lock().unwrap().clone());}
+                        Ok((socket,_))=>router.push(socket),
                         Err(e) if e.kind()==io::ErrorKind::WouldBlock=>break,
                         Err(e) if e.kind()==io::ErrorKind::Interrupted=>continue,
                         Err(e)=>{eprintln!("Receiver stopped: {}",e.kind());diagnostics::failure(Operation::Listener,&e);flag.store(true,Ordering::Release);break;}
                     }
                 }
+                router.poll(&key,&picture,&flag,|socket|{
+                    let _=worker_manager.receive(socket,worker_root.lock().unwrap().clone());
+                });
                 thread::sleep(Duration::from_millis(25));
             }
         })?;
@@ -197,10 +220,10 @@ mod tests{
     #[test]fn listener_can_stop_and_rebind_without_replacing_manager(){
         let key=sharecraft::identity();let manager=Manager::new(key.clone(),"test".into()).unwrap();
         let dir=tempfile::tempdir().unwrap();
-        let (addr,responder,_,stop,worker,socket)=start_receiver("127.0.0.1:0".parse().unwrap(),&key,"test",false,&manager,&Arc::new(Mutex::new(dir.path().to_owned()))).unwrap();
+        let (addr,responder,_,stop,worker,socket)=start_receiver("127.0.0.1:0".parse().unwrap(),&key,"test",false,&manager,&Arc::new(Mutex::new(dir.path().to_owned())),Shared::default()).unwrap();
         assert!(responder.is_none());
         stop.store(true,Ordering::Release);worker.join().unwrap();drop(socket);
-        let (again,_,_,stop,worker,socket)=start_receiver(addr,&key,"test",false,&manager,&Arc::new(Mutex::new(dir.path().to_owned()))).unwrap();
+        let (again,_,_,stop,worker,socket)=start_receiver(addr,&key,"test",false,&manager,&Arc::new(Mutex::new(dir.path().to_owned())),Shared::default()).unwrap();
         assert_eq!(again,addr);stop.store(true,Ordering::Release);worker.join().unwrap();drop(socket);
         assert!(manager.snapshots().is_empty());
     }

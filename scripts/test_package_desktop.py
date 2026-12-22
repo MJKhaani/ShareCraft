@@ -21,6 +21,21 @@ def write_msix(path, executable=b"fixture", omit_folder=False):
 
 
 class PackageTests(unittest.TestCase):
+    def test_windows_gui_subsystem(self):
+        binary = Path(__file__).resolve().parents[1] / "desktop/target/release/sharecraft-desktop.exe"
+        if not binary.exists():
+            self.skipTest("Build the Windows desktop executable first")
+        with binary.open("rb") as exe:
+            exe.seek(0x3C)
+            header = int.from_bytes(exe.read(4), "little")
+            exe.seek(header)
+            self.assertEqual(exe.read(4), b"PE\0\0")
+            # Subsystem is at byte 68 of the optional header in both PE formats.
+            exe.seek(header + 4 + 20 + 68)
+            self.assertEqual(int.from_bytes(exe.read(2), "little"), 2,
+                             "Desktop must use IMAGE_SUBSYSTEM_WINDOWS_GUI")
+
+
     @unittest.skipUnless(sys.platform == "win32", "Windows executable resources")
     def test_window_icon(self):
         # Match GPUI's LoadImageW call on the actual executable, before packaging.

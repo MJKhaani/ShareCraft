@@ -647,8 +647,10 @@ pub fn switch(
     on: bool,
     click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
+    let id=id.into();
     div()
-        .id(id.into())
+        .id(id.clone())
+        .debug_selector(move||format!("switch-{id}"))
         .flex()
         .items_center()
         .justify_between()
