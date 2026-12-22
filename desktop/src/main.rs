@@ -1069,10 +1069,11 @@ impl Desktop{
             if this.show_inbox&&!this.share_inbox.busy(){let _=this.share_inbox.refresh();}
             cx.notify();
         })));
-        let mut list=div().debug_selector(||"device-list".into()).flex().flex_col().gap_3()
+        let search=div().flex_none().debug_selector(||"device-search".into())
             .child(div().flex().items_center().gap_2()
                 .child(div().flex_1().min_w_0().child(self.field(14,c,window,cx)))
                 .when(!self.search.is_empty(),|d|d.child(button("clear-search","Clear",c,false,cx.listener(|this,_,_,cx|{this.search.clear();cx.notify();})))));
+        let mut list=div().w_full().flex().flex_col().gap_2();
         if self.show_direct{list=list.child(panel(c).child("Direct connection")
                 .child(button("manual","Paste address + key",c,false,cx.listener(|this,_,_,cx|{this.paste_peer(cx);cx.notify();})))
             .child(subtitle("Enter a numeric IP:PORT and public key, including brackets for IPv6. Adding an endpoint does not connect.",c))
@@ -1101,10 +1102,21 @@ impl Desktop{
             if !query.is_empty()&&![&label,&p.name,&p.kind,&p.address.to_string()].iter().any(|value|value.to_lowercase().contains(&query)){continue;}
             found=true;
             let drop_key=key.clone();
-            list=list.child(div().id(SharedString::from(format!("peer-drop-{}",p.key))).rounded_lg().border_1().border_color(rgb(if selected{c.focus}else{c.border})).bg(rgb(if selected{c.raised}else{c.panel})).px_3().py_1().drag_over::<ExternalPaths>(move|style,_,_,_|style.bg(rgb(c.raised)).border_color(rgb(c.focus))).flex().items_center().justify_between().gap_2()
-                .child(Art::hardware(&p.kind,self.pictures.image(p)))
-                .child(div().flex_1().min_w_0().flex().flex_col().gap_1().child(div().flex().items_center().gap_2().font_weight(gpui::FontWeight::SEMIBOLD).when(!p.manual,|d|d.child(widgets::status_dot(c))).child(label)).child(subtitle(format!("{} · {}",Art::platform_label(&p.kind),p.address.ip()),c)))
-                .when(selected,|row|row.child(div().size(px(23.)).rounded_full().flex().items_center().justify_center().bg(rgb(c.accent)).child(Icon::Check.draw(c.on_accent,15.)))).cursor_pointer().hover(move|style|style.border_color(rgb(c.focus)))
+            let photo=self.pictures.image(p);
+            let preview=artwork::PeerPreview::new(&p.kind,photo.clone(),label.clone(),c);
+            list=list.child(div().id(SharedString::from(format!("peer-drop-{}",p.key)))
+                .debug_selector(||format!("peer-row-{}",p.key)).w_full().flex_none().h(px(58.)).rounded_lg().border_1()
+                .border_color(rgb(if selected{c.focus}else{c.border})).bg(rgb(if selected{c.raised}else{c.panel})).px_2()
+                .drag_over::<ExternalPaths>(move|style,_,_,_|style.bg(rgb(c.raised)).border_color(rgb(c.focus)))
+                .flex().items_center().gap_2().cursor_pointer().hover(move|style|style.border_color(rgb(c.focus)))
+                .tooltip(move |_,cx|cx.new(|_|preview.clone()).into())
+                .child(Art::hardware(&p.kind,photo))
+                .child(div().flex_1().min_w_0().flex().flex_col()
+                    .child(div().flex().items_center().gap_2().text_sm().font_weight(gpui::FontWeight::SEMIBOLD)
+                        .when(!p.manual,|d|d.child(widgets::status_dot(c)))
+                        .child(div().min_w_0().flex_1().truncate().child(label)))
+                    .child(subtitle(format!("{} · {}",Art::platform_label(&p.kind),p.address.ip()),c).truncate()))
+                .when(selected,|row|row.child(div().flex_none().size(px(20.)).rounded_full().flex().items_center().justify_center().bg(rgb(c.accent)).child(Icon::Check.draw(c.on_accent,14.))))
                 .on_click(cx.listener(move|this,_,_,cx|{if this.selected.as_ref()==Some(&key){this.clear_recipient();}else{this.select_peer_key(key.clone());}cx.notify();}))
                 .on_drop(cx.listener(move|this,paths:&ExternalPaths,_,cx|{this.handle_drop(Some(&drop_key),paths.paths().to_vec());cx.notify();})));
         }
@@ -1235,10 +1247,16 @@ impl Desktop{
         if self.show_inbox{compose=compose.child(self.share_inbox_panel(c,cx));}
         #[cfg(feature="remote-connectivity")]
         {list=list.child(self.remote_devices(c,window,cx));}
-        let panes=if window.viewport_size().width>=px(950.){
-            div().flex().items_start().gap_4().child(list.w(gpui::relative(0.42)).flex_none()).child(compose.flex_1())
-        }else{list.child(compose)};
-        div().flex().flex_col().gap_4().child(header).child(panes)
+        let wide=window.viewport_size().width>=px(950.);
+        let devices=div().debug_selector(||"device-list".into()).flex_none().flex().flex_col().min_h_0().gap_2()
+            .when(wide,|d|d.w(gpui::relative(0.42)).h_full())
+            .when(!wide,|d|d.w_full().h(gpui::relative(0.44)))
+            .child(search)
+            .child(div().id("nearby-scroll").debug_selector(||"nearby-scroll".into()).min_h_0().flex_1().overflow_y_scroll().child(list));
+        let send=div().id("composer-scroll").min_w_0().min_h_0().flex_1().overflow_y_scroll()
+            .when(wide,|d|d.h_full()).when(!wide,|d|d.w_full()).child(compose);
+        let panes=div().flex().flex_1().min_h_0().gap_4().when(!wide,|d|d.flex_col()).child(devices).child(send);
+        div().size_full().flex().flex_col().gap_4().child(header.flex_none()).child(panes)
     }
     fn offer_review(&self,id:u64,files:&[sharecraft::transfer::FileInfo],c:Colors,cx:&mut Context<Self>)->Div{
         const PAGE:usize=5;
@@ -2136,7 +2154,9 @@ impl Render for Desktop{
             }))
             .child(nav)
             .child(div().flex_1().min_w_0().min_h_0().flex().flex_col()
-                .child(div().id(("content-scroll",match self.page{Page::Settings=>100+self.settings_section as u32,Page::Transfers=>200+self.transfer_filter as u32,_=>self.page as u32})).flex_1().min_h_0().overflow_y_scroll().p_5().child(content))
+                .child(div().id(("content-scroll",match self.page{Page::Settings=>100+self.settings_section as u32,Page::Transfers=>200+self.transfer_filter as u32,_=>self.page as u32})).flex_1().min_h_0().p_5()
+                    .when(self.page==Page::Devices,|body|body.overflow_hidden())
+                    .when(self.page!=Page::Devices,|body|body.overflow_y_scroll()).child(content))
                 .when(!self.notice.is_empty()||pending>0,|body|body.child(div().flex_none().px_4().py_2().flex().items_center().gap_2().border_t_1().border_color(rgb(c.border))
                     .child(div().flex_1().min_w_0().child(subtitle(self.notice.clone(),c)))
                     .when(pending>0,|row|row.child(button("review-incoming",format!("Review pending ({pending})"),c,true,cx.listener(|this,_,_,cx|{this.review.reopen();this.page=Page::Transfers;this.transfer_filter=TransferFilter::Pending;cx.notify();}))))

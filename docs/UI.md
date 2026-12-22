@@ -20,6 +20,8 @@ New desktop installations start in Light. The four steps cover the device name a
 
 The passphrase encrypts the local identity key. It never travels over the LAN. Selecting **Save in system keychain and unlock automatically** lets ShareCraft start without showing the passphrase form. The OS can request permission. A missing, invalid or inaccessible item returns you to manual unlock. Keep a separate backup of your passphrase.
 
+In **Nearby devices**, scroll the device list to browse peers while search and the send panel stay in place. The send panel scrolls separately, including when it sits below the list in narrow windows. Hover over a device card to preview its shared picture or hardware icon and device name.
+
 Incoming file and text offers open over the current page. **Later** and Escape keep the request pending until the sender withdraws it or the deadline passes. Open **Transfers → Needs review** to return to it. The file review shows the active destination and five names per page. **Remember this device** saves a LAN contact only after acceptance. Every offer needs a separate decision. Remote sessions retain their verification step.
 
 Desktop banners clear after three seconds. Transfer approvals and pending review actions remain available. In **Settings → System**, use **Send test notification** to check delivery. The latest submission result stays in the panel after the banner disappears. On portable Windows, ShareCraft can use the tray for a passive alert if the toast fails. Open the app to review the request. Windows notification permissions still apply.

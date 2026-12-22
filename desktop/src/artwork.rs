@@ -104,30 +104,43 @@ impl Art {
             _ => Self::Laptop,
         }
     }
-    pub fn hardware(kind: &str, photo: Option<Arc<gpui::RenderImage>>) -> impl IntoElement {
-        let badge = Self::device(kind);
-        let hardware = match badge {
+    fn machine(badge: Self) -> Self {
+        match badge {
             Self::Macos => Self::Mac,
             Self::Windows => Self::Tower,
             Self::Freebsd => Self::Server,
             Self::Ios | Self::Android => Self::Phone,
             Self::Arch | Self::Opensuse | Self::Debian | Self::Ubuntu => Self::Laptop,
             _ => badge,
-        };
+        }
+    }
+    pub fn hardware(kind: &str, photo: Option<Arc<gpui::RenderImage>>) -> impl IntoElement {
+        let badge = Self::device(kind);
+        let hardware = Self::machine(badge);
+        let show_badge = photo.is_some() || hardware != badge;
         gpui::div()
             .relative()
-            .size(px(68.))
+            .size(px(46.))
             .flex_none()
-            .when(photo.is_none(),|row|row.child(hardware.draw(68.)))
-            .when_some(photo.clone(),|row,image|row.flex().items_center().justify_center().child(
-                img(image).size(px(54.)).rounded(px(14.)).debug_selector(||"peer-photo".into())))
-            .when(photo.is_some() || hardware != badge, |row| {
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(photo.is_none(), |row| row.child(hardware.draw(46.)))
+            .when_some(photo, |row, image| {
+                row.child(
+                    img(image)
+                        .size(px(40.))
+                        .rounded(px(10.))
+                        .debug_selector(|| "peer-photo".into()),
+                )
+            })
+            .when(show_badge, |row| {
                 row.child(
                     gpui::div()
                         .absolute()
                         .bottom_0()
                         .right_0()
-                        .child(badge.draw(23.)),
+                        .child(badge.draw(17.)),
                 )
             })
     }
@@ -169,6 +182,65 @@ impl Art {
         }
     }
 }
+#[derive(Clone)]
+pub struct PeerPreview {
+    badge: Art,
+    photo: Option<Arc<gpui::RenderImage>>,
+    label: String,
+    colors: super::Colors,
+}
+impl PeerPreview {
+    pub fn new(
+        kind: &str,
+        photo: Option<Arc<gpui::RenderImage>>,
+        label: String,
+        colors: super::Colors,
+    ) -> Self {
+        Self {
+            badge: Art::device(kind),
+            photo,
+            label,
+            colors,
+        }
+    }
+}
+impl gpui::Render for PeerPreview {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        let c = self.colors;
+        let image = match &self.photo {
+            Some(photo) => img(photo.clone())
+                .size(px(144.))
+                .rounded(px(20.))
+                .into_any_element(),
+            None => Art::machine(self.badge).draw(144.).into_any_element(),
+        };
+        gpui::div()
+            .debug_selector(|| "peer-preview".into())
+            .w(px(188.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_2()
+            .p_3()
+            .rounded_xl()
+            .shadow_lg()
+            .border_1()
+            .border_color(gpui::rgb(c.border))
+            .bg(gpui::rgb(c.panel))
+            .text_color(gpui::rgb(c.text))
+            .child(image)
+            .child(
+                gpui::div()
+                    .w_full()
+                    .truncate()
+                    .text_center()
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(self.label.clone()),
+            )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::Art::*;

@@ -303,10 +303,64 @@ fn desktop_bounds() {
         cx.notify();
     });
     cx.run_until_parked();
-    assert_eq!(cx.debug_bounds("peer-photo").unwrap().size,size(px(54.),px(54.)));
+    assert_eq!(cx.debug_bounds("peer-photo").unwrap().size,size(px(40.),px(40.)));
     desktop.update(cx,|d,cx|{d.peers[0].checksum=None;cx.notify();});
     cx.run_until_parked();
     assert!(cx.debug_bounds("peer-photo").is_none());
+    desktop.update(cx, |d, cx| {
+        d.pictures.seed(&mut d.peers[0]);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let first_row = cx.debug_bounds("peer-row-peer-0").unwrap();
+    assert_eq!(first_row.size.height, px(58.));
+    cx.simulate_mouse_move(first_row.center(), None, Default::default());
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(650));
+    cx.run_until_parked();
+    let preview = cx.debug_bounds("peer-preview").expect("hover shows a preview");
+    assert!(preview.size.width >= px(144.) && preview.size.height >= px(144.));
+    cx.simulate_mouse_move(gpui::point(px(3.), px(3.)), None, Default::default());
+    cx.run_until_parked();
+    desktop.update(cx, |d, cx| {
+        for i in 4..40 {
+            let mut peer = d.peers[1].clone();
+            peer.key = format!("peer-{i}");
+            peer.name = format!("Very long device name {} {i}", "sample".repeat(12));
+            d.peers.push(peer);
+        }
+        cx.notify();
+    });
+    for (width,height) in [(1060.,720.),(768.,530.)] {
+        cx.simulate_resize(size(px(width),px(height)));
+        cx.run_until_parked();
+        let viewport = cx.debug_bounds("nearby-scroll").unwrap();
+        let search = cx.debug_bounds("device-search").unwrap();
+        let composer = cx.debug_bounds("composer").unwrap();
+        assert!(viewport.size.height >= px(58.) && viewport.bottom() <= px(height));
+        assert!(search.bottom() <= viewport.origin.y);
+        for delta in [-4000.,4000.] {
+            cx.simulate_mouse_move(viewport.center(),None,Default::default());
+            cx.simulate_event(gpui::ScrollWheelEvent {
+                position:viewport.center(),
+                delta:gpui::ScrollDelta::Pixels(gpui::point(px(0.),px(delta))),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+            let id=if delta<0. {"peer-row-peer-39"}else{"peer-row-peer-0"};
+            let row=cx.debug_bounds(id).unwrap();
+            assert!(row.origin.y>=viewport.origin.y-px(1.) && row.bottom()<=viewport.bottom()+px(1.),"{row:?} {viewport:?}");
+            assert_eq!(cx.debug_bounds("device-search").unwrap(),search);
+            assert_eq!(cx.debug_bounds("composer").unwrap(),composer);
+        }
+    }
+    desktop.update(cx, |d, cx| {
+        d.peers.truncate(4);
+        d.peers[0].checksum = None;
+        cx.notify();
+    });
+    cx.simulate_resize(size(px(1060.),px(720.)));
+    cx.run_until_parked();
     let rail = cx.debug_bounds("sidebar").unwrap();
     assert_eq!(rail.size.width, px(69.));
     let avatar=cx.debug_bounds("listener-avatar").unwrap();

@@ -549,3 +549,9 @@
 - The sender publishes a thumbnail checksum. The receiver reuses matching pictures across launches and fetches changed photos over an authenticated, encrypted session. Nearby cards keep the OS badge and fall back to hardware icons.
 - Selected the Windows GUI subsystem for the desktop executable and added a release binary header check. The separate CLI retains its console.
 - Linux core, layout and remote suites passed, including loopback photo fetch, cache reuse, key mismatch, wizard and card fallback tests. The packaging check accepted a synthetic GUI header and rejected a console header. Native Windows launch and cross-platform avatar exchange remain unverified.
+
+## 2026-12-22 — Compact Nearby devices
+
+- Kept search and the header fixed and gave the device list and send panel independent scrolling in both side-by-side and stacked layouts.
+- Reduced device rows from 78 to 58 pixels and added a themed hover preview with a 144-pixel shared photo or hardware illustration.
+- Tested a 40-device list with long names using GPUI mouse and scroll events at 1060 × 720 and 768 × 530. Checked the preview size and the positions of search and the send panel while scrolling to both ends.
