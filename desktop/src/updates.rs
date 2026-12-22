@@ -63,9 +63,7 @@ fn choose(data: &Value, current: &Version, name: &str) -> io::Result<Option<Rele
         .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
         .ok_or_else(|| Error::other("Release has no SHA-256 digest"))?
         .to_ascii_lowercase();
-    let id = a["id"]
-        .as_u64()
-        .ok_or_else(|| Error::other("Missing asset ID"))?;
+    let id = a["id"].as_u64().ok_or_else(|| Error::other("Missing asset ID"))?;
     let size = a["size"]
         .as_u64()
         .filter(|n| *n > 0 && *n <= LIMIT)
@@ -164,8 +162,7 @@ struct Stage {
 }
 fn stage(r: &Release) -> io::Result<Stage> {
     let exe = std::env::current_exe()?;
-    let managed =
-        Error::other("Use your package manager or download the portable release from GitHub");
+    let managed = Error::other("Use your package manager or download the portable release from GitHub");
     let (target, relative) = if cfg!(target_os = "macos") {
         let app = exe
             .ancestors()
@@ -201,9 +198,9 @@ fn stage(r: &Release) -> io::Result<Stage> {
         use std::os::unix::fs::PermissionsExt;
         builder.permissions(fs::Permissions::from_mode(0o700));
     }
-    let dir = builder.tempdir_in(target.parent().unwrap()).map_err(|_| {
-        Error::other("Install location is read-only. Use a writable portable installation.")
-    })?;
+    let dir = builder
+        .tempdir_in(target.parent().unwrap())
+        .map_err(|_| Error::other("Install location is read-only. Use a writable portable installation."))?;
     let archive = dir.path().join(asset());
     fetch(&format!("{API}/assets/{}", r.id), &archive, r.size, true)?;
     verify(&archive, r)?;
@@ -248,62 +245,37 @@ fn unpack(dir: TempDir, target: PathBuf, relative: &str, archive: &Path) -> io::
 
 // Only fixed scripts run. All paths are data, including names containing spaces or quotes.
 #[cfg(unix)]
-const INSTALL: &str = r#"
-while kill -0 "$SC_PID" 2>/dev/null; do sleep 1; done
-launch() {
-    if [ "$SC_OS" = macos ]; then /usr/bin/open "$SC_TARGET"
-    else "$SC_TARGET" & fi
-}
-if /bin/mv "$SC_TARGET" "$SC_DIR/previous"; then
-    if /bin/mv "$SC_NEW" "$SC_TARGET"; then
-        if launch; then /bin/rm -rf "$SC_DIR"; exit 0; fi
-        /bin/mv "$SC_TARGET" "$SC_NEW" || exit 1
-    fi
-    /bin/mv "$SC_DIR/previous" "$SC_TARGET" || exit 1
-fi
-launch
-"#;
+const INSTALL: &str = include_str!("install_update.sh");
 #[cfg(windows)]
-const INSTALL: &str = r#"
-$ErrorActionPreference='Stop'
-Wait-Process -Id ([int]$env:SC_PID) -ErrorAction SilentlyContinue
-$old=[IO.Path]::Combine($env:SC_DIR,'previous.exe')
-function Start-Desktop {
-  $info=New-Object System.Diagnostics.ProcessStartInfo
-  $info.FileName=$env:SC_TARGET
-  $info.UseShellExecute=$false
-  [Diagnostics.Process]::Start($info) | Out-Null
+const INSTALL: &str = include_str!("install_update.ps1");
+
+/// Only the new primary instance reaches this point, after opening its window.
+pub(super) fn acknowledge_startup() {
+    let Some(dir) = std::env::var_os("SC_STARTUP_DIR").map(PathBuf::from) else {
+        return;
+    };
+    if !dir
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().starts_with(".sharecraft-update-"))
+    {
+        return;
+    }
+    let marker = dir.join(format!("ready-{}", std::process::id()));
+    if let Err(e) = fs::File::create_new(marker) {
+        eprintln!("ShareCraft could not acknowledge startup: {e}");
+    }
 }
-try {
-  [IO.File]::Move($env:SC_TARGET,$old)
-  [IO.File]::Move($env:SC_NEW,$env:SC_TARGET)
-  Start-Desktop
-} catch {
-  if ([IO.File]::Exists($old)) {
-    if ([IO.File]::Exists($env:SC_TARGET)) { [IO.File]::Move($env:SC_TARGET,$env:SC_NEW) }
-    [IO.File]::Move($old,$env:SC_TARGET)
-  }
-  Start-Desktop
-  exit 1
-}
-[IO.Directory]::Delete($env:SC_DIR,$true)
-"#;
+
 impl Stage {
     fn install(self) -> io::Result<()> {
         #[cfg(windows)]
         let mut cmd = tool(r"WindowsPowerShell\v1.0\powershell");
         #[cfg(windows)]
-        cmd.args([
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            INSTALL,
-        ]);
+        cmd.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", INSTALL]);
         #[cfg(unix)]
         let mut cmd = Command::new("/bin/sh");
         #[cfg(unix)]
-        cmd.args(["-c", INSTALL]);
+        cmd.args(["-c", &INSTALL.replace("\r\n", "\n")]);
         cmd.env("SC_PID", std::process::id().to_string())
             .env("SC_DIR", self.dir.path())
             .env("SC_TARGET", self.target)
@@ -420,17 +392,14 @@ impl Desktop {
                     #[cfg(target_os = "macos")]
                     let busy = busy || this.share_inbox.busy();
                     if busy {
-                        this.updates.message =
-                            "Finish transfers and clear drafts before restarting.".into();
+                        this.updates.message = "Finish transfers and clear drafts before restarting.".into();
                     } else if let Some(stage) = this.updates.staged.take() {
                         match stage.install() {
                             Ok(()) => {
                                 this.close_policy.set(false);
                                 cx.quit();
                             }
-                            Err(e) => {
-                                this.updates.message = format!("Could not start installer. {e}")
-                            }
+                            Err(e) => this.updates.message = format!("Could not start installer. {e}"),
                         }
                     }
                     cx.notify();
@@ -475,9 +444,7 @@ impl Desktop {
                     cx.notify();
                 }),
             ))
-            .when(!u.message.is_empty(), |p| {
-                p.child(subtitle(u.message.clone(), c))
-            })
+            .when(!u.message.is_empty(), |p| p.child(subtitle(u.message.clone(), c)))
             .child(actions)
     }
 }
@@ -522,7 +489,7 @@ mod tests {
     #[test]
     fn portable_installer_restarts_new_or_restores_previous() {
         use std::os::unix::fs::PermissionsExt;
-        for fail in [false, true] {
+        for case in ["success", "missing", "interpreter", "crash", "timeout"] {
             let root = tempfile::Builder::new()
                 .prefix("ShareCraft's test ")
                 .tempdir()
@@ -547,11 +514,21 @@ mod tests {
                     .success()
             );
             let staged = unpack(dir, target, rel, &archive).unwrap();
-            if fail {
+            let script = match case {
+                "missing" => None,
+                "interpreter" => Some("#!/missing-interpreter\n"),
+                "crash" => Some("#!/bin/sh\nexit 2\n"),
+                "timeout" => Some("#!/bin/sh\nexec sleep 10\n"),
+                _ => Some("#!/bin/sh\necho new > \"$MARKER\"\ntouch \"$SC_STARTUP_DIR/ready-$$\"\nsleep 2\n"),
+            };
+            if let Some(script) = script {
+                fs::write(&staged.new, script).unwrap();
+            } else {
                 fs::remove_file(&staged.new).unwrap();
             }
+            let installer = INSTALL.replace("remaining=45", "remaining=3");
             let out = Command::new("/bin/sh")
-                .args(["-c", INSTALL])
+                .args(["-c", &installer])
                 .env("SC_PID", "2147483647")
                 .env("SC_OS", "linux")
                 .env("MARKER", &marker)
@@ -560,10 +537,14 @@ mod tests {
                 .env("SC_NEW", &staged.new)
                 .output()
                 .unwrap();
-            assert!(out.status.success());
+            assert_eq!(out.status.success(), case == "success", "{case}");
+            assert_eq!(staged.dir.path().exists(), case != "success");
+            if case != "success" {
+                assert!(fs::read_to_string(&staged.target).unwrap().contains("echo old"));
+            }
             assert_eq!(
                 fs::read_to_string(marker).unwrap().trim(),
-                if fail { "old" } else { "new" }
+                if case == "success" { "new" } else { "old" }
             );
         }
     }

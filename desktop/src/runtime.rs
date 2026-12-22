@@ -5,7 +5,10 @@ use sharecraft::{discovery, manager::Manager, state::{self,History,Settings}};
 use std::{fs,io,net::{SocketAddr,TcpListener},path::PathBuf,sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}},thread,time::Duration};
 
 use super::peer_photo::{Publisher,Shared,Router};
+#[path="profile_save.rs"]
+mod profile_save;
 pub struct Runtime {
+    profile_save:profile_save::ProfileSave,
     picture:Publisher,
     pub manager:Manager,
     pub settings:Settings,
@@ -47,7 +50,7 @@ impl Runtime {
         let (listen,responder,discovery_status,stop,worker,socket)=start_receiver(settings.listen,&key,&settings.device_name,settings.discoverable,&manager,&receive_root,picture.shared.clone())?;
         picture.publish(settings.share_avatar,responder.as_ref());
         let receiver_discoverable=settings.discoverable;
-        Ok(Self{picture,discovery_retry:std::time::Instant::now()+Duration::from_secs(10),manager,socket:Some(socket),settings,settings_path,root,history,listen,discovery_status,persistent_identity,unlock_credential_slot:None,key:Arc::new(key),stop,listener:Some(worker),_responder:responder,receive_root,receiver_discoverable})
+        Ok(Self{profile_save:Default::default(),picture,discovery_retry:std::time::Instant::now()+Duration::from_secs(10),manager,socket:Some(socket),settings,settings_path,root,history,listen,discovery_status,persistent_identity,unlock_credential_slot:None,key:Arc::new(key),stop,listener:Some(worker),_responder:responder,receive_root,receiver_discoverable})
     }
     fn publish_picture(&self){
         self.picture.publish(self.settings.discoverable&&self.settings.share_avatar,self._responder.as_ref());
@@ -76,6 +79,13 @@ impl Runtime {
     }
     pub fn take_observed(&self)->Vec<discovery::Peer>{
         self._responder.as_ref().map(discovery::Responder::take_observed).unwrap_or_default()
+    }
+    pub fn discovery_check(&self)->String{
+        let label=format!("Discovery UDP {}",sharecraft::PORT);
+        if !self.receiver_running(){return format!("Paused · {label}");}
+        if !self.receiver_discoverable{return format!("Hidden · {label} disabled");}
+        let Some(r)=&self._responder else{return format!("Failed · {label} unavailable. Retrying.");};
+        super::health::listener_status(r.online(),r.bind_error.as_ref())
     }
     pub fn sidebar_status(&self)->(&'static str,bool){
         if !self.receiver_running(){return ("LAN paused",false);}
@@ -136,6 +146,7 @@ impl Runtime {
             socket.set_nonblocking(true)?;
             Some(socket)
         }else{None};
+        self.flush_profile()?;
         let result=settings.save(&self.settings_path);
         result.inspect_err(|e|diagnostics::failure(Operation::SaveSettings,e))?;
         super::platform_log::configure(&settings);
@@ -169,6 +180,7 @@ impl Runtime {
 impl Drop for Runtime {
     fn drop(&mut self){
         self.pause_receiver();
+        let _=self.flush_profile();
         self.manager.cancel_all();
         diagnostics::record(Event::DesktopStopped);
         // No unbounded GUI-thread wait; abandoned .partial batches remain recoverable.

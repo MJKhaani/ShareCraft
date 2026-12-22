@@ -165,7 +165,7 @@ fn observe_datagram(mut p:Discovery,from:SocketAddr,id:&str,cache:Option<&Mutex<
     p.port=1;
     request&&p.valid_peer()
 }
-pub struct Responder { pub outbound_only:bool, observed:Arc<Mutex<PeerCache>>, online:Arc<AtomicBool>, reply:Arc<Mutex<Vec<u8>>>, stop: Arc<AtomicBool>, worker: Option<thread::JoinHandle<()>> }
+pub struct Responder { pub outbound_only:bool, pub bind_error:Option<io::Error>, observed:Arc<Mutex<PeerCache>>, online:Arc<AtomicBool>, reply:Arc<Mutex<Vec<u8>>>, stop: Arc<AtomicBool>, worker: Option<thread::JoinHandle<()>> }
 impl Responder {
     pub fn scan_advertisement(&self)->Option<ScanAdvertisement>{
         self.outbound_only.then(||ScanAdvertisement{reply:self.reply.clone(),stop:self.stop.clone()})
@@ -211,10 +211,10 @@ pub fn start_desktop_responder(key:&SigningKey,name:&str,port:u16)->io::Result<R
 }
 // A reserved or exclusively bound UDP port must not disable outbound
 // advertisements. Never substitute an ephemeral port for the TCP endpoint.
-fn listener_socket(advertise:bool, bind:impl FnOnce()->io::Result<UdpSocket>)->io::Result<Option<UdpSocket>>{
+fn listener_socket(advertise:bool, bind:impl FnOnce()->io::Result<UdpSocket>)->io::Result<(Option<UdpSocket>,Option<io::Error>)>{
     match bind(){
-        Ok(socket)=>Ok(Some(socket)),
-        Err(e) if advertise && matches!(e.kind(),io::ErrorKind::PermissionDenied|io::ErrorKind::AddrInUse)=>Ok(None),
+        Ok(socket)=>Ok((Some(socket),None)),
+        Err(e) if advertise && matches!(e.kind(),io::ErrorKind::PermissionDenied|io::ErrorKind::AddrInUse)=>Ok((None,Some(e))),
         Err(e)=>Err(e),
     }
 }
@@ -222,7 +222,7 @@ fn start_listener(key:&SigningKey,name:&str,port:u16,advertise:bool)->io::Result
     if name.is_empty() || name.len() > 256 || name.chars().any(char::is_control) || port == 0 {
         return Err(io::Error::other("invalid discovery name or port"));
     }
-    let listener=listener_socket(advertise,||{
+    let (listener,bind_error)=listener_socket(advertise,||{
         let socket=Socket::new(Domain::IPV4,Type::DGRAM,Some(Protocol::UDP))?;
         socket.set_reuse_address(true)?;
         socket.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED,PORT).into())?;
@@ -304,7 +304,7 @@ fn start_listener(key:&SigningKey,name:&str,port:u16,advertise:bool)->io::Result
             }
         }
     });
-    Ok(Responder { outbound_only, observed,online,reply, stop, worker: Some(worker) })
+    Ok(Responder { outbound_only,bind_error, observed,online,reply, stop, worker: Some(worker) })
 }
 #[cfg(test)]
 mod tests {
@@ -326,7 +326,8 @@ mod tests {
     #[test]
     fn restricted_port_falls_back_only_for_visible_desktops(){
         for kind in [io::ErrorKind::PermissionDenied,io::ErrorKind::AddrInUse]{
-            assert!(listener_socket(true,||Err(kind.into())).unwrap().is_none());
+            let (socket,error)=listener_socket(true,||Err(kind.into())).unwrap();
+            assert!(socket.is_none());assert_eq!(error.unwrap().kind(),kind);
             assert_eq!(listener_socket(false,||Err(kind.into())).unwrap_err().kind(),kind);
         }
         assert!(listener_socket(true,||Err(io::ErrorKind::OutOfMemory.into())).is_err());
@@ -335,7 +336,7 @@ mod tests {
     fn live_updates_preserve_advertised_identity(){
         let key=crate::identity();
         let bytes=serde_json::to_vec(&packet(&key,"old",1234,true)).unwrap();
-        let responder=Responder{outbound_only:false,observed:Default::default(),online:Default::default(),reply:Arc::new(Mutex::new(bytes)),stop:Arc::new(AtomicBool::new(false)),worker:None};
+        let responder=Responder{outbound_only:false,bind_error:None,observed:Default::default(),online:Default::default(),reply:Arc::new(Mutex::new(bytes)),stop:Arc::new(AtomicBool::new(false)),worker:None};
         let hash="a".repeat(64);
         responder.set_avatar(Some(&hash)).unwrap();
         responder.update_advertisement("new",2345).unwrap();

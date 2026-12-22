@@ -13,6 +13,19 @@ fn writable(dir: &Path) -> io::Result<()> {
     file.as_file().sync_all()?;
     file.close()
 }
+pub fn listener_status(online: bool, error: Option<&io::Error>) -> String {
+    let port = sharecraft::PORT;
+    if let Some(e) = error {
+        return format!(
+            "Degraded · Discovery UDP {port} bind failed ({e}). Outbound only. Check port reservations and permissions."
+        );
+    }
+    if !online {
+        return format!("Waiting · Discovery UDP {port} bound, no active LAN interface");
+    }
+    format!("Pass · Discovery UDP {port} listener active")
+}
+
 fn multicast() -> io::Result<()> {
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
     socket.set_broadcast(true)?;
@@ -44,7 +57,7 @@ pub fn run(root: &Path, settings: &Path) -> Vec<String> {
     );
     check(
         Operation::Discovery,
-        "UDP broadcast and multicast join",
+        "UDP capability on a temporary port · broadcast and multicast join",
         multicast(),
         "Check the active network interface and multicast permissions.",
     );
@@ -91,6 +104,17 @@ pub fn run(root: &Path, settings: &Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn listener_failure_takes_priority_over_successful_announcements() {
+        for code in [10013, 10048] {
+            let line = listener_status(true, Some(&io::Error::from_raw_os_error(code)));
+            assert!(
+                line.starts_with("Degraded") && line.contains("52637") && line.contains(&code.to_string())
+            );
+        }
+        assert!(listener_status(false, None).starts_with("Waiting"));
+        assert!(listener_status(true, None).starts_with("Pass"));
+    }
     #[test]
     fn probe_cleans_up_and_does_not_create_missing_receive_folders() {
         let dir = tempfile::tempdir().unwrap();

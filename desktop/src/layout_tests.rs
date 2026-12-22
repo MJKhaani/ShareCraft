@@ -276,6 +276,12 @@ fn desktop_bounds() {
         cx.run_until_parked();
         desktop.update(cx,|d,_|assert_eq!(Settings::load(&d.rt.settings_path).unwrap().share_avatar,enabled));
     }
+    for enabled in [false,true]{
+        let toggle=cx.debug_bounds("switch-avatar-previews").unwrap();
+        cx.simulate_click(toggle.center(),Default::default());
+        cx.run_until_parked();
+        desktop.update(cx,|d,_|assert_eq!(!Settings::load(&d.rt.settings_path).unwrap().hide_avatar_previews,enabled));
+    }
     for (shortcut,page) in [("ctrl-2",Page::Transfers),("ctrl-3",Page::History),("ctrl-4",Page::Settings),("ctrl-f",Page::Devices)] {
         cx.simulate_keystrokes(shortcut);
         cx.run_until_parked();
@@ -283,7 +289,40 @@ fn desktop_bounds() {
     }
     desktop.update(cx, |d, cx| {
         assert_eq!(d.rt.sidebar_status(), ("Hidden on LAN", false));
+        assert!(d.rt.discovery_check().starts_with("Hidden"));
         d.rt.simulate_discovery_failure();
+        assert!(d.rt.discovery_check().starts_with("Failed"));
+        // Deliver a scan result twice, then let it expire with auto-refresh off.
+        let key = sharecraft::identity();
+        let scan=||{
+            let mut packet=sharecraft::Discovery::probe(&key);
+            packet.request=false;
+            packet.port=52638;
+            packet.discoverable=true;
+            packet.device_info.name="Scan peer".into();
+            let mut cache=discovery::PeerCache::default();
+            cache.observe(packet,"127.0.0.1:52637".parse().unwrap(),"self",Instant::now());
+            let (tx,rx)=mpsc::sync_channel(1);
+            tx.send(Ok(cache.into_peers())).unwrap();
+            rx
+        };
+        d.auto_scan=false;
+        d.scan=Some(scan());
+        d.poll_scan();
+        let mut manual=d.peers[0].clone();
+        manual.key="manual".into();
+        manual.manual=true;
+        manual.expires=None;
+        d.peers.push(manual);
+        d.peers[0].expires=Some(Instant::now()+Duration::from_secs(1));
+        d.scan=Some(scan());
+        d.poll_scan();
+        let deadline=d.peers[0].expires.unwrap();
+        d.expire_devices(Instant::now()+Duration::from_secs(2));
+        assert_eq!(d.peers.len(),2);
+        d.expire_devices(deadline);
+        assert_eq!(d.peers.len(),1);
+        assert!(d.peers[0].manual);
         assert_eq!(d.rt.sidebar_status(), ("Direct IP only", false));
         d.rt.settings.dark_theme = true;
         d.peers = ["windows", "macos", "android", "linux"]
@@ -296,7 +335,7 @@ fn desktop_bounds() {
                 address: "127.0.0.1:52638".parse().unwrap(),
                 kind: kind.to_string(),
                 manual: false,
-                expires: None,
+                expires: Some(Instant::now()+Duration::from_secs(120)),
             })
             .collect();
         d.pictures.seed(&mut d.peers[0]);
@@ -318,9 +357,33 @@ fn desktop_bounds() {
     cx.run_until_parked();
     cx.executor().advance_clock(Duration::from_millis(650));
     cx.run_until_parked();
+    assert!(cx.debug_bounds("peer-preview").is_none());
+    let avatar = cx.debug_bounds("peer-avatar-peer-0").unwrap();
+    desktop.update(cx, |d, cx| {
+        d.rt.settings.hide_avatar_previews = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.simulate_mouse_move(avatar.center(), None, Default::default());
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(650));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("peer-preview").is_none());
+    desktop.update(cx, |d, cx| {
+        d.rt.settings.hide_avatar_previews = false;
+        cx.notify();
+    });
+    cx.simulate_mouse_move(first_row.center(), None, Default::default());
+    cx.run_until_parked();
+    cx.simulate_mouse_move(avatar.center(), None, Default::default());
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(650));
+    cx.run_until_parked();
     let preview = cx.debug_bounds("peer-preview").expect("hover shows a preview");
     assert!(preview.size.width >= px(144.) && preview.size.height >= px(144.));
     cx.simulate_mouse_move(gpui::point(px(3.), px(3.)), None, Default::default());
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(650));
     cx.run_until_parked();
     desktop.update(cx, |d, cx| {
         for i in 4..40 {
@@ -335,6 +398,8 @@ fn desktop_bounds() {
         cx.simulate_resize(size(px(width),px(height)));
         cx.run_until_parked();
         let viewport = cx.debug_bounds("nearby-scroll").unwrap();
+        #[cfg(not(feature="remote-connectivity"))]
+        assert!(cx.debug_bounds("peer-row-peer-20").is_none(),"offscreen rows should not be built");
         let search = cx.debug_bounds("device-search").unwrap();
         let composer = cx.debug_bounds("composer").unwrap();
         assert!(viewport.size.height >= px(58.) && viewport.bottom() <= px(height));
@@ -474,6 +539,8 @@ fn desktop_bounds() {
         assert_eq!(old, d.rt.settings.device_name);
         d.name_draft = Editor::new("New desktop".into());
         d.apply_device_name();
+        assert_eq!(d.rt.settings.device_name,"New desktop");
+        d.rt.flush_profile().unwrap();
         assert_eq!(
             Settings::load(&d.rt.settings_path).unwrap().device_name,
             "New desktop"

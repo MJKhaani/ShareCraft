@@ -297,6 +297,12 @@ Bundled macOS now uses UserNotifications directly with ShareCraft's bundle ident
 
 ## Desktop feedback update
 
+Hover over a device avatar to see its larger preview. Scrolling suppresses previews briefly. Disable **Settings → Profile → Preview avatars on hover** to turn them off. This preference is independent of sharing your own photo.
+
+Valid device name edits take effect immediately. ShareCraft waits until typing pauses before saving in the background and flushes pending edits on exit.
+
+Nearby devices expire after 20 seconds without a sighting. With automatic refresh enabled, longer scan intervals extend this window to the configured interval plus six seconds. Manually added addresses remain available. **Settings → Diagnostics** reports the live UDP 52637 listener separately from the temporary multicast probe. Outbound-only mode can announce this device even when the fixed port cannot receive requests.
+
 On wider windows the device list and composer appear side by side. Choose Deselect or Clear selection to remove a recipient. Staged file assignments and existing queued jobs retain their original destination. Change your local initials badge under Settings → General, or restore the generated icon. The badge stays on this computer.
 
 LAN visibility can be changed in Devices without a restart. Visibility is opt-in independently on each machine. A scan runs on a worker and can find other devices even while this device is hidden. Desktop direct TCP offers have Accept, Accept and remember this device, and Reject. Remembering records the key as a local contact only. Every incoming request still requires consent.
@@ -324,6 +330,8 @@ Windows reads the current account picture in a background task. It tries Windows
 Open **Settings → About → Check for updates**. Enable **Check GitHub at startup and daily** for background checks after unlock. This option defaults to off. Checking contacts GitHub over HTTPS without sending your ShareCraft identity or transfer history. Preview builds include prereleases. Stable builds skip prereleases. Tagged CI builds use the release tag as their installed version.
 
 Choose **Download update** to stage a matching desktop archive. ShareCraft verifies its size and SHA-256 against GitHub release metadata before extraction. This relies on GitHub and the release publisher. It does not independently authenticate a publisher signature. Choose **Install and restart** after finishing transfers and clearing any staged files or text. Closing normally discards the staged download.
+
+The installer keeps the previous version until the replacement acknowledges startup from its first window frame. If the replacement exits early or misses the 45-second deadline, the installer attempts to restore and relaunch the previous version. A failed restoration leaves recovery files in the adjacent `.sharecraft-update-*` directory. This startup check does not test later transfers or connectivity.
 
 Use a writable portable installation or a writable ShareCraft.app outside the disk image. The updater replaces the desktop executable on Windows, Linux and FreeBSD, or the whole app bundle on macOS. Use the original package manager for managed installations and separate shell extensions. The updater uses system curl, tar or macOS ditto, and Windows PowerShell or /bin/sh.
 
