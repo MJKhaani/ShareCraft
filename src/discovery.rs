@@ -78,6 +78,9 @@ pub fn scan_desktop(key:&SigningKey,duration:Duration,advertisement:Option<ScanA
             let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
             socket.bind(&SocketAddrV4::new(ip,0).into())?;
             socket.set_multicast_if_v4(&ip)?;
+            // OpenBSD expects a u_char here, but socket2 0.5 passes a c_int.
+            // Keep the kernel's one-hop multicast default there for LAN discovery.
+            #[cfg(not(target_os="openbsd"))]
             socket.set_multicast_ttl_v4(32)?;
             socket.set_broadcast(true)?;
             socket.set_nonblocking(true)?;
@@ -141,8 +144,13 @@ fn announce(ip:Ipv4Addr,broadcast:Ipv4Addr,bytes:&[u8])->io::Result<()>{
 fn send_announcement(ip:Ipv4Addr,multicast:Ipv4Addr,broadcast:Ipv4Addr,port:u16,bytes:&[u8])->io::Result<()>{
     let socket=Socket::new(Domain::IPV4,Type::DGRAM,Some(Protocol::UDP))?;
     socket.bind(&SocketAddrV4::new(ip,0).into())?;
-    socket.set_multicast_if_v4(&ip)?;
-    socket.set_multicast_ttl_v4(1)?;
+    // A loopback unicast destination needs no multicast-capable interface.
+    if multicast.is_multicast() {
+        socket.set_multicast_if_v4(&ip)?;
+        // OpenBSD's default is already one hop (see scan_desktop).
+        #[cfg(not(target_os="openbsd"))]
+        socket.set_multicast_ttl_v4(1)?;
+    }
     socket.set_broadcast(true)?;
     let sender:UdpSocket=socket.into();
     let first=sender.send_to(bytes,(multicast,port));

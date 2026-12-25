@@ -345,6 +345,49 @@ mod tests{
         drop(remote);drop(sender);relay.join().unwrap();
     }
     #[cfg(feature="webrtc-engine")]
+    #[test]
+    fn managed_webrtc_invitation_declined() {
+        use sharecraft::manager::{Manager, Phase};
+        let (a, b) = (identity(), identity());
+        let bid = public_id(&b);
+        let allowed = [public_id(&a), bid.clone()].into_iter().collect();
+        let relay = Arc::new(Mutex::new(Relay::new(allowed).unwrap()));
+        let listener = bind_loopback("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let mut workers = Vec::new();
+            for _ in 0..2 {
+                let (socket, _) = listener.accept().unwrap();
+                let shared = relay.clone();
+                workers.push(thread::spawn(move || { let _ = serve(socket, shared); }));
+            }
+            for worker in workers { worker.join().unwrap(); }
+        });
+        let sender = Client::connect_local(addr, &a).unwrap();
+        let mut receiver = Client::connect_local(addr, &b).unwrap();
+        let manager = Manager::new(a, "sender".into()).unwrap();
+        let id = manager.send_remote_text(sender, bid, "test".into(), vec![]).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let invitation = loop {
+            assert!(Instant::now() < deadline, "invitation missing");
+            if let Some(i) = receiver.invitations().unwrap().pop() { break i; }
+            thread::sleep(Duration::from_millis(50));
+        };
+        receiver.decide(&invitation, false).unwrap();
+        loop {
+            let job = manager.snapshots().into_iter().find(|job| job.id == id).unwrap();
+            if job.phase.terminal() {
+                assert_eq!(job.phase, Phase::Declined);
+                assert_eq!(job.result.as_deref(), Some("Approval declined"));
+                break;
+            }
+            assert!(Instant::now() < deadline, "sender did not observe decline");
+            thread::sleep(Duration::from_millis(50));
+        }
+        drop(receiver);
+        server.join().unwrap();
+    }
+    #[cfg(feature="webrtc-engine")]
     #[test]fn managed_webrtc_file_approval(){managed_webrtc_approval(false,false);}
     #[cfg(feature="webrtc-engine")]
     #[test]fn managed_webrtc_text_approval(){managed_webrtc_approval(true,false);}

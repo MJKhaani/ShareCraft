@@ -109,7 +109,8 @@ pub fn initiate(client:&mut Client,key:&SigningKey,peer:&str,servers:Vec<RTCIceS
             match client.status(id)?{
                 InvitationStatus::Pending=>thread::sleep(POLL),
                 InvitationStatus::Accepted=>{client.start_accepted(id)?;break;}
-                _=>return Err(io::Error::new(io::ErrorKind::PermissionDenied,"remote invitation declined or unavailable")),
+                InvitationStatus::Declined=>return Err(crate::manager::denied()),
+                InvitationStatus::Unavailable=>return Err(io::Error::new(io::ErrorKind::NotFound,"remote invitation unavailable")),
             }
         }
         establish(client,key,&invitation,true,servers,cancel)

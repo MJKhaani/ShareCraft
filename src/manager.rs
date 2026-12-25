@@ -22,7 +22,7 @@ fn error(s: &str) -> io::Error { io::Error::other(s) }
 struct Declined;
 impl std::fmt::Display for Declined{fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{f.write_str("approval declined")}}
 impl std::error::Error for Declined{}
-fn denied() -> io::Error { io::Error::new(io::ErrorKind::PermissionDenied,Declined) }
+pub(crate) fn denied() -> io::Error { io::Error::new(io::ErrorKind::PermissionDenied,Declined) }
 fn interrupted() -> io::Error { io::Error::new(io::ErrorKind::ConnectionAborted,"job cancelled") }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
