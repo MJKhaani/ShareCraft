@@ -71,12 +71,12 @@ try {
 
     Copy-Item -LiteralPath $installer -Destination $bundle
     @'
-ShareCraft Windows x64 DEVELOPMENT package (minimum build 20348)
+ShareCraft Windows x64 DEVELOPMENT package (minimum build 19041)
 This is a self-signed, short-lived test package, NOT a publicly trusted release.
 Verify the artifact and public certificate SHA256 from a trusted source before
 trusting it. See docs/RELEASE_SIGNING.md for installation and cleanup steps.
 After trust is configured, run ./install-msix.ps1 -LegacySendTo to install
-classic Send To on Server 2022 or Windows 11. Use -Action Remove to
+classic Send To on Windows 10, Server 2022 or Windows 11. Use -Action Remove to
 remove the app and shortcut. The primary menu requires Windows 11.
 Only the PUBLIC certificate is included. The private key is not exportable.
 Use a disposable Windows test machine. Never import this certificate into

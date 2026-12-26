@@ -22,6 +22,37 @@ fn package_status()->i32{
     unsafe{GetCurrentPackageFullName(&mut len,std::ptr::null_mut())}
 }
 pub fn portable()->bool{package_status()==15700}
+// Read once so rendering settings never repeats the registry lookup.
+pub(super) fn primary_menu_supported() -> bool {
+    use std::sync::OnceLock;
+    use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
+    static SUPPORTED: OnceLock<bool> = OnceLock::new();
+    *SUPPORTED.get_or_init(|| {
+        let key = text(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+        let name = text("CurrentBuildNumber");
+        let mut value = [0u16; 16];
+        let mut size = std::mem::size_of_val(&value) as u32;
+        let result = unsafe {
+            RegGetValueW(HKEY_LOCAL_MACHINE, PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr()),
+                RRF_RT_REG_SZ, None, Some(value.as_mut_ptr().cast()), Some(&mut size))
+        };
+        result.0 == 0 && supports_primary_menu(&value)
+    })
+}
+fn supports_primary_menu(value: &[u16]) -> bool {
+    String::from_utf16_lossy(value).trim_end_matches('\0')
+        .parse::<u32>().is_ok_and(|build| build >= 22000)
+}
+
+#[test]
+fn primary_menu_requires_windows_11_build() {
+    for build in ["", "invalid", "19041", "19045", "20348", "21999"] {
+        assert!(!supports_primary_menu(&text(build)));
+    }
+    assert!(supports_primary_menu(&text("22000")));
+    assert!(supports_primary_menu(&text("26100")));
+}
+
 fn share_payload_state(name:&str,dll_present:bool)->State{
     if !name.starts_with("ShareCraft.Desktop_"){return State::Unavailable;}
     if dll_present{State::BundleManaged}else{State::NotBundled}

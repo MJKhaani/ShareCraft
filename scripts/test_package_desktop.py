@@ -10,9 +10,11 @@ import xml.etree.ElementTree as ET
 from finder_workflow import build as build_workflow
 from package_desktop import package, TARGETS
 
-def write_msix(path, executable=b"fixture", omit_folder=False):
+def write_msix(path, executable=b"fixture", omit_folder=False, newer_os=False):
     template = Path(__file__).resolve().parents[1] / "windows/shell/Package.appxmanifest.in"
     manifest = template.read_bytes()
+    if newer_os:
+        manifest = manifest.replace(b"10.0.19041.0", b"10.0.20348.0")
     if omit_folder:
         manifest = manifest.replace(b'Type="Directory"', b'Type="Other"')
     with zipfile.ZipFile(path, "w") as archive:
@@ -22,11 +24,11 @@ def write_msix(path, executable=b"fixture", omit_folder=False):
 
 
 class PackageTests(unittest.TestCase):
-    def test_server_2022_manifest(self):
+    def test_windows_10_manifest(self):
         template = Path(__file__).resolve().parents[1] / "windows/shell/Package.appxmanifest.in"
         family = ET.parse(template).find("./{*}Dependencies/{*}TargetDeviceFamily")
         self.assertEqual(family.get("Name"), "Windows.Desktop")
-        self.assertEqual(family.get("MinVersion"), "10.0.20348.0")
+        self.assertEqual(family.get("MinVersion"), "10.0.19041.0")
 
     def test_finder_workflow(self):
         script = Path(__file__).resolve().parents[1] / "macos/finder-quick-action.sh"
@@ -150,7 +152,7 @@ class PackageTests(unittest.TestCase):
                 self.assertEqual(archive.read("ShareCraft/ShareCraft-x64.msix"), msix.read_bytes())
                 self.assertIn("ShareCraft/install-msix.ps1", archive.namelist())
             previous = out.read_bytes()
-            for options in ({"omit_folder": True}, {"executable": b"another build"}):
+            for options in ({"newer_os": True}, {"omit_folder": True}, {"executable": b"another build"}):
                 with self.subTest(options=options):
                     write_msix(msix, **options)
                     with self.assertRaises(ValueError):

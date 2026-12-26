@@ -1,4 +1,4 @@
-# Native Windows 11 x64 MSIX preview, unsigned unless an explicit signing
+# Native Windows x64 MSIX preview, unsigned unless an explicit signing
 # certificate is selected. No certificate generation or trust-store changes.
 [CmdletBinding()]
 param(

@@ -42,6 +42,9 @@ def validate_msix(msix, binary):
         if package.getinfo("AppxManifest.xml").file_size > 65536:
             raise ValueError("oversized MSIX manifest")
         root = ET.fromstring(package.read("AppxManifest.xml"))
+        family = root.find("p:Dependencies/p:TargetDeviceFamily[@Name='Windows.Desktop']", ns)
+        if family is None or family.get("MinVersion") != "10.0.19041.0":
+            raise ValueError("MSIX must target Windows 10 build 19041")
         identity = root.find("p:Identity", ns)
         app = root.find("p:Applications/p:Application", ns)
         if (identity is None or identity.get("Name") != "ShareCraft.Desktop"
@@ -203,7 +206,7 @@ def main():
     p.add_argument("--output", type=Path, default=Path("desktop-dist"))
     p.add_argument("--version", default="0.1.0")
     p.add_argument("--icon", type=Path)
-    p.add_argument("--msix", type=Path, help="optional Windows 11 MSIX build")
+    p.add_argument("--msix", type=Path, help="optional Windows x64 MSIX build")
     a = p.parse_args()
     print(package(a.target, a.binary, a.logo, a.output, a.version, a.icon, a.msix))
 

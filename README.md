@@ -60,7 +60,9 @@ The command-line app also runs on **OpenBSD** and **NetBSD**. Fedora packages co
 <details>
 <summary><strong>Windows x64 · Install the development MSIX and enable Send To</strong></summary>
 
-**Windows Server 2022 users on v0.0.1-alpha** — The original MSIX requires build 22000. If you see `0x80073CFD` on build 20348, [download the portable ZIP](https://github.com/MJKhaani/ShareCraft/releases/download/v0.0.1-alpha/sharecraft-desktop-windows-x86_64.zip), extract it and run `ShareCraft\sharecraft-desktop.exe`. You can enable **Send To** in **Settings → System**. Builds starting with [64921ee](https://github.com/MJKhaani/ShareCraft/commit/64921ee7dc3d9f43278eccc602c5ac2fc15c9787) lower the MSIX minimum to 20348.
+The current x64 MSIX targets **Windows 10 version 2004 (build 19041) or later**, including Windows Server 2022 and Windows 11.
+
+**Using v0.0.1-alpha?** Its MSIX requires build 22000. On Windows 10 or Server 2022, error `0x80073CFD` can indicate this version mismatch. [Download the portable ZIP](https://github.com/MJKhaani/ShareCraft/releases/download/v0.0.1-alpha/sharecraft-desktop-windows-x86_64.zip), extract it and run `ShareCraft\sharecraft-desktop.exe`. Enable **Send To** in **Settings → System**.
 
 1. Download `sharecraft-desktop-windows-x86_64-development.zip` from a trusted release or the `windows-development-msix` CI artifact. Extract it to a test machine. If `ShareCraft-Development.cer` is missing, check that you downloaded the development ZIP. The portable ZIP contains an unsigned MSIX.
 2. Verify the archive and included files against their SHA-256 checksums. In the extracted folder, open **Windows PowerShell as administrator** and check the certificate.
@@ -76,7 +78,7 @@ The command-line app also runs on **OpenBSD** and **NetBSD**. Fedora packages co
    .\install-msix.ps1 -LegacySendTo
    ```
 
-Use **Send To** on Server 2022. On Windows 11, omit `-LegacySendTo` if you only want the primary Explorer menu. Never import the certificate into Trusted Root Certification Authorities. Follow the [cleanup instructions](docs/RELEASE_SIGNING.md#install-on-a-disposable-windows-11-test-machine) when testing ends.
+Use **Send To** on Windows 10 and Server 2022. On Windows 11, omit `-LegacySendTo` if you only want the primary Explorer menu. Never import the certificate into Trusted Root Certification Authorities. Follow the [cleanup instructions](docs/RELEASE_SIGNING.md#install-on-a-disposable-windows-11-test-machine) when testing ends.
 
 </details>
 
@@ -136,7 +138,7 @@ Changed content, expired checkpoints and standard v2 peers require a fresh trans
 <details>
 <summary><strong>How do file-manager shortcuts work?</strong></summary>
 
-- **Windows** — Enable **Send with ShareCraft** or **Send To** in **Settings → System**. The Windows 11 primary context menu requires the signed x64 MSIX. Use **Send To** on Windows Server 2022. Its build 20348 meets the updated MSIX minimum. For v0.0.1-alpha on Server 2022, use the portable executable.
+- **Windows** — Enable **Send with ShareCraft** or **Send To** in **Settings → System**. The Windows 11 primary context menu requires the signed x64 MSIX. On Windows 10 and Server 2022, use **Send To**.
 - **macOS** — Open files with ShareCraft to stage them. Preview DMGs built after v0.0.1-alpha include an optional [Finder Quick Action](docs/DESKTOP.md#optional-macos-finder-quick-action). The Share menu extension requires a separate Developer ID build with an App Group.
 - **Linux and FreeBSD** — Configure the launcher, KDE service menu or GNOME Files scripts in Settings.
 
