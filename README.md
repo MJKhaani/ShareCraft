@@ -1,177 +1,179 @@
 <p align="center">
-  <img src="resources/logo.png" alt="ShareCraft logo" width="128">
+  <img src="resources/brand/logo-96.png" width="96" height="96" alt="">
 </p>
 
 <h1 align="center">ShareCraft</h1>
 
-<p align="center"><strong>Share across devices. Stay on your network.</strong></p>
-<p align="center">A privacy-focused desktop file and text sharing application, built in Rust with a native GPUI frontend in development.</p>
-
 <p align="center">
-  <a href="https://github.com/MJKhaani/ShareCraft/actions/workflows/ci.yml"><img src="https://github.com/MJKhaani/ShareCraft/actions/workflows/ci.yml/badge.svg?branch=main" alt="Core CI"></a>
-  <img src="https://img.shields.io/badge/Rust-2021-DEA584?logo=rust&amp;logoColor=white" alt="Rust">
-  <img src="https://img.shields.io/badge/GPUI-desktop-3478d8" alt="GPUI desktop">
-  <img src="https://img.shields.io/badge/status-development%20preview-2ea043" alt="Development preview">
+  <strong>Send files, folders, and text directly between nearby computers.</strong><br>
+  ShareCraft uses encrypted connections over your local network. No account or cloud storage required.
 </p>
 
 <p align="center">
-  <a href="#quick-start">Quick start</a> ·
-  <a href="#development-progress">Progress</a> ·
-  <a href="#platforms">Platforms</a> ·
-  <a href="docs/README.md">Documentation</a> ·
-  <a href="https://github.com/MJKhaani/ShareCraft/releases">Releases</a>
+  <a href="https://github.com/MJKhaani/ShareCraft/actions/workflows/ci.yml"><img alt="Build and test" src="https://github.com/MJKhaani/ShareCraft/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="#get-sharecraft"><img alt="Desktop preview" src="https://img.shields.io/badge/desktop-preview-2563eb"></a>
+  <a href="#build-from-source"><img alt="Rust and GPUI" src="https://img.shields.io/badge/Rust-GPUI-334155?logo=rust&amp;logoColor=white"></a>
 </p>
-
----
-
-## Designed for local sharing
-
-| Private by design | Built for desktop |
-| :--- | :--- |
-| Encrypted peer sessions and explicit consent | Rust core with a native GPUI interface in development |
-| LAN-first discovery without implicit vendor services | Windows, macOS, Linux and BSD targets |
-| Safe file staging and no silent overwrite | Background transfers, diagnostics and recovery |
-
-ShareCraft is an independent implementation targeting LANDrop v2 wire interoperability. Real LANDrop interoperability and production readiness are not yet verified. No affiliation with SkyArc LLC is implied. Mobile is outside the current scope.
-
-## Development progress
-
-The estimates below track development on **main**. They estimate implementation only: user/manual acceptance testing is excluded from every percentage. Automated CI results and acceptance remain separate from the estimates. The compact chart is generated from the tracked progress data and checked by CI.
 
 <p align="center">
-  <img src="resources/development-progress-grid.svg" alt="ShareCraft development progress — compact three-column grid" width="768">
+  <a href="#get-sharecraft"><strong>Get ShareCraft</strong></a> &nbsp;·&nbsp;
+  <a href="#your-first-transfer">First transfer</a> &nbsp;·&nbsp;
+  <a href="#build-from-source">Build</a> &nbsp;·&nbsp;
+  <a href="#development-progress">Progress</a> &nbsp;·&nbsp;
+  <a href="docs/README.md">Documentation</a>
 </p>
 
-[Development log](PROGRESS.md) · [Main branch](https://github.com/MJKhaani/ShareCraft/tree/main) · [CI results](https://github.com/MJKhaani/ShareCraft/actions)
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/devices-midnight.png">
+    <img src="docs/screenshots/devices-light.png" width="920" alt="Nearby devices on the left and files staged for Studio Mac on the right">
+  </picture>
+</p>
 
-## Platforms
+<p align="center">
+  <sub>Linux desktop preview with sample devices ·
+  <a href="docs/screenshots/devices-light.png">Light</a> ·
+  <a href="docs/screenshots/devices-midnight.png">Midnight</a> ·
+  <a href="docs/screenshots/setup.png">Setup</a> ·
+  <a href="docs/screenshots/profile.png">Profile</a></sub>
+</p>
 
-| Target | Core / CLI | Native desktop preview |
-| :--- | :--- | :--- |
-| Windows x86-64 | CI target | Desktop preview |
-| macOS ARM64 | CI target | Desktop preview |
-| macOS Intel | CI target | Desktop preview |
-| Linux x86-64 | CI target | Desktop preview |
-| FreeBSD x86-64 | CI target | Experimental |
-| OpenBSD | CI target | Backend pending |
-| NetBSD | CI target | Backend pending |
+## Get ShareCraft
 
-The seven core build targets are independent of the graphical crate. Consult [Actions](https://github.com/MJKhaani/ShareCraft/actions) for actual results; successful compilation does not certify runtime behavior.
+**[Browse desktop builds](https://github.com/MJKhaani/ShareCraft/actions/workflows/ci.yml?query=branch%3Amain)** · [Tagged releases](https://github.com/MJKhaani/ShareCraft/releases) · [Build from source](#build-from-source)
 
-## Quick start
+For a development preview, sign in to GitHub, open a successful **main** run and scroll to **Artifacts**. Download the archive for your computer and extract it before launching ShareCraft.
 
-### Desktop preview
+| Platform | Desktop artifact | Installer preview |
+| --- | --- | --- |
+| Windows x64 | `desktop-windows-x86_64` | [Development MSIX](docs/RELEASE_SIGNING.md#free-development-distribution-no-purchased-credentials) |
+| macOS · Apple Silicon | `desktop-macos-aarch64` | `dmg-preview-macos-aarch64` |
+| macOS · Intel | `desktop-macos-x86_64` | `dmg-preview-macos-x86_64` |
+| Linux x64 | `desktop-linux-x86_64` | [Debian DEB](docs/DESKTOP.md#debian-upgrade-acceptance) · [Fedora RPM](docs/DESKTOP.md#fedora-rpm-upgrade-acceptance) |
+| FreeBSD x64 · experimental | `desktop-freebsd-x86_64` | `freebsd-package-preview` |
 
-The GUI and graphical identity setup are available on main. To try the latest source:
+The command-line app also runs on **OpenBSD** and **NetBSD**. Fedora packages come from the separate [RPM workflow](https://github.com/MJKhaani/ShareCraft/actions/workflows/rpm-preview.yml).
+
+> [!IMPORTANT]
+> Preview packages can use self-signed or temporary certificates. Read the [installation and signing guide](docs/RELEASE_SIGNING.md#free-development-distribution-no-purchased-credentials) before trusting a development certificate.
+
+## Your first transfer
+
+1. **Set up both computers.** Choose a device name, a private receive folder and an identity. Enable **Visible on local network** on the receiving computer.
+2. **Choose a recipient.** Open **Devices** on the sender and select the other computer. If it’s missing, refresh the list or use **Add device** with its address and public key.
+3. **Review and send.** Drop files or folders anywhere in the window, or switch to **Text**. Check the recipient and selection, then send. Dropping files only stages them.
+4. **Accept on the other computer.** Review the request and choose **Accept** or **Decline**. Remembering a device saves its key locally. Future transfers still need approval.
+
+> [!TIP]
+> If discovery works in only one direction, open **Settings → Diagnostics** on both computers. Check the UDP 52637 listener and the receive port, which defaults to TCP 52638. [Troubleshoot discovery](docs/DIAGNOSTICS.md)
+
+## On the desktop
+
+| Area | What you can do |
+| --- | --- |
+| **Devices** | Search nearby computers, save direct addresses and label remembered devices. Hover over an avatar for a larger preview. |
+| **Transfers** | Queue files and messages, pause dispatch, check speed and time remaining, or review a failed transfer before retrying. |
+| **History** | Filter by direction, result or date. Export a redacted record without message contents, filenames or paths. |
+| **System** | Stage files from your file manager, enable native notifications and manage background transfers from the tray. |
+| **Diagnostics** | Check connectivity, choose a log level, open the log folder and copy a redacted report. |
+| **Appearance** | Choose Light, Dark or Midnight. Use an account photo, custom picture, initials or a generated pattern. |
+
+<details>
+<summary><strong>What happens if a transfer stops?</strong></summary>
+
+Open **Transfers** and choose **Review and retry** on a failed or cancelled outgoing LAN file transfer. Two compatible ShareCraft desktops can resume from a matching checkpoint for up to 15 minutes in the same session. The receiver approves the request again.
+
+Changed content, expired checkpoints and standard v2 peers require a fresh transfer. Open **Settings → Diagnostics → Received batches** to inspect completed and incomplete batches. A `.partial` directory can still be active.
+
+[Transfer queue](docs/DESKTOP.md#session-only-outgoing-transfer-queue) · [Recovery and diagnostics](docs/DIAGNOSTICS.md)
+
+</details>
+
+<details>
+<summary><strong>How do file-manager shortcuts work?</strong></summary>
+
+- **Windows** — Enable **Send with ShareCraft** or **Send To** in **Settings → System**. The Windows 11 primary context menu requires the signed x64 MSIX. Portable builds use **Show more options**.
+- **macOS** — Open files with ShareCraft to stage them. The signed app can also include a Share Extension.
+- **Linux and FreeBSD** — Configure the launcher, KDE service menu or GNOME Files scripts in Settings.
+
+Each shortcut opens a selection for review. [Desktop integration guide](docs/DESKTOP.md#file-explorer-on-windows-11)
+
+</details>
+
+For [desktop updates](docs/DESKTOP.md#desktop-updates), open **Settings → About → Check for updates**. Automatic checks are opt-in. If you installed through a package manager, use it for upgrades.
+
+## Privacy and trust
+
+- **Device identity.** Nearby names and photos can be imitated. For sensitive transfers, compare the recipient’s public key through a trusted channel. Desktop LAN sharing uses explicit approval without a comparison code.
+- **Profile photos.** New setups enable photo sharing by default. Nearby ShareCraft devices can cache your photo while you’re visible. Turn off **Share my profile picture** during setup or in **Settings → Profile**. The hover preview has its own switch.
+- **Local storage.** You can protect a persistent identity with a passphrase and use the OS keychain for automatic unlock. Choose whether to keep transfer history after restart.
+
+[Security model](docs/SECURITY.md) · [Protocol](docs/PROTOCOL.md) · [Compatibility evidence](docs/AUDIT.md)
+
+## Build from source
+
+Install stable Rust and the [native prerequisites for your platform](docs/DESKTOP.md#build-and-run).
 
 ```sh
 git clone https://github.com/MJKhaani/ShareCraft.git
 cd ShareCraft
-cargo run --manifest-path desktop/Cargo.toml
+cargo run --release --manifest-path desktop/Cargo.toml
 ```
 
-Choose an existing private receive folder, configure visibility and history, and create or unlock the encrypted identity. Drop or choose files/folders, review every staged item across pages, remove individual items if needed, optionally check the local file count and total size, select the recipient, then send. Transfers supports status filters and estimated live speed/remaining time. Text composition and network fields support grapheme-aware keyboard editing, clipboard operations and bounded undo/redo. A persistent theme is also available. Launch with `sharecraft-desktop -- PATH ...` to stage files after unlocking; subsequent launches forward to the existing desktop instance for that configuration root. No automatic send. Optional keychain unlock depends on the OS credential service. See the [desktop build guide](docs/DESKTOP.md) for prerequisites and limitations.
+<details>
+<summary><strong>Use the command line</strong></summary>
 
-### Portable CLI
+From the repository root, initialize an identity on each computer if you don’t already have one.
 
 ```sh
-cargo build --release
 cargo run -- identity-init
 cargo run -- doctor
+```
+
+On the receiving computer, create a private folder and start the listener.
+
+```sh
 mkdir received
 cargo run -- serve 0.0.0.0:52638 received
 ```
 
-On another device, discover peers and send a file or text:
+On the sender, run `cargo run -- probe`. Replace the example address and key below with the receiver’s values. Choose either command and compare verification codes on both devices before approving.
 
 ```sh
-cargo run -- probe
 cargo run -- send-text 192.168.1.20:52638 BASE64_PEER_PUBLIC_KEY "Hello"
 cargo run -- send-files 192.168.1.20:52638 BASE64_PEER_PUBLIC_KEY report.pdf Pictures
 ```
 
-Replace the example address and public key. Compare verification codes over a trusted channel on both devices and separately approve the incoming request.
-
-<details>
-<summary>Managed transfers and troubleshooting</summary>
-
-Run `cargo run -- manage 0.0.0.0:52638 received` for up to four concurrent incoming/outgoing jobs. Commands: `list`, `verify ID CODE`, `accept ID`, `reject ID`, `cancel ID`, `send-text IP:PORT KEY TEXT`, `send-files IP:PORT KEY JSON_PATHS`, `quit`.
-
-Use `serve-hidden` to disable discovery, or `receive` / `receive-text` for one-shot direct connections. Set `SHARECRAFT_DEVICE_NAME`, `SHARECRAFT_INTERFACE` or `SHARECRAFT_IDENTITY` to override the corresponding defaults.
-
-Completed batches are published in a unique `files` subdirectory; `.partial` means incomplete or active. Use `recover-list DIR` for read-only recovery inventory. Use a private receive root. The v2 format supports up to 1024 files and 10 GiB. Empty directories are omitted. Compatible ShareCraft desktops negotiate LAN resume and publication receipts separately. See [diagnostics](docs/DIAGNOSTICS.md) for platform-specific logs and network checks.
+Use `serve-hidden` for direct connections without discovery, `manage` for concurrent jobs and `recover-list received` to inspect incomplete batches. The v2 file limit is 1,024 files and 10 GiB per batch. Empty directories are omitted.
 
 </details>
 
-## Documentation
+<details>
+<summary><strong>Try experimental remote transfers</strong></summary>
 
-| Guide | Purpose |
-| :--- | :--- |
-| [Documentation index](docs/README.md) | Canonical specifications |
-| [Project scope](PROJECT.md) | Goals and requirements |
-| [Architecture](docs/ARCHITECTURE.md) | Core and frontend boundaries |
-| [Protocol](docs/PROTOCOL.md) | v2 wire contract |
-| [Security](docs/SECURITY.md) | Threat model and safeguards |
-| [Diagnostics](docs/DIAGNOSTICS.md) | Logs and troubleshooting |
-| [Progress](PROGRESS.md) | Milestones and verification |
+LAN transfers work independently of any signaling server. To test remote connections, use the [remote preview workflow](https://github.com/MJKhaani/ShareCraft/actions/workflows/remote-preview.yml) for matching desktop and signaling binaries, or build both from the same checkout.
 
-## Build and release
+```sh
+cargo build --features signaling-tls --bin sharecraft-signaling
+cargo run --manifest-path desktop/Cargo.toml --features remote-connectivity
+```
 
-The main branch calls the reusable five-target GUI build and packaging workflow from seven-target core CI. Tags require the twelve CLI/GUI target jobs and a Fedora-native RPM job, publishing seven CLI binaries, five portable GUI archives, two macOS DMGs, one Debian package and one Fedora RPM plus SHA256SUMS as a prerelease. Native packages are preview builds; signed installers and runtime validation are pending. No release tag has been created by this milestone.
+Follow the [two-computer setup checklist](docs/DESKTOP.md#exact-commit-remote-preview-acceptance) for TLS trust, the device allowlist and private-network configuration. The recipient accepts an invitation, both people compare codes, then the recipient approves the content. Keep plaintext test mode on loopback. Public Internet deployment is unsupported.
+
+</details>
+
+## Development progress
+
+<p align="center">
+  <img src="resources/development-progress-grid.svg" width="768" alt="Implementation estimates by feature, detailed in the development log">
+</p>
+
+The chart tracks implementation on `main`. It excludes manual testing. See [CI results](https://github.com/MJKhaani/ShareCraft/actions) and the [acceptance checklist](docs/ACCEPTANCE.md) for verification coverage.
+
+[Development log](PROGRESS.md) · [Review backlog](docs/REVIEW_BACKLOG.md) · [Architecture](docs/ARCHITECTURE.md) · [All guides](docs/README.md)
 
 ## License and attribution
 
-ShareCraft's license has not yet been finalized. The extracted LANDrop application and its assets are not redistributed. LANDrop is a separate product.
+ShareCraft is an independent project by **Mohamad Javad Khaani**. It targets LANDrop v2 interoperability. Full compatibility with LANDrop remains unverified. ShareCraft is unaffiliated with SkyArc LLC and does not redistribute LANDrop binaries or assets.
 
-### File-manager integration
-Windows portable builds offer **Show more options → Send with ShareCraft** for one file or folder and **Send To** for multiple selections. Enable either in Settings → System. For the Windows 11 primary menu, install the signed x64 MSIX. Its installer also accepts `-LegacySendTo`. All routes stage selections for review.
-
-On Linux and FreeBSD, Settings manages the launcher, KDE service menu, GNOME Files Scripts and login entry. See the [desktop guide](docs/DESKTOP.md#file-explorer-on-windows-11).
-
-### Background operation
-**Settings → System → Keep running on close** hides the unlocked app on Windows and macOS. Linux and FreeBSD minimize the window. The tray can pause the outgoing queue or LAN receiver, show pending requests, open History, System settings and Diagnostics, or quit. Quitting from the tray asks before discarding pending work. If the tray is unavailable, closing exits normally.
-
-### Diagnostics
-
-Open **Settings → Diagnostics** to run local connectivity and folder checks, verify single-instance handoff, choose a log level, open the log folder, and copy a redacted report. ShareCraft supports Windows Event Log, macOS Unified Logging and Unix syslog. See [diagnostics](docs/DIAGNOSTICS.md) for filtering and privacy details.
-
-### Desktop LAN sharing
-
-Enable visibility on each device that should appear in discovery. Choose a recipient, stage files or type a message, and send. The recipient can accept once, accept and remember the key, or decline. Desktop LAN transfers no longer ask for a comparison code. An unfamiliar device can imitate another device’s name. Check the public key independently for sensitive transfers. Remote sessions and the managed CLI retain code verification.
-
-### Notifications and macOS file opening
-Optional generic native transfer alerts are disabled by default, with a test action in Settings. Packaged Windows and bundled macOS applications use their own app identity; portable Windows uses its explicitly enabled or repaired Start-menu launcher identity. Linux/FreeBSD use the desktop notification service. macOS alternate document-open events stage local paths for review without changing default file associations. Native runtime verification remains pending; the signed macOS distribution can embed the Share Extension. Optional login launch is managed in Settings on portable Windows and Linux/BSD, with native MSIX StartupTask and macOS 13+ Login Items previews for signed applications. Normal identity unlock is still required; OS consent and policy apply. Portable Windows can opt in to a separately managed open-window notification URI for completed-transfer alerts; pending review and invitations remain live-only. macOS notification waits are cancellable. On Linux and FreeBSD, a temporary helper can reopen ShareCraft from a result alert for up to ten minutes.
-
-### Outgoing queue
-Explicitly queue file selections or text messages for the selected recipient. Up to eight jobs can wait for four shared active slots. Hold, release, prioritize or remove individual jobs, pause dispatch or cancel all. Waiting jobs are session-only; each incoming LAN transfer requires recipient consent.
-
-### Incoming transfer review
-Inspect the complete offered file list, individual file sizes, destination and remaining decision time before accepting. The graphical review is paginated. Managed CLI users can use `review ID` during the live approval prompt. No files are staged before acceptance.
-
-### Received files and recovery
-
-Use **Review and retry** on a failed outgoing LAN file job. Review the files and send again to the original device. Two compatible ShareCraft desktops can resume from a matching checkpoint for up to 15 minutes during the same session. The recipient must approve again. A different file manifest, changed prefix or expired checkpoint starts a fresh transfer. Standard v2 peers restart from the beginning.
-
-Completed incoming file transfers have a native file-manager reveal action. Diagnostics > Received batches provides a bounded, read-only inventory of published and incomplete/active batches, including batches from previous sessions. The CLI also offers `batch-list DIR`. Nothing is automatically deleted, recovered, or opened. Explicit quarantine can preserve an abandoned leased partial tree separately from published files; it does not resume or verify incomplete content.
-
-### Direct and remembered devices
-Enter or paste a numeric `IP:PORT PUBLIC_KEY` to select a direct peer. Remembered devices can have local labels and explicitly saved endpoints for future sessions. Addresses are routing hints, not online status or authentication; every transfer still requires identity verification and consent.
-
-### Experimental signaling service (development only)
-A separate local test executable is available from source with `cargo run --bin sharecraft-signaling -- --local-test 127.0.0.1:52639 allowlist.json`. It tests authenticated signaling routing only. The allowlist is a JSON array of device public keys. This plaintext test mode does not provide TLS or remote transfers; do not proxy or expose it. LAN sharing remains independent. See [protocol documentation](docs/PROTOCOL.md).
-
-Optional experimental TLS signaling transport: build with `cargo build --features signaling-tls --bin sharecraft-signaling`. See protocol documentation for loopback-only TLS test configuration. This is not a production remote-sharing service.
-
-The separate **Remote desktop preview** GitHub Actions workflow builds commit-matched desktop and TLS-signaling test binaries for Linux, Windows, and macOS. Follow the [two-desktop acceptance checklist](docs/DESKTOP.md#exact-commit-remote-preview-acceptance). Preview artifacts are not tagged releases.
-
-For the experimental desktop remote UI, build with `cargo run --manifest-path desktop/Cargo.toml --features remote-connectivity`. In Remote connectivity settings, configure TLS trust and optionally enable **Connect after unlock** (off by default), then save. This applies on the next successful unlock. Use Devices to connect or disconnect manually. Transfers always require explicit invitation decisions, verification and content approval. See [desktop guide](docs/DESKTOP.md).
-
-Private-network TLS deployment preview: use `--tls-private` with an explicitly assigned RFC1918 or IPv6 unique-local interface, allowlist and TLS certificate/key. Restrict access with a firewall. Public Internet deployment is not supported yet; see [protocol guide](docs/PROTOCOL.md).
-
-Native installer previews include Debian DEB, Fedora RPM, FreeBSD PKG, macOS DMG, and the Windows MSIX preview inside the desktop ZIP. Tagged release automation validates the expected 21 development/preview artifacts and checksums; signing and live desktop acceptance remain separate. See the [desktop build guide](docs/DESKTOP.md#freebsd-native-package-preview).
-
-Optional protected tag workflows build a trusted, timestamped Windows MSIX, notarized macOS DMGs with the Share Extension, and signed APT/RPM/FreeBSD repository snapshots. Configure signing credentials and deployment in [Native release signing](docs/RELEASE_SIGNING.md). Default releases remain unsigned previews until explicitly enabled.
-
-Free development builds now include a self-signed Windows MSIX test bundle, ad-hoc-signed macOS DMG previews, and three ephemeral-key package repository snapshots. These are not production trust anchors; see the [development installation and certificate guide](docs/RELEASE_SIGNING.md#free-development-distribution-no-purchased-credentials).
-
-First launch has a guided four-step setup; existing profiles retain direct unlock. Settings categories differentiate live preferences from restart-required service changes. File drops provide target feedback and keep an assigned device key until explicitly changed. See [desktop build guide](docs/DESKTOP.md#guided-setup-settings-categories-and-recipient-safe-drag-and-drop).
+The project license is pending.
