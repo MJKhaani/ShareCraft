@@ -57,6 +57,50 @@ The command-line app also runs on **OpenBSD** and **NetBSD**. Fedora packages co
 > [!IMPORTANT]
 > Preview packages can use self-signed or temporary certificates. Read the [installation and signing guide](docs/RELEASE_SIGNING.md#free-development-distribution-no-purchased-credentials) before trusting a development certificate.
 
+<details>
+<summary><strong>Windows x64 · Install the development MSIX and enable Send To</strong></summary>
+
+**Windows Server 2022 users on v0.0.1-alpha** — The original MSIX requires build 22000. If you see `0x80073CFD` on build 20348, [download the portable ZIP](https://github.com/MJKhaani/ShareCraft/releases/download/v0.0.1-alpha/sharecraft-desktop-windows-x86_64.zip), extract it and run `ShareCraft\sharecraft-desktop.exe`. You can enable **Send To** in **Settings → System**. Builds starting with [64921ee](https://github.com/MJKhaani/ShareCraft/commit/64921ee7dc3d9f43278eccc602c5ac2fc15c9787) lower the MSIX minimum to 20348.
+
+1. Download `sharecraft-desktop-windows-x86_64-development.zip` from a trusted release or the `windows-development-msix` CI artifact. Extract it to a test machine. If `ShareCraft-Development.cer` is missing, check that you downloaded the development ZIP. The portable ZIP contains an unsigned MSIX.
+2. Verify the archive and included files against their SHA-256 checksums. In the extracted folder, open **Windows PowerShell as administrator** and check the certificate.
+
+   ```powershell
+   Get-FileHash .\ShareCraft-Development.cer -Algorithm SHA256
+   ```
+
+3. Compare the result with the expected certificate hash from an independent trusted source. Each build uses a fresh certificate. Only after verifying it, import the certificate into **Trusted People** and install the package for your account.
+
+   ```powershell
+   $cert = Import-Certificate -FilePath .\ShareCraft-Development.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople
+   .\install-msix.ps1 -LegacySendTo
+   ```
+
+Use **Send To** on Server 2022. On Windows 11, omit `-LegacySendTo` if you only want the primary Explorer menu. Never import the certificate into Trusted Root Certification Authorities. Follow the [cleanup instructions](docs/RELEASE_SIGNING.md#install-on-a-disposable-windows-11-test-machine) when testing ends.
+
+</details>
+
+<details>
+<summary><strong>macOS · Add Share with ShareCraft to Finder</strong></summary>
+
+Copy **ShareCraft.app** to **Applications** and launch it once. In preview DMGs starting with [64921ee](https://github.com/MJKhaani/ShareCraft/commit/64921ee7dc3d9f43278eccc602c5ac2fc15c9787), double-click **Share with ShareCraft.workflow** and choose **Install**.
+
+**For v0.0.1-alpha or a ZIP build**, create the action manually.
+
+1. In **Automator**, choose **New Document → Quick Action**.
+2. Set the workflow to receive **files or folders** in **Finder**.
+3. Add **Run Shell Script**, select `/bin/sh` and set **Pass input** to **as arguments**. Replace the sample script with the following command.
+
+   ```sh
+   /bin/sh /Applications/ShareCraft.app/Contents/Resources/finder-quick-action.sh "$@"
+   ```
+
+4. Save as **Share with ShareCraft**.
+
+Select files or folders in Finder, right-click and choose **Quick Actions → Share with ShareCraft**. Enable the action in Finder extensions if needed. ShareCraft stages the selection for review. The separate **Share** menu extension is available only in Developer ID builds configured with the shared App Group and notarization.
+
+</details>
+
 ## Your first transfer
 
 1. **Set up both computers.** Choose a device name, a private receive folder and an identity. Enable **Visible on local network** on the receiving computer.
