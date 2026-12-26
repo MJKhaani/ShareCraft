@@ -88,6 +88,11 @@ elif [[ "$adhoc" == 1 ]]; then
     codesign --force --sign - --timestamp=none "$app"
     codesign --verify --strict --deep --verbose=2 "$app"
 fi
+action="Share with ShareCraft.workflow"
+if [[ -z "$share_team" ]]; then
+    python3 "$(dirname "$0")/finder_workflow.py" "$app/Contents/Resources/finder-quick-action.sh" "$work/layout/$action"
+    plutil -lint "$work/layout/$action/Contents/Info.plist" "$work/layout/$action/Contents/document.wflow"
+fi
 ln -s /Applications "$work/layout/Applications"
 candidate="$work/ShareCraft.dmg"
 hdiutil create -quiet -volname ShareCraft -srcfolder "$work/layout" -fs HFS+ -format UDZO "$candidate"
@@ -119,6 +124,9 @@ if [[ -n "$share_team" ]]; then
     cmp "$appex/Contents/Info.plist" "$mounted_appex/Contents/Info.plist"
 else
     test ! -e "$mount/ShareCraft.app/Contents/PlugIns"
+    for file in Info.plist document.wflow; do
+        cmp "$work/layout/$action/Contents/$file" "$mount/$action/Contents/$file"
+    done
 fi
 cmp "$app/Contents/Info.plist" "$mount/ShareCraft.app/Contents/Info.plist"
 cmp "$app/Contents/Resources/logo.png" "$mount/ShareCraft.app/Contents/Resources/logo.png"

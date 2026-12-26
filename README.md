@@ -92,8 +92,8 @@ Changed content, expired checkpoints and standard v2 peers require a fresh trans
 <details>
 <summary><strong>How do file-manager shortcuts work?</strong></summary>
 
-- **Windows** — Enable **Send with ShareCraft** or **Send To** in **Settings → System**. The Windows 11 primary context menu requires the signed x64 MSIX. Portable builds use **Show more options**.
-- **macOS** — Open files with ShareCraft to stage them. The signed app can also include a Share Extension.
+- **Windows** — Enable **Send with ShareCraft** or **Send To** in **Settings → System**. The Windows 11 primary context menu requires the signed x64 MSIX. Use **Send To** on Windows Server 2022. Its build 20348 meets the updated MSIX minimum. For v0.0.1-alpha on Server 2022, use the portable executable.
+- **macOS** — Open files with ShareCraft to stage them. Preview DMGs built after v0.0.1-alpha include an optional [Finder Quick Action](docs/DESKTOP.md#optional-macos-finder-quick-action). The Share menu extension requires a separate Developer ID build with an App Group.
 - **Linux and FreeBSD** — Configure the launcher, KDE service menu or GNOME Files scripts in Settings.
 
 Each shortcut opens a selection for review. [Desktop integration guide](docs/DESKTOP.md#file-explorer-on-windows-11)

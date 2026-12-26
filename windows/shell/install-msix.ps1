@@ -118,6 +118,14 @@ try {
             throw "Missing Windows 11 Explorer registration for $type"
         }
     }
+    $desktop = $manifest.SelectSingleNode("//*[local-name()='TargetDeviceFamily' and @Name='Windows.Desktop']")
+    if (-not $desktop) { throw 'Missing Windows.Desktop package requirement' }
+    $minimum = [version]$desktop.MinVersion
+    $os = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+    $current = [version]"10.0.$($os.CurrentBuildNumber).$($os.UBR)"
+    if ($current -lt $minimum) {
+        throw "ShareCraft MSIX requires Windows $minimum or newer. This system runs $current. Use the portable Windows ZIP instead."
+    }
     $incomingVersion = [version]$manifest.Package.Identity.Version
     if ($incomingVersion.Revision -lt 0) { throw 'MSIX must have a four-part version' }
 } finally { $zip.Dispose() }

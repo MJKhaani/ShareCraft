@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 import zipfile
 import xml.etree.ElementTree as ET
+from finder_workflow import build as build_workflow
 from package_desktop import package, TARGETS
 
 def write_msix(path, executable=b"fixture", omit_folder=False):
@@ -21,6 +22,28 @@ def write_msix(path, executable=b"fixture", omit_folder=False):
 
 
 class PackageTests(unittest.TestCase):
+    def test_server_2022_manifest(self):
+        template = Path(__file__).resolve().parents[1] / "windows/shell/Package.appxmanifest.in"
+        family = ET.parse(template).find("./{*}Dependencies/{*}TargetDeviceFamily")
+        self.assertEqual(family.get("Name"), "Windows.Desktop")
+        self.assertEqual(family.get("MinVersion"), "10.0.20348.0")
+
+    def test_finder_workflow(self):
+        script = Path(__file__).resolve().parents[1] / "macos/finder-quick-action.sh"
+        with tempfile.TemporaryDirectory() as folder:
+            bundle = Path(folder) / "Share with ShareCraft.workflow"
+            build_workflow(script, bundle)
+            info = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())
+            service, = info["NSServices"]
+            self.assertEqual(service["NSMenuItem"]["default"], "Share with ShareCraft")
+            self.assertEqual(service["NSRequiredContext"]["NSApplicationIdentifier"], "com.apple.finder")
+            doc = plistlib.loads((bundle / "Contents/document.wflow").read_bytes())
+            step, = doc["actions"]
+            params = step["action"]["ActionParameters"]
+            self.assertEqual(params["COMMAND_STRING"], script.read_text(encoding="utf-8"))
+            self.assertEqual(params["inputMethod"], 1)
+            self.assertEqual(params["shell"], "/bin/sh")
+
     def test_windows_gui_subsystem(self):
         binary = Path(__file__).resolve().parents[1] / "desktop/target/release/sharecraft-desktop.exe"
         if not binary.exists():

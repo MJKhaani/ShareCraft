@@ -71,15 +71,15 @@ try {
 
     Copy-Item -LiteralPath $installer -Destination $bundle
     @'
-ShareCraft Windows 11 DEVELOPMENT package
+ShareCraft Windows x64 DEVELOPMENT package (minimum build 20348)
 This is a self-signed, short-lived test package, NOT a publicly trusted release.
 Verify the artifact and public certificate SHA256 from a trusted source before
 trusting it. See docs/RELEASE_SIGNING.md for installation and cleanup steps.
 After trust is configured, run ./install-msix.ps1 -LegacySendTo to install
-both Windows 11 primary menu and classic Send To. Use -Action Remove to
-remove both. Omit -LegacySendTo to install only the primary menu.
+classic Send To on Server 2022 or Windows 11. Use -Action Remove to
+remove the app and shortcut. The primary menu requires Windows 11.
 Only the PUBLIC certificate is included. The private key is not exportable.
-Use a disposable Windows 11 test machine. Never import this certificate into
+Use a disposable Windows test machine. Never import this certificate into
 Trusted Root Certification Authorities. Trust only the exact leaf in Trusted
 People and remove that trust when testing ends. Each build has a fresh key.
 '@ | Set-Content -LiteralPath (Join-Path $bundle 'DEVELOPMENT-README.txt') -Encoding ascii
