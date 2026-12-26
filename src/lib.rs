@@ -3,6 +3,9 @@ mod advertised_os;
 mod display_path;
 pub use display_path::display_path;
 pub mod discovery;
+pub mod lan_server;
+#[cfg(feature="signaling-tls")]
+pub mod lan_directory;
 pub mod identity_store;
 pub mod transfer;
 pub mod manager;
@@ -56,7 +59,7 @@ pub fn platform() -> &'static str {
         _ => "bsd",
     }
 }
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DeviceInfo {
     pub name: String,
     #[serde(rename = "type")]
@@ -66,7 +69,7 @@ pub struct DeviceInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sharecraft_avatar_v1: Option<String>,
 }
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Discovery {
     pub request: bool,
     pub supported_versions: Vec<String>,

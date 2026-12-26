@@ -31,7 +31,7 @@ pub fn valid(s: &str) -> bool {
 }
 #[derive(Clone)]
 pub struct Picture {
-    checksum: String,
+    pub(super) checksum: String,
     pub pixels: Arc<[u8]>,
 }
 impl Picture {

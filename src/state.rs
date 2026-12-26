@@ -103,11 +103,13 @@ pub struct Settings{
     #[serde(default)]
     pub saved_endpoints:BTreeMap<String,SocketAddr>,
     #[serde(default)]
+    pub lan_server:Option<crate::lan_server::LanServer>,
+    #[serde(default)]
     pub remote:crate::remote_config::RemoteConfig,
 }
 fn default_scan_seconds()->u64{20}
 impl Default for Settings{
-    fn default()->Self{Self{version:1,device_name:"ShareCraft".into(),listen:"0.0.0.0:52638".parse().unwrap(),discoverable:false,download_dir:None,retain_history:false,dark_theme:true,neutral_dark:false,check_updates:false,log_level:Default::default(),native_logging:true,background_on_close:false,native_notifications:false,notify_requests:true,notify_results:true,avatar_rgba:None,avatar_style:0,hide_account_photo:false,share_avatar:true,hide_avatar_previews:false,lan_contacts:BTreeMap::new(),auto_refresh_devices:false,scan_seconds:default_scan_seconds(),sidebar_expanded:false,trusted_devices:BTreeMap::new(),presence_viewers:Default::default(),saved_endpoints:BTreeMap::new(),remote:Default::default()}}
+    fn default()->Self{Self{version:1,device_name:"ShareCraft".into(),listen:"0.0.0.0:52638".parse().unwrap(),discoverable:false,download_dir:None,retain_history:false,dark_theme:true,neutral_dark:false,check_updates:false,log_level:Default::default(),native_logging:true,background_on_close:false,native_notifications:false,notify_requests:true,notify_results:true,avatar_rgba:None,avatar_style:0,hide_account_photo:false,share_avatar:true,hide_avatar_previews:false,lan_contacts:BTreeMap::new(),auto_refresh_devices:false,scan_seconds:default_scan_seconds(),sidebar_expanded:false,trusted_devices:BTreeMap::new(),presence_viewers:Default::default(),saved_endpoints:BTreeMap::new(),lan_server:None,remote:Default::default()}}
 }
 impl Settings{
     pub fn same_photo(&self,other:&Self)->bool{
@@ -132,6 +134,7 @@ impl Settings{
         if self.saved_endpoints.len()>MAX_TRUST||self.saved_endpoints.iter().any(|(k,a)|!self.trusted_devices.contains_key(k)||!endpoint_ok(*a)){return Err(invalid("invalid saved endpoint list"));}
         if self.presence_viewers.len()>64||self.presence_viewers.iter().any(|k|!self.trusted_devices.contains_key(k)){return Err(invalid("invalid presence viewer list"));}
         if !matches!(self.scan_seconds,10|20|60){return Err(invalid("unsupported discovery interval"));}
+        if let Some(server)=&self.lan_server{server.connection()?;}
         self.remote.validate()?;
         Ok(())
     }

@@ -43,7 +43,7 @@ impl PeerCache {
         out.sort_by(|a,b| a.packet.public_key.cmp(&b.packet.public_key)); out
     }
 }
-fn packet(key: &SigningKey, name: &str, port: u16, visible: bool) -> Discovery {
+pub(crate) fn packet(key: &SigningKey, name: &str, port: u16, visible: bool) -> Discovery {
     let mut p = Discovery::probe(key);
     p.request = false;
     if visible {

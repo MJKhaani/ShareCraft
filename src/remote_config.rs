@@ -37,6 +37,11 @@ impl RemoteConfig{
     /// Caller-initiated connection only, TLS mandatory. Never falls back to plaintext.
     #[cfg(feature="signaling-tls")]
     pub fn connect(&self,key:&k256::ecdsa::SigningKey)->io::Result<crate::signaling_client::Client>{
+        let (name,cfg)=self.tls_settings()?;
+        crate::signaling_client::Client::connect_tls(self.endpoint.ok_or_else(invalid)?,name,cfg,key)
+    }
+    #[cfg(feature="signaling-tls")]
+    pub(crate) fn tls_settings(&self)->io::Result<(rustls::pki_types::ServerName<'static>,std::sync::Arc<rustls::ClientConfig>)>{
         use std::{fs,io::Read};
         use rustls::pki_types::{CertificateDer,ServerName};
         self.validate()?;
@@ -55,7 +60,7 @@ impl RemoteConfig{
         }else{
             crate::signaling_tls::system_client_config()?
         };
-        crate::signaling_client::Client::connect_tls(address,name,cfg,key)
+        Ok((name,cfg))
     }
     /// Explicit transient TURN credentials. Never serialized or included in errors.
     /// Supports a single TURN server alongside configured STUN servers in automatic mode.

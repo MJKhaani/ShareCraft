@@ -25,14 +25,14 @@ impl Desktop {
             Err(e) => self.notice = format!("Discovery worker failed: {}", e.kind()),
         }
     }
-    fn merge_discovered(&mut self, p: discovery::Peer, now: Instant) {
+    fn merge_discovered(&mut self, p: discovery::Peer, now: Instant, lifetime: Option<Duration>) {
         // Give a scheduled five-second scan time to finish before expiring scan-only peers.
         let interval = if self.auto_scan {
             self.rt.settings.scan_seconds
         } else {
             0
         };
-        let expires = Some(now + Duration::from_secs(20.max(interval + 6)));
+        let expires = Some(now + lifetime.unwrap_or_else(|| Duration::from_secs(20.max(interval + 6))));
         let peer = Peer {
             checksum: p
                 .packet
@@ -66,8 +66,13 @@ impl Desktop {
     pub(super) fn poll_scan(&mut self) {
         let now = Instant::now();
         self.expire_devices(now);
+        if let Some((interval, found)) = self.rt.poll_directory(now) {
+            for peer in found {
+                self.merge_discovered(peer, now, Some(interval * 2 + Duration::from_secs(2)));
+            }
+        }
         for p in self.rt.take_observed() {
-            self.merge_discovered(p, now);
+            self.merge_discovered(p, now, None);
         }
         let Some(receiver) = self.scan.as_ref() else {
             return;
@@ -76,7 +81,7 @@ impl Desktop {
             Ok(Ok(found)) => {
                 diagnostics::record(Event::PeersFound(found.len()));
                 for p in found {
-                    self.merge_discovered(p, now);
+                    self.merge_discovered(p, now, None);
                 }
                 self.scan = None;
                 diagnostics::record(Event::DiscoveryFinished);

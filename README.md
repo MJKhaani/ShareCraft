@@ -103,6 +103,12 @@ Select files or folders in Finder, right-click and choose **Quick Actions → Sh
 
 </details>
 
+## Discovery across VLANs
+
+For routed private networks, run [ShareCraft Signaling in LAN mode](docs/ROUTED_LAN.md) and configure **Settings → Network → Routed LAN discovery**. Allow trusted subnets once. Each visible client registers automatically without an identity allowlist. Files transfer directly between devices.
+
+Tagged builds include standalone TLS signaling binaries for Linux x64, Windows x64 and macOS on Intel and Apple Silicon.
+
 ## Your first transfer
 
 1. **Set up both computers.** Choose a device name, a private receive folder and an identity. Enable **Visible on local network** on the receiving computer.

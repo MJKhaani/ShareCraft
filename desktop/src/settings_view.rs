@@ -660,6 +660,46 @@ impl Desktop {
             )
             .child(
                 panel(c)
+                    .child(heading(Icon::Network, "Routed LAN discovery", c))
+                    .child(subtitle("Paste IP:port and TLS name, optionally followed by the CA SHA-256 fingerprint.", c))
+                    .child(subtitle("Visible devices share their name, key, address and optional avatar checksum across allowed subnets.", c))
+                    .child(button("directory-paste", "Paste server settings", c, false,
+                        cx.listener(|this, _, _, cx| {
+                            let text = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
+                            match sharecraft::lan_server::LanServer::parse(&text) {
+                                Ok(config) => {
+                                    let mut next = this.rt.settings.clone();
+                                    next.lan_server = Some(config);
+                                    this.save(next);
+                                }
+                                Err(e) => this.notice = e.to_string(),
+                            }
+                            cx.notify();
+                        })))
+                    .when_some(s.lan_server.as_ref(), |card, config| {
+                        let status = if !config.enabled { "Disabled" }
+                            else if !s.discoverable || !self.rt.receiver_running() { "Paused · enable LAN visibility and receiving" }
+                            else { self.rt.directory.status.as_str() };
+                        card.child(subtitle(format!("{} · {}", config.endpoint, config.server_name), c))
+                            .child(switch("directory-enable", "Discover devices across VLANs", c, config.enabled,
+                                cx.listener(|this, _, _, cx| {
+                                    let mut next = this.rt.settings.clone();
+                                    if let Some(server) = &mut next.lan_server { server.enabled = !server.enabled; }
+                                    this.save(next);
+                                    cx.notify();
+                                })))
+                            .child(subtitle(status.to_owned(), c))
+                            .child(button("directory-clear", "Remove server", c, false,
+                                cx.listener(|this, _, _, cx| {
+                                    let mut next = this.rt.settings.clone();
+                                    next.lan_server = None;
+                                    this.save(next);
+                                    cx.notify();
+                                })))
+                    }),
+            )
+            .child(
+                panel(c)
                     .child(heading(Icon::Network, "Connection status", c))
                     .child(subtitle(format!("Local listener • {}", self.rt.listen), c))
                     .child(

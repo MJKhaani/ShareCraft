@@ -38,7 +38,15 @@ jobs:
       - run: cargo test --all-targets
       - name: TLS feature and certificate integration tests
         run: cargo test --all-targets --features signaling-tls-tests
-      - run: cargo build --release --features signaling-tls --bin sharecraft-signaling
+      - name: Stage TLS signaling server before the default build
+        shell: bash
+        run: |
+          set -eu
+          cargo build --release --features signaling-tls --bin sharecraft-signaling
+          mkdir -p dist
+          suffix=""
+          if [ "$RUNNER_OS" = Windows ]; then suffix=".exe"; fi
+          cp "target/release/sharecraft-signaling$suffix" "dist/sharecraft-signaling-${{ matrix.name }}$suffix"
       - name: Experimental WebRTC engine test
         if: runner.os == 'Linux'
         run: |
@@ -176,7 +184,10 @@ jobs:
           set -eu
           debian_version=$(python3 scripts/release_version.py debian "$TAG")
           freebsd_version=$(python3 scripts/release_version.py freebsd "$TAG")
-          expected=21
+          expected=25
+          for platform in linux-x86_64 windows-x86_64.exe macos-x86_64 macos-aarch64; do
+            test -s "dist/sharecraft-signaling-$platform"
+          done
           for file in sharecraft-desktop-windows-x86_64-development.zip sharecraft-development-repository-apt.tar.gz sharecraft-development-repository-rpm.tar.gz sharecraft-development-repository-freebsd.tar.gz; do
             test -s "dist/$file"
           done

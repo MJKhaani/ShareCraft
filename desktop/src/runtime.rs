@@ -7,7 +7,10 @@ use std::{fs,io,net::{SocketAddr,TcpListener},path::PathBuf,sync::{Arc,Mutex,ato
 use super::peer_photo::{Publisher,Shared,Router};
 #[path="profile_save.rs"]
 mod profile_save;
+#[path="directory.rs"]
+mod directory;
 pub struct Runtime {
+    pub directory:directory::DirectoryClient,
     profile_save:profile_save::ProfileSave,
     picture:Publisher,
     pub manager:Manager,
@@ -50,7 +53,7 @@ impl Runtime {
         let (listen,responder,discovery_status,stop,worker,socket)=start_receiver(settings.listen,&key,&settings.device_name,settings.discoverable,&manager,&receive_root,picture.shared.clone())?;
         picture.publish(settings.share_avatar,responder.as_ref());
         let receiver_discoverable=settings.discoverable;
-        Ok(Self{profile_save:Default::default(),picture,discovery_retry:std::time::Instant::now()+Duration::from_secs(10),manager,socket:Some(socket),settings,settings_path,root,history,listen,discovery_status,persistent_identity,unlock_credential_slot:None,key:Arc::new(key),stop,listener:Some(worker),_responder:responder,receive_root,receiver_discoverable})
+        Ok(Self{directory:Default::default(),profile_save:Default::default(),picture,discovery_retry:std::time::Instant::now()+Duration::from_secs(10),manager,socket:Some(socket),settings,settings_path,root,history,listen,discovery_status,persistent_identity,unlock_credential_slot:None,key:Arc::new(key),stop,listener:Some(worker),_responder:responder,receive_root,receiver_discoverable})
     }
     fn publish_picture(&self){
         self.picture.publish(self.settings.discoverable&&self.settings.share_avatar,self._responder.as_ref());

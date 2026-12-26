@@ -9,7 +9,7 @@ layout-tests = ["gpui/test-support"]
 remote-connectivity = ["sharecraft/signaling-tls", "sharecraft/webrtc-engine"]
 
 [dependencies]
-sharecraft = { path = ".." }
+sharecraft = { path = "..", features = ["signaling-tls"] }
 gpui = "=0.2.2"
 k256 = { version = "0.13", features = ["ecdsa"] }
 zeroize = "1"

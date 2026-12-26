@@ -98,13 +98,13 @@ impl Drop for Slot{
         }
     }
 }
-struct AttemptBudget{tokens:u32,refilled:Instant}
+struct AttemptBudget{tokens:u32,refilled:Instant,rate:u32}
 impl AttemptBudget{
-    fn new(now:Instant)->Self{Self{tokens:32,refilled:now}}
+    fn new(now:Instant)->Self{Self{tokens:32,refilled:now,rate:16}}
     fn allow(&mut self,now:Instant)->bool{
         let elapsed=now.saturating_duration_since(self.refilled).as_secs();
         if elapsed>0{
-            self.tokens=(u64::from(self.tokens)+elapsed.saturating_mul(16)).min(32) as u32;
+            self.tokens=(u64::from(self.tokens)+elapsed.saturating_mul(self.rate as u64)).min(2*self.rate as u64) as u32;
             self.refilled=now;
         }
         if self.tokens==0{return false;}
@@ -127,19 +127,38 @@ fn bind_loopback(address:SocketAddr)->io::Result<TcpListener>{
 }
 fn run()->io::Result<()>{
     let args:Vec<_>=std::env::args().collect();
+    #[cfg(feature="signaling-tls")]
+    let lan=(5..=20).contains(&args.len())&&args[1]=="--lan";
+    #[cfg(not(feature="signaling-tls"))]
+    let lan=false;
     let local=args.len()==4&&args[1]=="--local-test";
     #[cfg(feature="signaling-tls")]
-    let tls=(6..=21).contains(&args.len())&&matches!(args[1].as_str(),"--tls-test"|"--tls-private");
+    let tls=lan||(6..=21).contains(&args.len())&&matches!(args[1].as_str(),"--tls-test"|"--tls-private");
     #[cfg(not(feature="signaling-tls"))]
     let tls=false;
-    let network=tls&&args.get(1).is_some_and(|a|a=="--tls-private");
+    let network=lan||tls&&args.get(1).is_some_and(|a|a=="--tls-private");
     if !local&&!tls{
-        return Err(io::Error::other("Usage: sharecraft-signaling --local-test 127.0.0.1:52639 ALLOWLIST.json (TLS feature: --tls-test or --tls-private ADDRESS ALLOWLIST.json CERT.der KEY.pk8 [CHAIN.der ...])"));
+        return Err(io::Error::other("Usage: sharecraft-signaling --lan POLICY.json CERT.der KEY.pk8 [CHAIN.der ...] or --local-test 127.0.0.1:52639 ALLOWLIST.json (TLS feature: --tls-test or --tls-private ADDRESS ALLOWLIST.json CERT.der KEY.pk8 [CHAIN.der ...])"));
     }
-    let address:SocketAddr=args[2].parse().map_err(|_|invalid())?;
-    let mut data=Vec::new();fs::File::open(&args[3])?.take(8193).read_to_end(&mut data)?;
+
+    let mut data=Vec::new();fs::File::open(&args[if lan{2}else{3}])?.take(8193).read_to_end(&mut data)?;
     if data.len()>8192{return Err(invalid());}
-    let allowed:BTreeSet<String>=serde_json::from_slice(&data).map_err(|_|invalid())?;
+    #[cfg(feature="signaling-tls")]
+    let mut directory=None;
+    let (address,allowed)=if lan{
+        #[cfg(feature="signaling-tls")]
+        {
+            use sharecraft::lan_directory::{Policy,Directory};
+            let policy:Policy=serde_json::from_slice(&data)?;
+            let address=policy.listen;
+            directory=Some(Arc::new(Directory::new(policy)?));
+            (address,BTreeSet::new())
+        }
+        #[cfg(not(feature="signaling-tls"))]
+        return Err(invalid());
+    }else{
+        (args[2].parse::<SocketAddr>().map_err(|_|invalid())?,serde_json::from_slice::<BTreeSet<String>>(&data).map_err(|_|invalid())?)
+    };
     let relay=Arc::new(Mutex::new(Relay::new(allowed)?));
     #[cfg(feature="signaling-tls")]
     let tls_config=if tls{
@@ -148,26 +167,36 @@ fn run()->io::Result<()>{
             let mut data=Vec::new();fs::File::open(path)?.take(65537).read_to_end(&mut data)?;
             if data.is_empty()||data.len()>65536{return Err(invalid());}Ok(data)
         }
-        let mut chain=vec![CertificateDer::from(bounded(&args[4])?)];
-        for path in &args[6..]{
+        let cert=if lan{3}else{4};
+        let mut chain=vec![CertificateDer::from(bounded(&args[cert])?)];
+        for path in &args[cert+2..]{
             let cert=bounded(path)?;
             eprintln!("Presented chain certificate SHA-256: {}",sharecraft::signaling_tls::ca_fingerprint(&cert));
             chain.push(CertificateDer::from(cert));
         }
-        Some(sharecraft::signaling_tls::server_config(chain,PrivatePkcs8KeyDer::from(bounded(&args[5])?).into())?)
+        Some(sharecraft::signaling_tls::server_config(chain,PrivatePkcs8KeyDer::from(bounded(&args[cert+1])?).into())?)
     }else{None};
     let listener=if network{bind_network(address)?}else{bind_loopback(address)?};
     let active=Arc::new(Mutex::new(Admission::default()));
     eprintln!("Experimental signaling listening on {} (TLS: {}, private network: {}). Do not expose to the public Internet.",listener.local_addr()?,tls,network);
     let mut attempts=AttemptBudget::new(Instant::now());
+    // At 256 peers every five seconds a pinned CA probe can double the connection rate.
+    if lan{attempts.rate=128;attempts.tokens=256;}
     for incoming in listener.incoming(){
         let stream=match incoming{
             Ok(stream)=>stream,
             Err(e) if matches!(e.kind(),io::ErrorKind::Interrupted|io::ErrorKind::ConnectionAborted|io::ErrorKind::ConnectionReset)=>continue,
             Err(e)=>return Err(e),
         };
-        if !attempts.allow(Instant::now()){continue;}
+
         let Ok(peer)=stream.peer_addr()else{continue;};
+        #[cfg(feature="signaling-tls")]
+        let lan_peer=if let Some(dir)=&directory{
+            let IpAddr::V4(ip)=peer.ip() else{continue;};
+            if !dir.permits(ip){continue;}
+            Some((dir.clone(),ip))
+        }else{None};
+        if !attempts.allow(Instant::now()){continue;}
         let Some(slot)=Slot::acquire(&active,peer.ip())else{continue;};
         let shared=relay.clone();
         #[cfg(feature="signaling-tls")]
@@ -176,7 +205,10 @@ fn run()->io::Result<()>{
             let _slot=slot;
             #[cfg(feature="signaling-tls")]
             if let Some(config)=config{
-                if let Ok(wire)=sharecraft::signaling_tls::accept(stream,config){let _=serve_mode(wire,shared,!network);}
+                if let Ok(wire)=sharecraft::signaling_tls::accept(stream,config){
+                    if let Some((dir,ip))=lan_peer{let _=dir.serve(wire,ip);}
+                    else{let _=serve_mode(wire,shared,!network);}
+                }
                 return;
             }
             let _=stream.set_nodelay(true);let _=serve(stream,shared);
